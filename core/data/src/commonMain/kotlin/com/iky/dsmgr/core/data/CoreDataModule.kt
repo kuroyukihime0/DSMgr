@@ -11,6 +11,7 @@ val coreDataModule = module {
     single<KeyValueStore> { createSecureKeyValueStore() }
     single { NasProfileStore(get()) }
     single<PreferencesRepository> { DefaultPreferencesRepository(get()) }
+    single<UpdateRepository> { DefaultUpdateRepository(get()) }
     single<AuthRepository> { DefaultAuthRepository(get()) }
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
     single<FileStationRepository> { DefaultFileStationRepository(get()) }

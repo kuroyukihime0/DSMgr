@@ -282,4 +282,22 @@ object StringsEn : DsmgrStrings {
     override val settingsPowerFailed: (String) -> String = { "Action failed: $it" }
     override val settingsConfirmExecute = "Confirm"
     override val settingsLogout = "Disconnect & Sign Out"
+
+    override val updateSectionTitle = "App Updates"
+    override val updateCurrentVersion: (String) -> String = { "Current version: v$it" }
+    override val updateAutoCheckLabel = "Auto-check for updates"
+    override val updateAutoCheckDesc = "Silently check GitHub Releases every 24 hours on launch"
+    override val updateCheckNow = "Check for Updates"
+    override val updateChecking = "Checking for updates..."
+    override val updateUpToDate: (String) -> String = { "You are up to date (v$it)" }
+    override val updateCheckFailed: (String) -> String = { "Update check failed: $it" }
+    override val updateDialogTitle: (String) -> String = { "New Version Available: $it" }
+    override val updateNoReleaseNotes = "This release includes improvements and bug fixes."
+    override val updateDownloadAndInstall = "Download & Install"
+    override val updateGoToDownload = "Download"
+    override val updateIgnoreVersion = "Ignore Version"
+    override val updateLater = "Later"
+    override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "Downloading update ($pct%)..." else "Downloading update..." }
+    override val updateInstallerLaunched = "Download complete. System installer launched."
+    override val updateInstallFailed: (String) -> String = { "Update failed: $it" }
 }

@@ -282,4 +282,22 @@ object StringsZhHant : DsmgrStrings {
     override val settingsPowerFailed: (String) -> String = { "操作失敗：$it" }
     override val settingsConfirmExecute = "確認執行"
     override val settingsLogout = "中斷連線並登出"
+
+    override val updateSectionTitle = "應用程式更新"
+    override val updateCurrentVersion: (String) -> String = { "目前版本：v$it" }
+    override val updateAutoCheckLabel = "自動檢查更新"
+    override val updateAutoCheckDesc = "啟動時每 24 小時靜默檢查 GitHub 新版本"
+    override val updateCheckNow = "立即檢查更新"
+    override val updateChecking = "正在檢查更新..."
+    override val updateUpToDate: (String) -> String = { "目前已是最新版本 (v$it)" }
+    override val updateCheckFailed: (String) -> String = { "檢查更新失敗：$it" }
+    override val updateDialogTitle: (String) -> String = { "發現新版本 $it" }
+    override val updateNoReleaseNotes = "此版本包含功能改進與問題修復。"
+    override val updateDownloadAndInstall = "下載並安裝"
+    override val updateGoToDownload = "前往下載"
+    override val updateIgnoreVersion = "忽略此版本"
+    override val updateLater = "稍後"
+    override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "正在下載安裝檔 ($pct%)..." else "正在下載安裝檔..." }
+    override val updateInstallerLaunched = "安裝檔下載完成，已啟動系統安裝程式"
+    override val updateInstallFailed: (String) -> String = { "更新失敗：$it" }
 }

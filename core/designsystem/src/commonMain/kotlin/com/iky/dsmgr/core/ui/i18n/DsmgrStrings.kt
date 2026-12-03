@@ -301,6 +301,26 @@ interface DsmgrStrings {
     val settingsPowerFailed: (String) -> String
     val settingsConfirmExecute: String
     val settingsLogout: String
+
+    // App Update
+    val updateSectionTitle: String
+    val updateCurrentVersion: (String) -> String
+    val updateAutoCheckLabel: String
+    val updateAutoCheckDesc: String
+    val updateCheckNow: String
+    val updateChecking: String
+    val updateUpToDate: (String) -> String
+    val updateCheckFailed: (String) -> String
+    val updateDialogTitle: (String) -> String
+    val updateNoReleaseNotes: String
+    val updateDownloadAndInstall: String
+    val updateGoToDownload: String
+    val updateIgnoreVersion: String
+    val updateLater: String
+    val updateDownloading: (percent: Int?) -> String
+    val updateInstallerLaunched: String
+    val updateInstallFailed: (String) -> String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight
