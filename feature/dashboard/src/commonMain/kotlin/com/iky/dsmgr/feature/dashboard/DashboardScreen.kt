@@ -16,11 +16,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,15 +41,23 @@ import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.model.ConnectedUser
 import com.iky.dsmgr.core.model.DashboardSnapshot
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
+import com.iky.dsmgr.core.ui.components.ChartSeries
+import com.iky.dsmgr.core.ui.components.RealtimeLineChart
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class DashboardTab(val label: String) {
+    OVERVIEW("系统概览"),
+    MONITOR("实时图表与进程"),
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     modifier: Modifier = Modifier,
@@ -56,28 +67,47 @@ fun DashboardScreen(
     val session by authRepository.activeSession.collectAsState()
     val scope = rememberCoroutineScope()
 
+    var selectedTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
     var snapshot by remember { mutableStateOf<DashboardSnapshot?>(null) }
+    var processes by remember { mutableStateOf<List<ProcessInfo>>(emptyList()) }
+    var cpuHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var memHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var rxHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var txHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+
     var isRefreshing by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    suspend fun loadDashboard() {
+    suspend fun loadDashboard(includeProcesses: Boolean) {
         isRefreshing = true
         when (val result = dashboardRepository.fetchDashboard()) {
             is DsmResult.Success -> {
                 snapshot = result.data
                 errorText = null
+                result.data.utilization?.let { u ->
+                    cpuHistory = (cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
+                    memHistory = (memHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
+                    rxHistory = (rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
+                    txHistory = (txHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+                }
             }
             is DsmResult.Failure -> {
                 errorText = "刷新失败：${result.error}"
             }
         }
+        if (includeProcesses) {
+            when (val procResult = dashboardRepository.listProcesses()) {
+                is DsmResult.Success -> processes = procResult.data
+                is DsmResult.Failure -> Unit
+            }
+        }
         isRefreshing = false
     }
 
-    LaunchedEffect(session?.profile?.id) {
+    LaunchedEffect(session?.profile?.id, selectedTab) {
         while (isActive && session != null) {
-            loadDashboard()
-            delay(5_000L)
+            loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
+            delay(3_000L)
         }
     }
 
@@ -96,13 +126,13 @@ fun DashboardScreen(
             Column {
                 Text("控制台", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "每 5 秒自动刷新",
+                    text = "每 3 秒实时采样",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             IconButton(
-                onClick = { scope.launch { loadDashboard() } },
+                onClick = { scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) } },
                 enabled = !isRefreshing,
             ) {
                 if (isRefreshing) {
@@ -110,6 +140,16 @@ fun DashboardScreen(
                 } else {
                     Icon(DsmgrIcons.Refresh, contentDescription = "立即刷新")
                 }
+            }
+        }
+
+        PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
+            DashboardTab.entries.forEach { tab ->
+                Tab(
+                    selected = selectedTab == tab,
+                    onClick = { selectedTab = tab },
+                    text = { Text(tab.label) },
+                )
             }
         }
 
@@ -127,70 +167,171 @@ fun DashboardScreen(
             }
         }
 
-        val activeSystem = snapshot?.systemInfo ?: session?.systemInfo
-        session?.let { active ->
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = activeSystem?.model ?: active.profile.name,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = activeSystem?.versionString?.ifBlank { "DSM 7.x" } ?: "DSM 7.x",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "${active.profile.baseUrl}  |  用户：${active.profile.username}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    activeSystem?.let { info ->
-                        val tempText = info.temperature?.let { "${it}°C" } ?: "未知"
-                        Text(
-                            text = "内存：${info.ramMb} MB  |  温度：$tempText  |  运行时间：${formatUptime(info.uptimeSeconds)}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+        when (selectedTab) {
+            DashboardTab.OVERVIEW -> {
+                val activeSystem = snapshot?.systemInfo ?: session?.systemInfo
+                session?.let { active ->
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = activeSystem?.model ?: active.profile.name,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = activeSystem?.versionString?.ifBlank { "DSM 7.x" } ?: "DSM 7.x",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "${active.profile.baseUrl}  |  用户：${active.profile.username}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            activeSystem?.let { info ->
+                                val tempText = info.temperature?.let { "${it}°C" } ?: "未知"
+                                Text(
+                                    text = "内存：${info.ramMb} MB  |  温度：$tempText  |  运行时间：${formatUptime(info.uptimeSeconds)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                snapshot?.utilization?.let { util ->
+                    UtilizationCard(util)
+                }
+
+                val volumes = snapshot?.volumes.orEmpty()
+                if (volumes.isNotEmpty()) {
+                    StorageCard(volumes)
+                }
+
+                val connections = snapshot?.connections.orEmpty()
+                if (connections.isNotEmpty()) {
+                    ConnectionsCard(connections)
+                }
+
+                session?.capabilities?.let { caps ->
+                    val detectedFeatures = buildList {
+                        if (caps.hasFileStation) add("File Station")
+                        if (caps.hasContainerManager) add("Container Manager")
+                        if (caps.hasContainerProjects) add("Compose Projects")
+                        if (caps.hasDownloadStation) add("Download Station")
+                        if (caps.hasVirtualMachineManager) add("VMM")
+                        if (caps.hasStorageTiering) add("Storage Tiering")
+                        if (caps.hasPhotos) add("Synology Photos")
+                    }
+                    if (detectedFeatures.isNotEmpty()) {
+                        Text("已探测到的套件能力", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            detectedFeatures.forEach { feature ->
+                                AssistChip(onClick = {}, label = { Text(feature) })
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        snapshot?.utilization?.let { util ->
-            UtilizationCard(util)
-        }
+            DashboardTab.MONITOR -> {
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("CPU 与内存实时趋势", style = MaterialTheme.typography.titleMedium)
+                            val cpuNow = snapshot?.utilization?.cpuTotalPercent ?: 0
+                            val memNow = snapshot?.utilization?.memoryUsagePercent ?: 0
+                            Text(
+                                "CPU $cpuNow% · MEM $memNow%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        RealtimeLineChart(
+                            series = listOf(
+                                ChartSeries(cpuHistory, MaterialTheme.colorScheme.primary),
+                                ChartSeries(memHistory, MaterialTheme.colorScheme.tertiary),
+                            ),
+                            maxValue = 100f,
+                            height = 140.dp,
+                        )
+                    }
+                }
 
-        val volumes = snapshot?.volumes.orEmpty()
-        if (volumes.isNotEmpty()) {
-            StorageCard(volumes)
-        }
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("网络实时吞吐", style = MaterialTheme.typography.titleMedium)
+                            val rxNow = snapshot?.utilization?.networkRxBytesPerSec ?: 0L
+                            val txNow = snapshot?.utilization?.networkTxBytesPerSec ?: 0L
+                            Text(
+                                "↓ ${formatRate(rxNow)}  ↑ ${formatRate(txNow)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        RealtimeLineChart(
+                            series = listOf(
+                                ChartSeries(rxHistory, MaterialTheme.colorScheme.primary),
+                                ChartSeries(txHistory, MaterialTheme.colorScheme.secondary),
+                            ),
+                            height = 120.dp,
+                        )
+                    }
+                }
 
-        val connections = snapshot?.connections.orEmpty()
-        if (connections.isNotEmpty()) {
-            ConnectionsCard(connections)
-        }
-
-        session?.capabilities?.let { caps ->
-            val detectedFeatures = buildList {
-                if (caps.hasFileStation) add("File Station")
-                if (caps.hasContainerManager) add("Container Manager")
-                if (caps.hasContainerProjects) add("Compose Projects")
-                if (caps.hasDownloadStation) add("Download Station")
-                if (caps.hasVirtualMachineManager) add("VMM")
-                if (caps.hasStorageTiering) add("Storage Tiering")
-                if (caps.hasPhotos) add("Synology Photos")
-            }
-            if (detectedFeatures.isNotEmpty()) {
-                Text("已探测到的套件能力", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    detectedFeatures.forEach { feature ->
-                        AssistChip(onClick = {}, label = { Text(feature) })
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("任务管理器 (Top 15 进程)", style = MaterialTheme.typography.titleMedium)
+                        if (processes.isEmpty()) {
+                            Text(
+                                "正在采集进程信息...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            processes.take(15).forEachIndexed { index, proc ->
+                                if (index > 0) HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(proc.command, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "PID ${proc.pid} · 状态 ${proc.status}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = "CPU ${proc.cpuPercent}% · ${formatBytes(proc.memoryKb * 1024L)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
