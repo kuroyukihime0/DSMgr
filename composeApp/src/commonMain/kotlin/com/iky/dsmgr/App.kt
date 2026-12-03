@@ -32,6 +32,7 @@ import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
 import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
+import com.iky.dsmgr.feature.storage.StorageScreen
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
 
@@ -40,6 +41,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Files("文件", DsmgrIcons.Folder),
     Docker("容器", DsmgrIcons.Container),
     Downloads("下载", DsmgrIcons.Download),
+    Storage("存储", DsmgrIcons.Storage),
     Packages("套件", DsmgrIcons.Apps),
     Settings("设置", DsmgrIcons.Settings),
 }
@@ -134,9 +136,11 @@ private fun TabContent(
         MainTab.Files -> FilesScreen()
         MainTab.Docker -> DockerScreen()
         MainTab.Downloads -> DownloadStationScreen()
+        MainTab.Storage -> StorageScreen()
         MainTab.Packages -> PackagesScreen()
         MainTab.Settings -> SettingsScreen(
             onOpenPackages = { onSelectTab(MainTab.Packages) },
+            onOpenStorage = { onSelectTab(MainTab.Storage) },
         )
     }
 }
