@@ -1,5 +1,6 @@
 package com.iky.dsmgr
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -24,7 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
+import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.coreDataModule
+import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
@@ -38,8 +41,18 @@ import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import com.iky.dsmgr.feature.storage.StorageScreen
 import com.iky.dsmgr.feature.vmm.VmmScreen
-import org.koin.compose.KoinApplication
+import org.koin.compose.KoinContext
 import org.koin.compose.koinInject
+import org.koin.core.context.GlobalContext
+import org.koin.core.context.startKoin
+
+fun initDsmgrKoin() {
+    if (GlobalContext.getOrNull() == null) {
+        startKoin {
+            modules(coreDataModule)
+        }
+    }
+}
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     Dashboard("控制台", DsmgrIcons.Dashboard),
@@ -56,12 +69,24 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun DsmgrApp() {
-    KoinApplication(application = {
-        modules(coreDataModule)
-    }) {
-        DsmgrTheme {
-            RootRouter()
-        }
+    initDsmgrKoin()
+    KoinContext {
+        ThemedRoot()
+    }
+}
+
+@Composable
+private fun ThemedRoot(
+    preferencesRepository: PreferencesRepository = koinInject(),
+) {
+    val themeMode by preferencesRepository.themeMode.collectAsState()
+    val darkTheme = when (themeMode) {
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+    DsmgrTheme(darkTheme = darkTheme) {
+        RootRouter()
     }
 }
 

@@ -4,6 +4,9 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -52,8 +55,7 @@ private class DesktopAesKeyValueStore : KeyValueStore {
         }
         val keyGen = KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }
         val key = keyGen.generateKey()
-        keyFile.writeText(Base64.getEncoder().encodeToString(key.encoded))
-        restrictFilePermissions(keyFile)
+        writeTextAtomically(keyFile, Base64.getEncoder().encodeToString(key.encoded))
         return key
     }
 
@@ -79,8 +81,28 @@ private class DesktopAesKeyValueStore : KeyValueStore {
         val combined = ByteArray(iv.size + cipherBytes.size)
         iv.copyInto(combined, destinationOffset = 0)
         cipherBytes.copyInto(combined, destinationOffset = iv.size)
-        dataFile.writeText(Base64.getEncoder().encodeToString(combined))
-        restrictFilePermissions(dataFile)
+        writeTextAtomically(dataFile, Base64.getEncoder().encodeToString(combined))
+    }
+
+    private fun writeTextAtomically(target: File, content: String) {
+        val tmpFile = File(target.parentFile, "${target.name}.tmp")
+        tmpFile.writeText(content)
+        restrictFilePermissions(tmpFile)
+        try {
+            Files.move(
+                tmpFile.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tmpFile.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        restrictFilePermissions(target)
     }
 
     private fun restrictFilePermissions(file: File) {

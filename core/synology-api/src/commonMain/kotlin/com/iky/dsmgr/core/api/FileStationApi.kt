@@ -4,8 +4,10 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
+import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -47,6 +49,24 @@ private data class ShareListDataDto(
 @Serializable
 private data class FolderListDataDto(
     val files: List<FileItemDto> = emptyList(),
+)
+
+@Serializable
+private data class SharedLinkDto(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    val url: String = "",
+    val status: String = "valid",
+    @SerialName("date_expired")
+    val dateExpired: String = "",
+    @SerialName("has_password")
+    val hasPassword: Boolean = false,
+)
+
+@Serializable
+private data class SharingListDataDto(
+    val links: List<SharedLinkDto> = emptyList(),
 )
 
 class FileStationApi(
@@ -171,6 +191,149 @@ class FileStationApi(
         }
     }
 
+    suspend fun listSharingLinks(): DsmResult<List<SharedLink>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationSharing)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationSharing.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationSharing.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "list",
+                extraParams = mapOf("offset" to "0", "limit" to "200"),
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(SharingListDataDto.serializer()),
+                raw,
+            )
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(
+                    envelope.data.links.map {
+                        SharedLink(
+                            id = it.id,
+                            name = it.name,
+                            path = it.path,
+                            url = it.url,
+                            status = it.status,
+                            expireDate = it.dateExpired,
+                            hasPassword = it.hasPassword,
+                        )
+                    },
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.FileStationSharing.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun createSharingLink(path: String, password: String? = null): DsmResult<SharedLink> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationSharing)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationSharing.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationSharing.apiName) {
+            val params = buildMap {
+                put("path", path)
+                if (!password.isNullOrBlank()) {
+                    put("password", password)
+                }
+            }
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "create",
+                extraParams = params,
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(SharingListDataDto.serializer()),
+                raw,
+            )
+            val link = envelope.data?.links?.firstOrNull()
+            if (envelope.success && link != null) {
+                DsmResult.Success(
+                    SharedLink(
+                        id = link.id,
+                        name = link.name,
+                        path = link.path,
+                        url = link.url,
+                        status = link.status,
+                        expireDate = link.dateExpired,
+                        hasPassword = link.hasPassword,
+                    ),
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.FileStationSharing.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun deleteSharingLink(linkId: String): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationSharing)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationSharing.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationSharing.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "delete",
+                extraParams = mapOf("id" to linkId),
+            )
+            decodeUnitResult(CoreApiSpecs.FileStationSharing.apiName, raw)
+        }
+    }
+
+    suspend fun downloadBytes(path: String): DsmResult<ByteArray> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationDownload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
+            client.getAuthenticatedBytes(
+                endpoint = endpoint,
+                method = "download",
+                extraParams = mapOf(
+                    "path" to path,
+                    "mode" to "download",
+                ),
+            )
+        }
+    }
+
+    suspend fun readTextPreview(path: String, maxChars: Int = 32_768): DsmResult<String> {
+        return when (val result = downloadBytes(path)) {
+            is DsmResult.Failure -> result
+            is DsmResult.Success -> {
+                val text = result.data.decodeToString()
+                val trimmed = if (text.length > maxChars) {
+                    text.take(maxChars) + "\n\n...（内容过长，已截断预览）"
+                } else {
+                    text
+                }
+                DsmResult.Success(trimmed)
+            }
+        }
+    }
+
+    suspend fun uploadBytes(
+        destFolderPath: String,
+        fileName: String,
+        bytes: ByteArray,
+        overwrite: Boolean = true,
+    ): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationUpload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationUpload.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationUpload.apiName) {
+            val raw = client.uploadAuthenticatedMultipart(
+                endpoint = endpoint,
+                method = "upload",
+                fields = mapOf(
+                    "path" to destFolderPath,
+                    "create_parents" to "true",
+                    "overwrite" to overwrite.toString(),
+                ),
+                fileName = fileName,
+                fileBytes = bytes,
+            )
+            decodeUnitResult(CoreApiSpecs.FileStationUpload.apiName, raw)
+        }
+    }
+
     private fun decodeUnitResult(apiName: String, raw: String): DsmResult<Unit> {
         val envelope = DsmJson.decodeFromString(
             SynoEnvelope.serializer(JsonElement.serializer()),
@@ -202,6 +365,7 @@ class FileStationApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "FileStation request failed: $apiName", t))
     }
 }

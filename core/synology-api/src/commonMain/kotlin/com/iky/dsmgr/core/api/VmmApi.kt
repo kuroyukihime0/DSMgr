@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.VmmGuest
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -106,6 +107,7 @@ class VmmApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "VMM request failed: $apiName", t))
     }
 }

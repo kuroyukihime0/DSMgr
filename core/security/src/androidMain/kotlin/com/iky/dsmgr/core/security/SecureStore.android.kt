@@ -18,7 +18,7 @@ object AndroidSecurityContext {
         appContext = context.applicationContext
     }
 
-    internal fun requireContext(): Context =
+    fun requireContext(): Context =
         appContext ?: error("AndroidSecurityContext.init(context) must be called in MainActivity.onCreate")
 }
 

@@ -7,17 +7,29 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmSystemInfo
 import com.iky.dsmgr.core.network.DsmJson
 import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import io.ktor.http.parameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 
 data class LoginOutcome(
     val sid: String,
@@ -49,12 +61,14 @@ class SynologyApiClient(
 
     suspend fun fetchApiInfo(): DsmResult<ApiRegistry> {
         return safeRequest(CoreApiSpecs.ApiInfo.apiName) {
-            val responseText = httpClient.get("$normalizedBaseUrl/webapi/entry.cgi") {
+            val response = httpClient.get("$normalizedBaseUrl/webapi/entry.cgi") {
                 parameter("api", CoreApiSpecs.ApiInfo.apiName)
                 parameter("version", "1")
                 parameter("method", "query")
                 parameter("query", "all")
-            }.bodyAsText()
+            }
+            ensureHttpSuccess(response, CoreApiSpecs.ApiInfo.apiName)
+            val responseText = response.bodyAsText()
 
             val envelope = decodeEnvelope(
                 responseText,
@@ -111,10 +125,12 @@ class SynologyApiClient(
                 }
             }
 
-            val responseText = httpClient.submitForm(
+            val response = httpClient.submitForm(
                 url = "$normalizedBaseUrl/webapi/${endpoint.path}",
                 formParameters = formParams,
-            ).bodyAsText()
+            )
+            ensureHttpSuccess(response, CoreApiSpecs.Auth.apiName)
+            val responseText = response.bodyAsText()
 
             val envelope = decodeEnvelope(responseText, AuthLoginDataDto.serializer())
             if (envelope.success && envelope.data != null) {
@@ -223,7 +239,7 @@ class SynologyApiClient(
             append("method", method)
             extraParams.forEach { (key, value) -> append(key, value) }
         }
-        return httpClient.submitForm(
+        val response = httpClient.submitForm(
             url = "$normalizedBaseUrl/webapi/${endpoint.path}",
             formParameters = formParams,
         ) {
@@ -233,7 +249,93 @@ class SynologyApiClient(
             buildCookieHeader()?.let { cookie ->
                 header(HttpHeaders.Cookie, cookie)
             }
-        }.bodyAsText()
+        }
+        ensureHttpSuccess(response, endpoint.apiName)
+        return response.bodyAsText()
+    }
+
+    suspend fun getAuthenticatedBytes(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        extraParams: Map<String, String> = emptyMap(),
+    ): DsmResult<ByteArray> {
+        val response = httpClient.get("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            parameter("api", endpoint.apiName)
+            parameter("version", endpoint.version.toString())
+            parameter("method", method)
+            extraParams.forEach { (key, value) -> parameter(key, value) }
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            return DsmResult.Failure(
+                DsmError.Network("HTTP ${response.status.value} ${response.status.description} (${endpoint.apiName})"),
+            )
+        }
+        val contentType = response.contentType()
+        val disposition = response.headers[HttpHeaders.ContentDisposition]
+        val isAttachment = disposition?.contains("attachment", ignoreCase = true) == true
+        if (!isAttachment && contentType?.match(ContentType.Application.Json) == true) {
+            val rawText = response.bodyAsText()
+            val parsedError = runCatching {
+                decodeEnvelope(rawText, JsonElement.serializer())
+            }.getOrNull()
+            if (parsedError != null && !parsedError.success) {
+                return DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
+            }
+            return DsmResult.Success(rawText.encodeToByteArray())
+        }
+        return DsmResult.Success(response.bodyAsBytes())
+    }
+
+    suspend fun uploadAuthenticatedMultipart(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        fields: Map<String, String>,
+        fileName: String,
+        fileBytes: ByteArray,
+    ): String {
+        val safeHeaderName = fileName
+            .replace("\r", "")
+            .replace("\n", "")
+            .replace("\"", "_")
+        val response = httpClient.post("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append("api", endpoint.apiName)
+                        append("version", endpoint.version.toString())
+                        append("method", method)
+                        fields.forEach { (key, value) -> append(key, value) }
+                        append(
+                            "file",
+                            fileBytes,
+                            Headers.build {
+                                append(HttpHeaders.ContentDisposition, "filename=\"$safeHeaderName\"")
+                            },
+                        )
+                    },
+                ),
+            )
+        }
+        ensureHttpSuccess(response, endpoint.apiName)
+        return response.bodyAsText()
+    }
+
+    private fun ensureHttpSuccess(response: HttpResponse, apiName: String) {
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("HTTP ${response.status.value} ${response.status.description} ($apiName)")
+        }
     }
 
     private fun buildCookieHeader(): String? {
@@ -255,6 +357,7 @@ class SynologyApiClient(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(message = t.message ?: "Request failed: $apiName", cause = t))
     }
 }

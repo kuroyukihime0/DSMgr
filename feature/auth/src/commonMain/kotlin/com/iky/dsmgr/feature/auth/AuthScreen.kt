@@ -22,6 +22,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +62,8 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val savedProfiles by authRepository.savedProfiles.collectAsState()
 
+    var useQuickConnect by remember { mutableStateOf(false) }
+    var quickConnectId by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("5001") }
     var useHttps by remember { mutableStateOf(true) }
@@ -86,7 +89,13 @@ fun AuthScreen(
             when (result) {
                 is DsmResult.Success -> Unit
                 is DsmResult.Failure -> {
-                    host = profile.host
+                    if (!profile.quickConnectId.isNullOrBlank()) {
+                        useQuickConnect = true
+                        quickConnectId = profile.quickConnectId.orEmpty()
+                    } else {
+                        useQuickConnect = false
+                        host = profile.host
+                    }
                     portText = profile.port.toString()
                     useHttps = profile.useHttps
                     trustSelfSigned = profile.sslPolicy == SslPolicy.TRUST_ALL
@@ -121,13 +130,20 @@ fun AuthScreen(
         }
 
         val parsedPort = portText.toIntOrNull()
-        if (host.isBlank()) {
-            errorMessage = "请输入 NAS 服务器地址（IP 或域名）"
-            return
-        }
-        if (parsedPort == null || parsedPort !in 1..65535) {
-            errorMessage = "端口范围必须为 1 - 65535"
-            return
+        if (useQuickConnect) {
+            if (quickConnectId.isBlank()) {
+                errorMessage = "请输入 QuickConnect ID"
+                return
+            }
+        } else {
+            if (host.isBlank()) {
+                errorMessage = "请输入 NAS 服务器地址（IP 或域名）"
+                return
+            }
+            if (parsedPort == null || parsedPort !in 1..65535) {
+                errorMessage = "端口范围必须为 1 - 65535"
+                return
+            }
         }
         if (username.isBlank() || password.isEmpty()) {
             errorMessage = "请输入账号和密码"
@@ -143,14 +159,15 @@ fun AuthScreen(
         scope.launch {
             val result = authRepository.login(
                 LoginRequest(
-                    host = host.trim(),
-                    port = parsedPort,
+                    host = if (useQuickConnect) quickConnectId.trim() else host.trim(),
+                    port = parsedPort ?: if (useHttps) 5001 else 5000,
                     useHttps = useHttps,
                     sslPolicy = if (trustSelfSigned) SslPolicy.TRUST_ALL else SslPolicy.STRICT_CA,
                     username = username.trim(),
                     password = password,
                     otpCode = otpCode.takeIf { requireOtp && it.isNotBlank() },
                     rememberDevice = rememberDevice,
+                    quickConnectId = quickConnectId.trim().takeIf { useQuickConnect },
                 ),
             )
             isLoading = false
@@ -204,7 +221,7 @@ fun AuthScreen(
                                             style = MaterialTheme.typography.bodyLarge,
                                         )
                                         Text(
-                                            text = "${profile.baseUrl} · ${profile.username}",
+                                            text = "${profile.displayEndpoint} · ${profile.username}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -253,31 +270,56 @@ fun AuthScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !useQuickConnect,
+                                onClick = { useQuickConnect = false },
+                                label = { Text("IP / 域名") },
+                            )
+                            FilterChip(
+                                selected = useQuickConnect,
+                                onClick = { useQuickConnect = true },
+                                label = { Text("QuickConnect") },
+                            )
+                        }
+
+                        if (useQuickConnect) {
                             OutlinedTextField(
-                                value = host,
-                                onValueChange = {
-                                    host = it
-                                    activeProfileIdForOtp = null
-                                },
-                                label = { Text("服务器地址") },
-                                placeholder = { Text("192.168.1.10") },
+                                value = quickConnectId,
+                                onValueChange = { quickConnectId = it },
+                                label = { Text("QuickConnect ID") },
+                                placeholder = { Text("例如：myhome-nas") },
                                 singleLine = true,
                                 enabled = !isLoading,
-                                modifier = Modifier.weight(2f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedTextField(
-                                value = portText,
-                                onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                                label = { Text("端口") },
-                                singleLine = true,
-                                enabled = !isLoading,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f),
-                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = host,
+                                    onValueChange = {
+                                        host = it
+                                        activeProfileIdForOtp = null
+                                    },
+                                    label = { Text("服务器地址") },
+                                    placeholder = { Text("192.168.1.10") },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    modifier = Modifier.weight(2f),
+                                )
+                                OutlinedTextField(
+                                    value = portText,
+                                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                                    label = { Text("端口") },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
 
                         Row(

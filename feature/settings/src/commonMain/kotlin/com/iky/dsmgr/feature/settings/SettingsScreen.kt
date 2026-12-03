@@ -12,6 +12,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.DsmResult
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -48,8 +51,10 @@ fun SettingsScreen(
     onOpenControlPanel: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
+    preferencesRepository: PreferencesRepository = koinInject(),
 ) {
     val session by authRepository.activeSession.collectAsState()
+    val themeMode by preferencesRepository.themeMode.collectAsState()
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
@@ -118,6 +123,24 @@ fun SettingsScreen(
                                 Text("打开")
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("外观主题", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { preferencesRepository.setThemeMode(mode) },
+                            label = { Text(mode.label) },
+                        )
                     }
                 }
             }

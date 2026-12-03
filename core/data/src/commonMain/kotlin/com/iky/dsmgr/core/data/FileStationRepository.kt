@@ -5,6 +5,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
+import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
 
 interface FileStationRepository {
@@ -17,6 +18,10 @@ interface FileStationRepository {
     suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit>
     suspend fun rename(path: String, newName: String): DsmResult<Unit>
     suspend fun delete(path: String): DsmResult<Unit>
+    suspend fun listSharingLinks(): DsmResult<List<SharedLink>>
+    suspend fun createSharingLink(path: String, password: String? = null): DsmResult<SharedLink>
+    suspend fun deleteSharingLink(linkId: String): DsmResult<Unit>
+    suspend fun readTextPreview(path: String): DsmResult<String>
 }
 
 class DefaultFileStationRepository(
@@ -59,5 +64,29 @@ class DefaultFileStationRepository(
         val (api, err) = apiOrError()
         if (api == null) return DsmResult.Failure(err!!)
         return api.delete(listOf(path))
+    }
+
+    override suspend fun listSharingLinks(): DsmResult<List<SharedLink>> {
+        val (api, err) = apiOrError()
+        if (api == null) return DsmResult.Failure(err!!)
+        return api.listSharingLinks()
+    }
+
+    override suspend fun createSharingLink(path: String, password: String?): DsmResult<SharedLink> {
+        val (api, err) = apiOrError()
+        if (api == null) return DsmResult.Failure(err!!)
+        return api.createSharingLink(path, password)
+    }
+
+    override suspend fun deleteSharingLink(linkId: String): DsmResult<Unit> {
+        val (api, err) = apiOrError()
+        if (api == null) return DsmResult.Failure(err!!)
+        return api.deleteSharingLink(linkId)
+    }
+
+    override suspend fun readTextPreview(path: String): DsmResult<String> {
+        val (api, err) = apiOrError()
+        if (api == null) return DsmResult.Failure(err!!)
+        return api.readTextPreview(path)
     }
 }

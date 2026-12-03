@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.StorageOverviewSnapshot
 import com.iky.dsmgr.core.model.StoragePoolInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,6 +46,7 @@ class StorageManagerApi(
                 DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.StorageOverview.apiName, envelope.error))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             DsmResult.Failure(DsmError.Network(t.message ?: "Failed to load storage overview", t))
         }
     }

@@ -46,7 +46,7 @@ class ControlPanelApiTest {
                 }
 
                 "SYNO.Core.Share" -> respond(
-                    """{"success":true,"data":{"shares":[{"name":"homes","vol_path":"/volume1","desc":"User homes","enable_recycle_bin":true,"encryption":0}]}}""",
+                    """{"success":true,"data":{"shares":[{"name":"homes","vol_path":"/volume1","desc":"User homes","additional":{"enable_recycle_bin":true,"encryption":1}}]}}""",
                     HttpStatusCode.OK,
                     headers,
                 )
@@ -59,7 +59,10 @@ class ControlPanelApiTest {
 
                 "SYNO.Core.Terminal" -> when (form["method"]) {
                     "get" -> respond("""{"success":true,"data":{"enable_ssh":true,"ssh_port":2222}}""", HttpStatusCode.OK, headers)
-                    else -> respond("""{"success":true,"data":{}}""", HttpStatusCode.OK, headers)
+                    else -> {
+                        assertEquals("false", form["enable_telnet"])
+                        respond("""{"success":true,"data":{}}""", HttpStatusCode.OK, headers)
+                    }
                 }
 
                 else -> respond("""{"success":false,"error":{"code":102}}""", HttpStatusCode.OK, headers)
@@ -77,6 +80,7 @@ class ControlPanelApiTest {
         val shares = assertIs<DsmResult.Success<List<SharedFolderInfo>>>(api.listSharedFolders()).data
         assertEquals("homes", shares.first().name)
         assertTrue(shares.first().enableRecycleBin)
+        assertTrue(shares.first().isEncrypted)
 
         val users = assertIs<DsmResult.Success<List<DsmUserInfo>>>(api.listUsers()).data
         assertEquals("admin", users.first().name)
