@@ -76,8 +76,8 @@ jobs:
           name: release-desktop-${{ matrix.platform }}
           path: ${{ matrix.artifact_path }}
 
-  build-ios-framework:
-    name: Build iOS Release Framework
+  build-ios-ipa:
+    name: Package iOS Unsigned IPA
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -95,21 +95,44 @@ jobs:
       - name: Link iOS Arm64 Release Framework
         run: ./gradlew :composeApp:linkReleaseFrameworkIosArm64 --no-daemon
 
-      - name: Archive ComposeApp.framework
+      - name: Generate Xcode project with XcodeGen
         run: |
-          cd composeApp/build/bin/iosArm64/releaseFramework
-          zip -r ComposeApp-iosArm64.framework.zip ComposeApp.framework
+          brew install xcodegen
+          cd iosApp
+          xcodegen generate
 
-      - name: Upload iOS Framework
+      - name: Build Unsigned iOS App (iphoneos arm64)
+        run: |
+          xcodebuild \
+            -project iosApp/DSMgr.xcodeproj \
+            -scheme DSMgr \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/ios-release/Build/Products/Release-iphoneos/DSMgr.app build/ipa/Payload/
+          cd build/ipa
+          zip -r DSMgr-unsigned.ipa Payload
+
+      - name: Upload Unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-framework
-          path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp-iosArm64.framework.zip
+          name: release-ios-unsigned-ipa
+          path: build/ipa/DSMgr-unsigned.ipa
 
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-android, build-desktop, build-ios-framework]
+    needs: [build-android, build-desktop, build-ios-ipa]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
