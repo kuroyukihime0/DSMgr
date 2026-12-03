@@ -86,6 +86,11 @@ val LocalDsmgrColors = staticCompositionLocalOf { LightExtendedColors }
  */
 val LocalFloatingBarBottomPadding = staticCompositionLocalOf<Dp> { 0.dp }
 
+/**
+ * True when running in compact/mobile shell where Ops tools already have an outer OpsToolTopBar.
+ */
+val LocalIsCompactScreen = staticCompositionLocalOf { false }
+
 val dsmgrColors: DsmgrExtendedColors
     @Composable get() = LocalDsmgrColors.current
 

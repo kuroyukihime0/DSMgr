@@ -52,6 +52,7 @@ import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
 import com.iky.dsmgr.core.ui.components.ChartSeries
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
@@ -135,9 +136,21 @@ fun DashboardScreen(
         }
     }
 
+    LaunchedEffect(session?.profile?.id) {
+        snapshot = null
+        processes = emptyList()
+        cpuHistory = emptyList()
+        memHistory = emptyList()
+        rxHistory = emptyList()
+        txHistory = emptyList()
+        errorText = null
+    }
+
     LaunchedEffect(session?.profile?.id, selectedTab) {
         while (isActive && session != null) {
-            loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
+            if (!isRefreshing) {
+                loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
+            }
             delay(3_000L)
         }
     }
@@ -193,17 +206,11 @@ fun DashboardScreen(
             )
 
             if (errorText != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = errorText.orEmpty(),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
+                DsmgrBanner(
+                    text = errorText.orEmpty(),
+                    isError = true,
+                    onDismiss = { errorText = null },
+                )
             }
 
             when (selectedTab) {
@@ -329,23 +336,31 @@ fun DashboardScreen(
                 }
 
                 session?.capabilities?.let { caps ->
-                    val detectedFeatures = buildList {
-                        if (caps.hasFileStation) add("File Station")
-                        if (caps.hasContainerManager) add("Container Manager")
-                        if (caps.hasContainerProjects) add("Compose Projects")
-                        if (caps.hasDownloadStation) add("Download Station")
-                        if (caps.hasVirtualMachineManager) add("VMM")
-                        if (caps.hasStorageTiering) add("Storage Tiering")
-                        if (caps.hasPhotos) add("Synology Photos")
+                    val detectedFeatures = buildList<Pair<String, DashboardQuickTool?>> {
+                        if (caps.hasFileStation) add("File Station" to null)
+                        if (caps.hasContainerManager) add("Container Manager" to DashboardQuickTool.DOCKER)
+                        if (caps.hasContainerProjects) add("Compose Projects" to DashboardQuickTool.DOCKER)
+                        if (caps.hasDownloadStation) add("Download Station" to DashboardQuickTool.DOWNLOADS)
+                        if (caps.hasVirtualMachineManager) add("VMM" to DashboardQuickTool.VMM)
+                        if (caps.hasStorageTiering) add("Storage Tiering" to DashboardQuickTool.STORAGE)
+                        if (caps.hasPhotos) add("Synology Photos" to null)
                     }
                     if (detectedFeatures.isNotEmpty()) {
-                        Text(s.dashDetectedCapabilities, style = MaterialTheme.typography.titleSmall)
+                        DsmgrSectionLabel(s.dashDetectedCapabilities)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            detectedFeatures.forEach { feature ->
-                                AssistChip(onClick = {}, label = { Text(feature) })
+                            detectedFeatures.forEach { (feature, targetTool) ->
+                                AssistChip(
+                                    onClick = {
+                                        if (targetTool != null) {
+                                            onOpenQuickTool?.invoke(targetTool)
+                                        }
+                                    },
+                                    enabled = targetTool != null && onOpenQuickTool != null,
+                                    label = { Text(feature) },
+                                )
                             }
                         }
                     }
@@ -353,7 +368,7 @@ fun DashboardScreen(
             }
 
             DashboardTab.MONITOR -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -382,7 +397,7 @@ fun DashboardScreen(
                     }
                 }
 
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -410,7 +425,7 @@ fun DashboardScreen(
                     }
                 }
 
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -492,7 +507,7 @@ private fun QuickToolPill(
 
 @Composable
 private fun UtilizationCard(util: SystemUtilization, s: DsmgrStrings) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -536,7 +551,7 @@ private fun UtilizationCard(util: SystemUtilization, s: DsmgrStrings) {
 
 @Composable
 private fun StorageCard(volumes: List<StorageVolumeInfo>, s: DsmgrStrings) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -564,7 +579,7 @@ private fun StorageCard(volumes: List<StorageVolumeInfo>, s: DsmgrStrings) {
 
 @Composable
 private fun ConnectionsCard(connections: List<ConnectedUser>, s: DsmgrStrings) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
@@ -83,6 +85,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
+    var isPowerBusy by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
@@ -129,6 +133,8 @@ fun SettingsScreen(
                                     Text(
                                         text = active.profile.displayEndpoint,
                                         style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Text(
@@ -313,13 +319,19 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
+                                enabled = !isPowerBusy,
                                 onClick = { pendingPowerAction = PowerAction.REBOOT },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(s.settingsReboot)
+                                if (isPowerBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text(s.settingsReboot)
+                                }
                             }
                             OutlinedButton(
+                                enabled = !isPowerBusy,
                                 onClick = { pendingPowerAction = PowerAction.SHUTDOWN },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -348,7 +360,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.outlineVariant,
                         )
                         OutlinedButton(
-                            onClick = { scope.launch { authRepository.logout() } },
+                            onClick = { showLogoutConfirm = true },
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = MaterialTheme.colorScheme.error,
@@ -365,6 +377,29 @@ fun SettingsScreen(
         }
     }
 
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text(s.settingsLogout) },
+            text = { Text(session?.profile?.displayEndpoint.orEmpty()) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutConfirm = false
+                        scope.launch { authRepository.logout() }
+                    },
+                ) {
+                    Text(s.commonConfirm, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
+    }
+
     pendingPowerAction?.let { action ->
         val actionTitle = if (action == PowerAction.REBOOT) s.settingsReboot else s.settingsShutdown
         val confirmMsg = if (action == PowerAction.REBOOT) s.settingsRebootConfirm else s.settingsShutdownConfirm
@@ -377,13 +412,18 @@ fun SettingsScreen(
                     onClick = {
                         pendingPowerAction = null
                         scope.launch {
-                            val result = when (action) {
-                                PowerAction.REBOOT -> dashboardRepository.rebootNas()
-                                PowerAction.SHUTDOWN -> dashboardRepository.shutdownNas()
-                            }
-                            statusMessage = when (result) {
-                                is DsmResult.Success -> s.settingsPowerSent(actionTitle)
-                                is DsmResult.Failure -> s.settingsPowerFailed(s.errorMessage(result.error))
+                            isPowerBusy = true
+                            try {
+                                val result = when (action) {
+                                    PowerAction.REBOOT -> dashboardRepository.rebootNas()
+                                    PowerAction.SHUTDOWN -> dashboardRepository.shutdownNas()
+                                }
+                                statusMessage = when (result) {
+                                    is DsmResult.Success -> s.settingsPowerSent(actionTitle)
+                                    is DsmResult.Failure -> s.settingsPowerFailed(s.errorMessage(result.error))
+                                }
+                            } finally {
+                                isPowerBusy = false
                             }
                         }
                     },
