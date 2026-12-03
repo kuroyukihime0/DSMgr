@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
@@ -377,6 +379,7 @@ private fun AdaptiveMainShell() {
 
     val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
     val lastRootTab = runCatching { MainTab.valueOf(lastRootTabName) }.getOrDefault(MainTab.OpsHub)
+    val tabStateHolder = rememberSaveableStateHolder()
 
     val selectTab: (MainTab) -> Unit = { target ->
         if (target in MobileRootTabs) {
@@ -396,7 +399,10 @@ private fun AdaptiveMainShell() {
 
         if (useRail) {
             val effectiveDesktopTab = if (selectedTab == MainTab.OpsHub) MainTab.Docker else selectedTab
-            CompositionLocalProvider(LocalFloatingBarBottomPadding provides 0.dp) {
+            CompositionLocalProvider(
+                LocalFloatingBarBottomPadding provides 0.dp,
+                LocalIsCompactScreen provides false,
+            ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     NavigationRail(
                         containerColor = palette.cardSurface,
@@ -430,10 +436,12 @@ private fun AdaptiveMainShell() {
                     }
                     VerticalDivider(thickness = 1.dp, color = palette.cardBorder)
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        TabContent(
-                            tab = effectiveDesktopTab,
-                            onSelectTab = selectTab,
-                        )
+                        tabStateHolder.SaveableStateProvider(effectiveDesktopTab.name) {
+                            TabContent(
+                                tab = effectiveDesktopTab,
+                                onSelectTab = selectTab,
+                            )
+                        }
                     }
                 }
             }
@@ -445,6 +453,7 @@ private fun AdaptiveMainShell() {
 
             CompositionLocalProvider(
                 LocalFloatingBarBottomPadding provides if (isOpsTool) 20.dp else 96.dp,
+                LocalIsCompactScreen provides true,
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -461,18 +470,22 @@ private fun AdaptiveMainShell() {
                                 color = palette.sheetCanvas,
                             ) {
                                 Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    tabStateHolder.SaveableStateProvider(selectedTab.name) {
+                                        TabContent(
+                                            tab = selectedTab,
+                                            onSelectTab = selectTab,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                tabStateHolder.SaveableStateProvider(selectedTab.name) {
                                     TabContent(
                                         tab = selectedTab,
                                         onSelectTab = selectTab,
                                     )
                                 }
-                            }
-                        } else {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                TabContent(
-                                    tab = selectedTab,
-                                    onSelectTab = selectTab,
-                                )
                             }
                         }
                     }
@@ -501,6 +514,7 @@ private fun AdaptiveMainShell() {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp)
                             .padding(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),

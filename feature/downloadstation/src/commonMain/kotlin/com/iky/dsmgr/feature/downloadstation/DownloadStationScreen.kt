@@ -1,8 +1,10 @@
 package com.iky.dsmgr.feature.downloadstation
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,15 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -33,14 +34,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
+import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -59,11 +67,14 @@ fun DownloadStationScreen(
     repository: DownloadStationRepository = koinInject(),
 ) {
     val s = strings
+    val palette = dsmgrColors
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
 
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
     var filter by remember { mutableStateOf(DownloadFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
+    var isCreating by remember { mutableStateOf(false) }
     var busyTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -92,7 +103,7 @@ fun DownloadStationScreen(
 
     LaunchedEffect(Unit) {
         while (isActive) {
-            reload()
+            if (!isLoading) reload()
             delay(5_000L)
         }
     }
@@ -106,116 +117,137 @@ fun DownloadStationScreen(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(s.dlTitle, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    s.dlSubtitle(tasks.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showCreateDialog = true }) {
-                    Icon(DsmgrIcons.Add, contentDescription = s.dlCreateTitle)
-                }
-                IconButton(
-                    onClick = { scope.launch { reload() } },
-                    enabled = !isLoading,
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+    DsmgrOpsScaffold(
+        title = s.dlTitle,
+        subtitle = s.dlSubtitle(tasks.size),
+        modifier = modifier,
+        actions = {
+            Surface(
+                onClick = { showCreateDialog = true },
+                enabled = !isCreating,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isCreating) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                        Icon(
+                            imageVector = DsmgrIcons.Add,
+                            contentDescription = s.dlCreateTitle,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DownloadFilter.entries.forEach { option ->
-                val label = when (option) {
-                    DownloadFilter.ALL -> s.commonAll
-                    DownloadFilter.ACTIVE -> s.dlFilterActive
-                    DownloadFilter.PAUSED -> s.dlFilterPaused
-                    DownloadFilter.FINISHED -> s.dlFilterFinished
-                }
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { filter = option },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
+            Surface(
+                onClick = { scope.launch { reload() } },
+                enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.iconBadgeBg,
+                modifier = Modifier.size(38.dp),
             ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                isLoading && tasks.isEmpty() -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.iconBadgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
-
-                filtered.isEmpty() -> {
-                    Text(
-                        text = s.dlEmpty,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DownloadFilter.entries.forEach { option ->
+                    val label = when (option) {
+                        DownloadFilter.ALL -> s.commonAll
+                        DownloadFilter.ACTIVE -> s.dlFilterActive
+                        DownloadFilter.PAUSED -> s.dlFilterPaused
+                        DownloadFilter.FINISHED -> s.dlFilterFinished
+                    }
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(12.dp),
                     )
                 }
+            }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(filtered, key = { it.id }) { task ->
-                            DownloadTaskCard(
-                                task = task,
-                                s = s,
-                                isBusy = task.id in busyTaskIds,
-                                onPauseResume = {
-                                    if (task.id in busyTaskIds) return@DownloadTaskCard
-                                    scope.launch {
-                                        busyTaskIds = busyTaskIds + task.id
-                                        try {
-                                            val res = if (task.isPaused) {
-                                                repository.resume(task.id)
-                                            } else {
-                                                repository.pause(task.id)
+            if (errorText != null) {
+                DsmgrBanner(
+                    text = errorText.orEmpty(),
+                    isError = true,
+                    onDismiss = { errorText = null },
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    isLoading && tasks.isEmpty() -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
+                    filtered.isEmpty() -> {
+                        Text(
+                            text = s.dlEmpty,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = bottomDockPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(filtered, key = { it.id }) { task ->
+                                DownloadTaskCard(
+                                    task = task,
+                                    s = s,
+                                    isBusy = task.id in busyTaskIds,
+                                    onPauseResume = {
+                                        if (task.id in busyTaskIds) return@DownloadTaskCard
+                                        scope.launch {
+                                            busyTaskIds = busyTaskIds + task.id
+                                            try {
+                                                val res = if (task.isPaused) {
+                                                    repository.resume(task.id)
+                                                } else {
+                                                    repository.pause(task.id)
+                                                }
+                                                when (res) {
+                                                    is DsmResult.Success -> reload()
+                                                    is DsmResult.Failure -> errorText = s.dlOpFailed(s.errorMessage(res.error))
+                                                }
+                                            } finally {
+                                                busyTaskIds = busyTaskIds - task.id
                                             }
-                                            when (res) {
-                                                is DsmResult.Success -> reload()
-                                                is DsmResult.Failure -> errorText = s.dlOpFailed(s.errorMessage(res.error))
-                                            }
-                                        } finally {
-                                            busyTaskIds = busyTaskIds - task.id
                                         }
-                                    }
-                                },
-                                onDelete = { deletingTask = task },
-                            )
+                                    },
+                                    onDelete = { deletingTask = task },
+                                )
+                            }
                         }
                     }
                 }
@@ -230,9 +262,14 @@ fun DownloadStationScreen(
             onCreate = { uri, dest ->
                 showCreateDialog = false
                 scope.launch {
-                    when (val res = repository.createTask(uri, dest)) {
-                        is DsmResult.Success -> reload()
-                        is DsmResult.Failure -> errorText = s.dlCreateFailed(s.errorMessage(res.error))
+                    isCreating = true
+                    try {
+                        when (val res = repository.createTask(uri, dest)) {
+                            is DsmResult.Success -> reload()
+                            is DsmResult.Failure -> errorText = s.dlCreateFailed(s.errorMessage(res.error))
+                        }
+                    } finally {
+                        isCreating = false
                     }
                 }
             },
@@ -248,10 +285,16 @@ fun DownloadStationScreen(
                 TextButton(
                     onClick = {
                         deletingTask = null
+                        if (target.id in busyTaskIds) return@TextButton
                         scope.launch {
-                            when (val res = repository.delete(target.id)) {
-                                is DsmResult.Success -> reload()
-                                is DsmResult.Failure -> errorText = s.dlDeleteFailed(s.errorMessage(res.error))
+                            busyTaskIds = busyTaskIds + target.id
+                            try {
+                                when (val res = repository.delete(target.id)) {
+                                    is DsmResult.Success -> reload()
+                                    is DsmResult.Failure -> errorText = s.dlDeleteFailed(s.errorMessage(res.error))
+                                }
+                            } finally {
+                                busyTaskIds = busyTaskIds - target.id
                             }
                         }
                     },
@@ -274,7 +317,7 @@ private fun DownloadTaskCard(
     onPauseResume: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -287,25 +330,24 @@ private fun DownloadTaskCard(
                 Text(
                     text = task.title,
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
                 Surface(
-                    shape = MaterialTheme.shapes.small,
+                    shape = CircleShape,
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
                         text = task.status.ifBlank { s.commonUnknown },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { task.progressFraction },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            DsmgrGradientProgressBar(progress = task.progressFraction)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -313,7 +355,7 @@ private fun DownloadTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val pct = (task.progressFraction * 100).toInt()
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "${formatSize(task.downloadedBytes)} / ${formatSize(task.totalBytes)} ($pct%)",
                         style = MaterialTheme.typography.bodySmall,
@@ -340,7 +382,11 @@ private fun DownloadTaskCard(
                             }
                         }
                         IconButton(onClick = onDelete) {
-                            Icon(DsmgrIcons.Delete, contentDescription = s.commonDelete)
+                            Icon(
+                                imageVector = DsmgrIcons.Delete,
+                                contentDescription = s.commonDelete,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                 }
@@ -369,6 +415,7 @@ private fun CreateDownloadDialog(
                     label = { Text(s.dlLinkLabel) },
                     placeholder = { Text("magnet:? / http:// / https://") },
                     maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -377,6 +424,7 @@ private fun CreateDownloadDialog(
                     label = { Text(s.dlDestLabel) },
                     placeholder = { Text(s.dlDestPlaceholder) },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

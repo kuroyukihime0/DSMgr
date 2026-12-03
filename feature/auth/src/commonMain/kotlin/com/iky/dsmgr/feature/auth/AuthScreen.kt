@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -35,6 +37,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -110,6 +114,7 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var activeProfileIdForOtp by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var deletingProfile by remember { mutableStateOf<NasProfile?>(null) }
 
     fun connectSavedProfile(profile: NasProfile) {
         isLoading = true
@@ -142,14 +147,20 @@ fun AuthScreen(
         }
     }
 
-    LaunchedEffect(autoConnectDefault, defaultProfileId) {
+    LaunchedEffect(autoConnectDefault, defaultProfileId, savedProfiles) {
         if (autoConnectDefault && !isLoading) {
             val targetId = defaultProfileId
-            val target = if (targetId != null) savedProfiles.firstOrNull { it.id == targetId } else null
-            onAutoConnectAttempted()
+            if (targetId == null) {
+                onAutoConnectAttempted()
+                return@LaunchedEffect
+            }
+            val target = savedProfiles.firstOrNull { it.id == targetId }
             if (target != null) {
+                onAutoConnectAttempted()
                 autoConnectingName = target.name
                 connectSavedProfile(target)
+            } else if (savedProfiles.isNotEmpty()) {
+                onAutoConnectAttempted()
             }
         }
     }
@@ -374,6 +385,7 @@ fun AuthScreen(
                                                     style = MaterialTheme.typography.titleSmall,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 if (isDefault) {
                                                     Surface(
@@ -418,10 +430,7 @@ fun AuthScreen(
                                             )
                                         }
                                         IconButton(
-                                            onClick = {
-                                                if (isDefault) preferencesRepository.setDefaultProfileId(null)
-                                                authRepository.deleteSavedProfile(profile.id)
-                                            },
+                                            onClick = { deletingProfile = profile },
                                             enabled = !isLoading,
                                         ) {
                                             Icon(
@@ -523,6 +532,7 @@ fun AuthScreen(
                                 leadingIcon = { Icon(DsmgrIcons.Person, contentDescription = null) },
                                 singleLine = true,
                                 enabled = !isLoading,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 shape = fieldShape,
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
@@ -551,6 +561,13 @@ fun AuthScreen(
                                 },
                                 singleLine = true,
                                 enabled = !isLoading,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = if (requireOtp) ImeAction.Next else ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { if (!isLoading && !requireOtp) submitLogin() },
+                                ),
                                 shape = fieldShape,
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
@@ -648,7 +665,7 @@ fun AuthScreen(
                                 }
                             }
 
-                            val bannerError = errorMessage ?: sessionExpiredMessage?.let { s.errSessionExpired(119) }
+                            val bannerError = errorMessage ?: sessionExpiredMessage?.takeIf { it.isNotBlank() }
                             if (bannerError != null) {
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -670,7 +687,7 @@ fun AuthScreen(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = Color.White,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
                                 ),
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
                             ) {
@@ -678,7 +695,7 @@ fun AuthScreen(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(20.dp),
                                         strokeWidth = 2.dp,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onPrimary,
                                     )
                                 } else {
                                     Text(
@@ -694,5 +711,31 @@ fun AuthScreen(
                 }
             }
         }
+    }
+
+    deletingProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingProfile = null },
+            title = { Text(s.authDeleteNode) },
+            text = { Text(s.dockerDeleteConfirm(target.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (target.id == defaultProfileId) {
+                            preferencesRepository.setDefaultProfileId(null)
+                        }
+                        authRepository.deleteSavedProfile(target.id)
+                        deletingProfile = null
+                    },
+                ) {
+                    Text(s.commonDelete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingProfile = null }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 }

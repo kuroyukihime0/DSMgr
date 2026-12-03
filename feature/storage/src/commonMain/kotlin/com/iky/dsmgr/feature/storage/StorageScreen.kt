@@ -4,20 +4,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,14 +28,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.model.DiskDriveInfo
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.StorageOverviewSnapshot
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
+import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -47,6 +53,8 @@ fun StorageScreen(
     storageRepository: StorageRepository = koinInject(),
 ) {
     val s = strings
+    val palette = dsmgrColors
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
 
     var overview by remember { mutableStateOf<StorageOverviewSnapshot?>(null) }
@@ -72,136 +80,156 @@ fun StorageScreen(
         reload()
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(s.storageTitle, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    s.storageSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(
+    DsmgrOpsScaffold(
+        title = s.storageTitle,
+        subtitle = s.storageSubtitle,
+        modifier = modifier,
+        actions = {
+            Surface(
                 onClick = { scope.launch { reload() } },
                 enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.iconBadgeBg,
+                modifier = Modifier.size(38.dp),
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.iconBadgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
-        }
-
-        if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (errorText != null) {
+                DsmgrBanner(
                     text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
+                    isError = true,
+                    onDismiss = { errorText = null },
                 )
             }
-        }
 
-        if (isLoading && overview == null) {
-            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+            if (isLoading && overview == null) {
+                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
             }
-        }
 
-        overview?.let { data ->
-            if (data.volumes.isNotEmpty()) {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(s.storageVolumes(data.volumes.size), style = MaterialTheme.typography.titleMedium)
-                        data.volumes.forEachIndexed { idx, vol ->
-                            if (idx > 0) HorizontalDivider()
-                            val pct = (vol.usageFraction * 100).toInt()
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            overview?.let { data ->
+                if (data.volumes.isEmpty() && data.pools.isEmpty() && data.disks.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = s.commonUnknown,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (data.volumes.isNotEmpty()) {
+                    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(s.storageVolumes(data.volumes.size), style = MaterialTheme.typography.titleMedium)
+                            data.volumes.forEachIndexed { idx, vol ->
+                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                val pct = (vol.usageFraction * 100).toInt()
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${vol.displayName} · ${vol.fsType.uppercase()}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                        )
+                                        StatusBadge(vol.status, s)
+                                    }
+                                    DsmgrGradientProgressBar(progress = vol.usageFraction)
+                                    Text(
+                                        "${formatBytes(vol.usedBytes)} / ${formatBytes(vol.totalBytes)} ($pct%)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (data.pools.isNotEmpty()) {
+                    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(s.storagePools(data.pools.size), style = MaterialTheme.typography.titleMedium)
+                            data.pools.forEachIndexed { idx, pool ->
+                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("${vol.displayName} · ${vol.fsType.uppercase()}", style = MaterialTheme.typography.bodyMedium)
-                                    StatusBadge(vol.status, s)
-                                }
-                                LinearProgressIndicator(
-                                    progress = { vol.usageFraction },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Text(
-                                    "${formatBytes(vol.usedBytes)} / ${formatBytes(vol.totalBytes)} ($pct%)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (data.pools.isNotEmpty()) {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(s.storagePools(data.pools.size), style = MaterialTheme.typography.titleMedium)
-                        data.pools.forEachIndexed { idx, pool ->
-                            if (idx > 0) HorizontalDivider()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column {
-                                    Text(pool.id, style = MaterialTheme.typography.bodyMedium)
-                                    if (pool.raidType.isNotBlank()) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
-                                            "${s.storageRaidType}: ${pool.raidType.uppercase()}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            text = pool.id,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (pool.raidType.isNotBlank()) {
+                                            Text(
+                                                "${s.storageRaidType}: ${pool.raidType.uppercase()}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
+                                    StatusBadge(pool.status, s)
                                 }
-                                StatusBadge(pool.status, s)
                             }
+                        }
+                    }
+                }
+
+                if (data.disks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        DsmgrSectionLabel(s.storageDisks(data.disks.size))
+                        data.disks.forEach { disk ->
+                            DiskCard(disk, s)
                         }
                     }
                 }
             }
 
-            if (data.disks.isNotEmpty()) {
-                Text(s.storageDisks(data.disks.size), style = MaterialTheme.typography.titleMedium)
-                data.disks.forEach { disk ->
-                    DiskCard(disk, s)
-                }
-            }
+            Spacer(modifier = Modifier.height(bottomDockPadding))
         }
     }
 }
 
 @Composable
 private fun DiskCard(disk: DiskDriveInfo, s: DsmgrStrings) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -211,7 +239,13 @@ private fun DiskCard(disk: DiskDriveInfo, s: DsmgrStrings) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${disk.name} (${disk.diskType.ifBlank { "Disk" }})", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "${disk.name} (${disk.diskType.ifBlank { s.commonUnknown }})",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
                 StatusBadge(disk.status, s)
             }
             val modelLine = listOf(disk.vendor, disk.model).filter { it.isNotBlank() }.joinToString(" ")
@@ -239,14 +273,14 @@ private fun DiskCard(disk: DiskDriveInfo, s: DsmgrStrings) {
 private fun StatusBadge(status: String, s: DsmgrStrings) {
     val isHealthy = status.equals("normal", ignoreCase = true) || status.equals("healthy", ignoreCase = true)
     Surface(
-        shape = MaterialTheme.shapes.small,
+        shape = CircleShape,
         color = if (isHealthy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
     ) {
         Text(
             text = if (isHealthy) s.commonNormal else status,
             style = MaterialTheme.typography.labelSmall,
             color = if (isHealthy) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
         )
     }
 }
