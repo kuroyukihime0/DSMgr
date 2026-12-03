@@ -11,11 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +40,7 @@ import com.iky.dsmgr.core.model.DashboardSnapshot
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -112,7 +108,7 @@ fun DashboardScreen(
                 if (isRefreshing) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(Icons.Default.Refresh, contentDescription = "立即刷新")
+                    Icon(DsmgrIcons.Refresh, contentDescription = "立即刷新")
                 }
             }
         }
@@ -213,7 +209,7 @@ private fun UtilizationCard(util: SystemUtilization) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(DsmgrIcons.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text("资源监控", style = MaterialTheme.typography.titleMedium)
             }
 
@@ -257,7 +253,7 @@ private fun StorageCard(volumes: List<StorageVolumeInfo>) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(DsmgrIcons.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text("存储空间", style = MaterialTheme.typography.titleMedium)
             }
 
@@ -285,7 +281,7 @@ private fun ConnectionsCard(connections: List<ConnectedUser>) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.People, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(DsmgrIcons.People, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text("当前连接用户 (${connections.size})", style = MaterialTheme.typography.titleMedium)
             }
 

@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -27,18 +25,33 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.coreDataModule
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
+import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
+import com.iky.dsmgr.feature.docker.DockerScreen
+import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
+import com.iky.dsmgr.feature.logs.LogsScreen
+import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
+import com.iky.dsmgr.feature.storage.StorageScreen
+import com.iky.dsmgr.feature.vmm.VmmScreen
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
-    Dashboard("控制台", Icons.Default.Dashboard),
-    Files("文件", Icons.Default.Folder),
-    Settings("设置", Icons.Default.Settings),
+    Dashboard("控制台", DsmgrIcons.Dashboard),
+    Files("文件", DsmgrIcons.Folder),
+    Docker("容器", DsmgrIcons.Container),
+    Downloads("下载", DsmgrIcons.Download),
+    Storage("存储", DsmgrIcons.Storage),
+    Packages("套件", DsmgrIcons.Apps),
+    Vmm("虚拟机", DsmgrIcons.Memory),
+    Logs("日志", DsmgrIcons.Terminal),
+    ControlPanel("控制面板", DsmgrIcons.Apps),
+    Settings("更多", DsmgrIcons.Settings),
 }
 
 @Composable
@@ -71,7 +84,9 @@ private fun AdaptiveMainShell() {
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize()) {
-                NavigationRail {
+                NavigationRail(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     MainTab.entries.forEach { tab ->
                         NavigationRailItem(
                             selected = selectedTab == tab,
@@ -82,14 +97,24 @@ private fun AdaptiveMainShell() {
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    TabContent(selectedTab)
+                    TabContent(
+                        tab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
                 }
             }
         } else {
+            val mobileTabs = listOf(
+                MainTab.Dashboard,
+                MainTab.Files,
+                MainTab.Docker,
+                MainTab.Downloads,
+                MainTab.Settings,
+            )
             Scaffold(
                 bottomBar = {
                     NavigationBar {
-                        MainTab.entries.forEach { tab ->
+                        mobileTabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = selectedTab == tab,
                                 onClick = { selectedTab = tab },
@@ -101,7 +126,10 @@ private fun AdaptiveMainShell() {
                 },
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    TabContent(selectedTab)
+                    TabContent(
+                        tab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
                 }
             }
         }
@@ -109,10 +137,26 @@ private fun AdaptiveMainShell() {
 }
 
 @Composable
-private fun TabContent(tab: MainTab) {
+private fun TabContent(
+    tab: MainTab,
+    onSelectTab: (MainTab) -> Unit,
+) {
     when (tab) {
         MainTab.Dashboard -> DashboardScreen()
         MainTab.Files -> FilesScreen()
-        MainTab.Settings -> SettingsScreen()
+        MainTab.Docker -> DockerScreen()
+        MainTab.Downloads -> DownloadStationScreen()
+        MainTab.Storage -> StorageScreen()
+        MainTab.Packages -> PackagesScreen()
+        MainTab.Vmm -> VmmScreen()
+        MainTab.Logs -> LogsScreen()
+        MainTab.ControlPanel -> ControlPanelScreen()
+        MainTab.Settings -> SettingsScreen(
+            onOpenPackages = { onSelectTab(MainTab.Packages) },
+            onOpenStorage = { onSelectTab(MainTab.Storage) },
+            onOpenVmm = { onSelectTab(MainTab.Vmm) },
+            onOpenLogs = { onSelectTab(MainTab.Logs) },
+            onOpenControlPanel = { onSelectTab(MainTab.ControlPanel) },
+        )
     }
 }

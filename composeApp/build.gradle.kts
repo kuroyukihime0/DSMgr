@@ -40,10 +40,18 @@ kotlin {
         }
         commonMain.dependencies {
             implementation(projects.core.designsystem)
+            implementation(projects.core.security)
             implementation(projects.core.data)
             implementation(projects.feature.auth)
             implementation(projects.feature.dashboard)
             implementation(projects.feature.files)
+            implementation(projects.feature.docker)
+            implementation(projects.feature.packages)
+            implementation(projects.feature.downloadstation)
+            implementation(projects.feature.storage)
+            implementation(projects.feature.vmm)
+            implementation(projects.feature.logs)
+            implementation(projects.feature.controlpanel)
             implementation(projects.feature.settings)
             implementation(libs.koin.core)
             implementation(libs.koin.compose)
@@ -63,8 +71,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     packaging {
@@ -93,10 +101,17 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.0.0"
+            packageVersion = "1.2.0"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
-            includeAllModules = true
+            modules(
+                "java.instrument",
+                "java.logging",
+                "java.naming",
+                "java.net.http",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
 
             macOS {
                 bundleID = "com.iky.dsmgr"

@@ -24,6 +24,7 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             api(projects.core.synologyApi)
+            implementation(projects.core.security)
             implementation(projects.core.network)
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)

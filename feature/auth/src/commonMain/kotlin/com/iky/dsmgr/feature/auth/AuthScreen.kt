@@ -1,6 +1,7 @@
 package com.iky.dsmgr.feature.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,18 +16,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +47,9 @@ import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
+import com.iky.dsmgr.core.model.NasProfile
 import com.iky.dsmgr.core.model.SslPolicy
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -60,6 +59,7 @@ fun AuthScreen(
     authRepository: AuthRepository = koinInject(),
 ) {
     val scope = rememberCoroutineScope()
+    val savedProfiles by authRepository.savedProfiles.collectAsState()
 
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("5001") }
@@ -74,9 +74,52 @@ fun AuthScreen(
     var rememberDevice by remember { mutableStateOf(true) }
 
     var isLoading by remember { mutableStateOf(false) }
+    var activeProfileIdForOtp by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    fun connectSavedProfile(profile: NasProfile) {
+        isLoading = true
+        errorMessage = null
+        scope.launch {
+            val result = authRepository.loginWithSavedProfile(profile.id)
+            isLoading = false
+            when (result) {
+                is DsmResult.Success -> Unit
+                is DsmResult.Failure -> {
+                    host = profile.host
+                    portText = profile.port.toString()
+                    useHttps = profile.useHttps
+                    trustSelfSigned = profile.sslPolicy == SslPolicy.TRUST_ALL
+                    username = profile.username
+                    if (result.error is DsmError.TwoFactorRequired) {
+                        requireOtp = true
+                        activeProfileIdForOtp = profile.id
+                    }
+                    errorMessage = result.error.toLocalizedMessage()
+                }
+            }
+        }
+    }
+
     fun submitLogin() {
+        val pendingSavedId = activeProfileIdForOtp
+        if (pendingSavedId != null && requireOtp && password.isEmpty()) {
+            if (otpCode.isBlank()) {
+                errorMessage = "请输入 6 位二次验证 (OTP) 动态码"
+                return
+            }
+            isLoading = true
+            errorMessage = null
+            scope.launch {
+                val result = authRepository.loginWithSavedProfile(pendingSavedId, otpCode.trim())
+                isLoading = false
+                if (result is DsmResult.Failure) {
+                    errorMessage = result.error.toLocalizedMessage()
+                }
+            }
+            return
+        }
+
         val parsedPort = portText.toIntOrNull()
         if (host.isBlank()) {
             errorMessage = "请输入 NAS 服务器地址（IP 或域名）"
@@ -134,184 +177,241 @@ fun AuthScreen(
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            ElevatedCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 440.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        Column {
-                            Text("DSMgr", style = MaterialTheme.typography.headlineSmall)
-                            Text(
-                                "连接 Synology DSM 7.3 / 7.4",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                if (savedProfiles.isNotEmpty()) {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("已保存的 NAS 节点", style = MaterialTheme.typography.titleSmall)
+                            savedProfiles.forEachIndexed { idx, profile ->
+                                if (idx > 0) HorizontalDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !isLoading) { connectSavedProfile(profile) }
+                                        .padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = profile.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        Text(
+                                            text = "${profile.baseUrl} · ${profile.username}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (!profile.dsmVersion.isNullOrBlank()) {
+                                            Text(
+                                                text = profile.dsmVersion.orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { authRepository.deleteSavedProfile(profile.id) },
+                                        enabled = !isLoading,
+                                    ) {
+                                        Icon(DsmgrIcons.Delete, contentDescription = "删除节点")
+                                    }
+                                }
+                            }
                         }
                     }
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("服务器地址") },
-                            placeholder = { Text("192.168.1.10") },
-                            singleLine = true,
-                            enabled = !isLoading,
-                            modifier = Modifier.weight(2f),
-                        )
-                        OutlinedTextField(
-                            value = portText,
-                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                            label = { Text("端口") },
-                            singleLine = true,
-                            enabled = !isLoading,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = DsmgrIcons.Storage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp),
+                            )
+                            Column {
+                                Text("DSMgr", style = MaterialTheme.typography.headlineSmall)
+                                Text(
+                                    "连接 Synology DSM 7.3 / 7.4",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("使用 HTTPS 加密连接", style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = useHttps,
-                            enabled = !isLoading,
-                            onCheckedChange = { checked ->
-                                useHttps = checked
-                                if (checked && portText == "5000") portText = "5001"
-                                if (!checked && portText == "5001") portText = "5000"
-                            },
-                        )
-                    }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = host,
+                                onValueChange = {
+                                    host = it
+                                    activeProfileIdForOtp = null
+                                },
+                                label = { Text("服务器地址") },
+                                placeholder = { Text("192.168.1.10") },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                modifier = Modifier.weight(2f),
+                            )
+                            OutlinedTextField(
+                                value = portText,
+                                onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                                label = { Text("端口") },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
 
-                    AnimatedVisibility(visible = useHttps) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                "信任自签名 SSL 证书（内网推荐）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text("使用 HTTPS 加密连接", style = MaterialTheme.typography.bodyMedium)
                             Switch(
-                                checked = trustSelfSigned,
+                                checked = useHttps,
                                 enabled = !isLoading,
-                                onCheckedChange = { trustSelfSigned = it },
+                                onCheckedChange = { checked ->
+                                    useHttps = checked
+                                    if (checked && portText == "5000") portText = "5001"
+                                    if (!checked && portText == "5001") portText = "5000"
+                                },
                             )
                         }
-                    }
 
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("账号") },
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                        singleLine = true,
-                        enabled = !isLoading,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("密码") },
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                Icon(
-                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
-                                )
-                            }
-                        },
-                        visualTransformation = if (passwordVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        singleLine = true,
-                        enabled = !isLoading,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    AnimatedVisibility(visible = requireOtp) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = otpCode,
-                                onValueChange = { otpCode = it.filter(Char::isDigit).take(6) },
-                                label = { Text("二次验证码 (OTP)") },
-                                placeholder = { Text("6 位动态验证码") },
-                                singleLine = true,
-                                enabled = !isLoading,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        AnimatedVisibility(visible = useHttps) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Checkbox(
-                                    checked = rememberDevice,
-                                    enabled = !isLoading,
-                                    onCheckedChange = { rememberDevice = it },
+                                Text(
+                                    "信任自签名 SSL 证书（内网推荐）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                Text("记住此设备（免重复二次验证）", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = trustSelfSigned,
+                                    enabled = !isLoading,
+                                    onCheckedChange = { trustSelfSigned = it },
+                                )
                             }
                         }
-                    }
 
-                    if (errorMessage != null) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                            ),
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = {
+                                username = it
+                                activeProfileIdForOtp = null
+                            },
+                            label = { Text("账号") },
+                            leadingIcon = { Icon(DsmgrIcons.Person, contentDescription = null) },
+                            singleLine = true,
+                            enabled = !isLoading,
                             modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp),
-                            )
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                activeProfileIdForOtp = null
+                            },
+                            label = { Text("密码") },
+                            leadingIcon = { Icon(DsmgrIcons.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) DsmgrIcons.VisibilityOff else DsmgrIcons.Visibility,
+                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                    )
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            singleLine = true,
+                            enabled = !isLoading,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        AnimatedVisibility(visible = requireOtp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = otpCode,
+                                    onValueChange = { otpCode = it.filter(Char::isDigit).take(6) },
+                                    label = { Text("二次验证码 (OTP)") },
+                                    placeholder = { Text("6 位动态验证码") },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = rememberDevice,
+                                        enabled = !isLoading,
+                                        onCheckedChange = { rememberDevice = it },
+                                    )
+                                    Text("记住此设备（免重复二次验证）", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                        if (errorMessage != null) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
 
-                    Button(
-                        onClick = ::submitLogin,
-                        enabled = !isLoading,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        } else {
-                            Text(if (requireOtp) "验证并登录" else "连接 NAS")
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Button(
+                            onClick = ::submitLogin,
+                            enabled = !isLoading,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Text(if (requireOtp) "验证并登录" else "连接 NAS")
+                            }
                         }
                     }
                 }

@@ -56,6 +56,16 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 3
     }
+    val CorePackage = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val CorePackageControl = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package.Control"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val FileStationList = object : SynoApiSpec {
         override val apiName = "SYNO.FileStation.List"
         override val minSupportedVersion = 2
@@ -81,6 +91,11 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val DockerLog = object : SynoApiSpec {
+        override val apiName = "SYNO.Docker.Container.Log"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val DockerProject = object : SynoApiSpec {
         override val apiName = "SYNO.Docker.Project"
         override val minSupportedVersion = 1
@@ -91,10 +106,55 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 2
     }
+    val DownloadStationLegacyTask = object : SynoApiSpec {
+        override val apiName = "SYNO.DownloadStation.Task"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
+    }
     val VirtualizationGuest = object : SynoApiSpec {
+        override val apiName = "SYNO.Virtualization.API.Guest"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val VirtualizationLegacyGuest = object : SynoApiSpec {
         override val apiName = "SYNO.Virtualization.Guest"
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
+    }
+    val VirtualizationGuestAction = object : SynoApiSpec {
+        override val apiName = "SYNO.Virtualization.API.Guest.Action"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val LogCenterHistory = object : SynoApiSpec {
+        override val apiName = "SYNO.LogCenter.History"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreSyslogLog = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.SyslogClient.Log"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val TaskScheduler = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.TaskScheduler"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val CoreShare = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Share"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreUser = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.User"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreTerminal = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Terminal"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
     }
     val PhotosBrowse = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Browse.Item"
