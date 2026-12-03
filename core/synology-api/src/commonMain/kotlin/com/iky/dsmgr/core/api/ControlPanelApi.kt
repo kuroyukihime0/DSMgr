@@ -1,0 +1,270 @@
+package com.iky.dsmgr.core.api
+
+import com.iky.dsmgr.core.model.DsmError
+import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.DsmUserInfo
+import com.iky.dsmgr.core.model.ScheduledTask
+import com.iky.dsmgr.core.model.SharedFolderInfo
+import com.iky.dsmgr.core.model.SshSettings
+import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+
+@Serializable
+private data class TaskItemDto(
+    val id: Int = 0,
+    val name: String = "",
+    val owner: String = "",
+    val type: String = "",
+    val enable: Boolean = false,
+    @SerialName("next_trigger_time")
+    val nextTriggerTime: String = "",
+)
+
+@Serializable
+private data class TaskListDataDto(
+    val tasks: List<TaskItemDto> = emptyList(),
+)
+
+@Serializable
+private data class ShareItemDto(
+    val name: String = "",
+    @SerialName("vol_path")
+    val volPath: String = "",
+    val desc: String = "",
+    @SerialName("enable_recycle_bin")
+    val enableRecycleBin: Boolean = false,
+    val encryption: Int = 0,
+)
+
+@Serializable
+private data class CoreShareListDataDto(
+    val shares: List<ShareItemDto> = emptyList(),
+)
+
+@Serializable
+private data class UserItemDto(
+    val name: String = "",
+    val description: String = "",
+    val email: String = "",
+    val expired: String = "normal",
+)
+
+@Serializable
+private data class UserListDataDto(
+    val users: List<UserItemDto> = emptyList(),
+)
+
+@Serializable
+private data class TerminalDataDto(
+    @SerialName("enable_ssh")
+    val enableSsh: Boolean = false,
+    @SerialName("ssh_port")
+    val sshPort: Int = 22,
+)
+
+class ControlPanelApi(
+    private val client: SynologyApiClient,
+) {
+    suspend fun listTasks(): DsmResult<List<ScheduledTask>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "list",
+                extraParams = mapOf(
+                    "offset" to "0",
+                    "limit" to "200",
+                    "sort_by" to "next_trigger_time",
+                    "sort_direction" to "ASC",
+                ),
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(TaskListDataDto.serializer()),
+                raw,
+            )
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(
+                    envelope.data.tasks.map {
+                        ScheduledTask(
+                            id = it.id,
+                            name = it.name,
+                            owner = it.owner,
+                            type = it.type,
+                            enabled = it.enable,
+                            nextTriggerTime = it.nextTriggerTime,
+                        )
+                    },
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun runTask(taskId: Int): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "run",
+                extraParams = mapOf("tasks" to "[$taskId]"),
+            )
+            decodeUnit(endpoint.apiName, raw)
+        }
+    }
+
+    suspend fun setTaskEnabled(taskId: Int, enabled: Boolean): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "set_enable",
+                extraParams = mapOf("status" to """[{"id":$taskId,"enable":$enabled}]"""),
+            )
+            decodeUnit(endpoint.apiName, raw)
+        }
+    }
+
+    suspend fun listSharedFolders(): DsmResult<List<SharedFolderInfo>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.CoreShare)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreShare.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "list",
+                extraParams = mapOf(
+                    "shareType" to "all",
+                    "additional" to """["encryption","recyclebin"]""",
+                ),
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(CoreShareListDataDto.serializer()),
+                raw,
+            )
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(
+                    envelope.data.shares.map {
+                        SharedFolderInfo(
+                            name = it.name,
+                            volPath = it.volPath,
+                            description = it.desc,
+                            enableRecycleBin = it.enableRecycleBin,
+                            isEncrypted = it.encryption > 0,
+                        )
+                    },
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun listUsers(): DsmResult<List<DsmUserInfo>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.CoreUser)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreUser.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "list",
+                extraParams = mapOf(
+                    "offset" to "0",
+                    "limit" to "200",
+                    "type" to "local",
+                    "additional" to """["description","email","expired"]""",
+                ),
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(UserListDataDto.serializer()),
+                raw,
+            )
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(
+                    envelope.data.users.map {
+                        DsmUserInfo(
+                            name = it.name,
+                            description = it.description,
+                            email = it.email,
+                            expired = it.expired,
+                        )
+                    },
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun getSshSettings(): DsmResult<SshSettings> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.CoreTerminal)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreTerminal.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "get",
+            )
+            val envelope = DsmJson.decodeFromString(
+                SynoEnvelope.serializer(TerminalDataDto.serializer()),
+                raw,
+            )
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(
+                    SshSettings(
+                        enabled = envelope.data.enableSsh,
+                        port = envelope.data.sshPort,
+                    ),
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.CoreTerminal)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreTerminal.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "set",
+                extraParams = mapOf(
+                    "enable_ssh" to enabled.toString(),
+                    "ssh_port" to port.toString(),
+                ),
+            )
+            decodeUnit(endpoint.apiName, raw)
+        }
+    }
+
+    private fun decodeUnit(apiName: String, raw: String): DsmResult<Unit> {
+        val envelope = DsmJson.decodeFromString(
+            SynoEnvelope.serializer(JsonElement.serializer()),
+            raw,
+        )
+        return if (envelope.success) {
+            DsmResult.Success(Unit)
+        } else {
+            DsmResult.Failure(SynoErrorMapper.map(apiName, envelope.error))
+        }
+    }
+
+    private suspend inline fun <T> safeCall(
+        apiName: String,
+        block: () -> DsmResult<T>,
+    ): DsmResult<T> = try {
+        block()
+    } catch (t: Throwable) {
+        DsmResult.Failure(DsmError.Network(t.message ?: "Control Panel request failed: $apiName", t))
+    }
+}

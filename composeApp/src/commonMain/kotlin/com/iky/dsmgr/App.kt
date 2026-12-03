@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -26,6 +28,7 @@ import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
+import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
 import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
@@ -47,6 +50,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Packages("套件", DsmgrIcons.Apps),
     Vmm("虚拟机", DsmgrIcons.Memory),
     Logs("日志", DsmgrIcons.Terminal),
+    ControlPanel("控制面板", DsmgrIcons.Apps),
     Settings("更多", DsmgrIcons.Settings),
 }
 
@@ -80,7 +84,9 @@ private fun AdaptiveMainShell() {
 
         if (useRail) {
             Row(modifier = Modifier.fillMaxSize()) {
-                NavigationRail {
+                NavigationRail(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     MainTab.entries.forEach { tab ->
                         NavigationRailItem(
                             selected = selectedTab == tab,
@@ -144,11 +150,13 @@ private fun TabContent(
         MainTab.Packages -> PackagesScreen()
         MainTab.Vmm -> VmmScreen()
         MainTab.Logs -> LogsScreen()
+        MainTab.ControlPanel -> ControlPanelScreen()
         MainTab.Settings -> SettingsScreen(
             onOpenPackages = { onSelectTab(MainTab.Packages) },
             onOpenStorage = { onSelectTab(MainTab.Storage) },
             onOpenVmm = { onSelectTab(MainTab.Vmm) },
             onOpenLogs = { onSelectTab(MainTab.Logs) },
+            onOpenControlPanel = { onSelectTab(MainTab.ControlPanel) },
         )
     }
 }
