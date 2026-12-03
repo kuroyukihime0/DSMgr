@@ -310,4 +310,29 @@ object StringsEs : DsmgrStrings {
     override val opsQuickLaunch = "Accesos rápidos"
     override val opsToolDockerDesc = "Gestionar contenedores e imágenes"
     override val opsToolDownloadsDesc = "Tareas BT / HTTP y cola"
+
+    override val authDefaultBadge = "Predeterminado"
+    override val authSetDefault = "Fijar predeterminado"
+    override val authUnsetDefault = "Quitar predeterminado"
+    override val authAutoConnecting: (String) -> String = { "Conectando al nodo predeterminado $it..." }
+
+    override val dockerTabContainers = "Contenedores"
+    override val dockerTabProjects = "Compose"
+    override val dockerTabImages = "Imágenes"
+    override val dockerSearchPlaceholder = "Buscar contenedores, proyectos o imágenes"
+    override val dockerActionForceStop = "Forzar detención"
+    override val dockerActionDelete = "Eliminar"
+    override val dockerDeleteConfirm: (String) -> String = { "¿Eliminar \"$it\"? Esta acción no se puede deshacer." }
+    override val dockerProjectBuildStart = "Compilar e iniciar"
+    override val dockerProjectClean = "Limpiar"
+    override val dockerProjectEditYaml = "Editar YAML"
+    override val dockerProjectCreate = "Nuevo proyecto Compose"
+    override val dockerProjectNameLabel = "Nombre del proyecto"
+    override val dockerProjectPathLabel = "Ruta compartida (ej. /docker/myapp)"
+    override val dockerProjectYamlLabel = "Contenido de docker-compose.yml"
+    override val dockerProjectsEmpty = "No hay proyectos Compose"
+    override val dockerImagesEmpty = "No hay imágenes locales"
+    override val dockerImagePull = "Descargar imagen"
+    override val dockerImagePullHint = "Imagen (ej. nginx:latest)"
+    override val dockerDetailTitle: (String) -> String = { "Detalles del contenedor: $it" }
 }

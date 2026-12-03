@@ -437,6 +437,45 @@ object DsmgrIcons {
         }
     }
 
+    val Star: ImageVector by lazy {
+        icon("Star") {
+            moveTo(12f, 17.27f); lineTo(18.18f, 21f); lineToRelative(-1.64f, -7.03f); lineTo(22f, 9.24f)
+            lineToRelative(-7.19f, -0.61f); lineTo(12f, 2f); lineTo(9.19f, 8.63f); lineTo(2f, 9.24f)
+            lineToRelative(5.46f, 4.73f); lineTo(5.82f, 21f); close()
+        }
+    }
+
+    val StarOutline: ImageVector by lazy {
+        icon("StarOutline") {
+            moveTo(22f, 9.24f); lineToRelative(-7.19f, -0.62f); lineTo(12f, 2f); lineTo(9.19f, 8.63f)
+            lineTo(2f, 9.24f); lineToRelative(5.46f, 4.73f); lineTo(5.82f, 21f); lineTo(12f, 17.27f)
+            lineTo(18.18f, 21f); lineToRelative(-1.63f, -7.03f); lineTo(22f, 9.24f); close()
+            moveTo(12f, 15.4f); lineToRelative(-3.76f, 2.27f); lineToRelative(1f, -4.28f)
+            lineToRelative(-3.32f, -2.88f); lineToRelative(4.38f, -0.38f); lineTo(12f, 6.1f)
+            lineToRelative(1.71f, 4.04f); lineToRelative(4.38f, 0.38f); lineToRelative(-3.32f, 2.88f)
+            lineToRelative(1f, 4.28f); lineTo(12f, 15.4f); close()
+        }
+    }
+
+    val Edit: ImageVector by lazy {
+        icon("Edit") {
+            moveTo(3f, 17.25f); verticalLineTo(21f); horizontalLineToRelative(3.75f); lineTo(17.81f, 9.94f)
+            lineToRelative(-3.75f, -3.75f); lineTo(3f, 17.25f); close()
+            moveTo(20.71f, 7.04f); curveToRelative(0.39f, -0.39f, 0.39f, -1.02f, 0f, -1.41f)
+            lineToRelative(-2.34f, -2.34f); curveToRelative(-0.39f, -0.39f, -1.02f, -0.39f, -1.41f, 0f)
+            lineToRelative(-1.83f, 1.83f); lineToRelative(3.75f, 3.75f); lineToRelative(1.83f, -1.83f); close()
+        }
+    }
+
+    val Info: ImageVector by lazy {
+        icon("Info") {
+            moveTo(12f, 2f); curveTo(6.48f, 2f, 2f, 6.48f, 2f, 12f); reflectiveCurveToRelative(4.48f, 10f, 10f, 10f)
+            reflectiveCurveToRelative(10f, -4.48f, 10f, -10f); reflectiveCurveTo(17.52f, 2f, 12f, 2f); close()
+            moveTo(13f, 17f); horizontalLineToRelative(-2f); verticalLineToRelative(-6f); horizontalLineToRelative(2f); verticalLineToRelative(6f); close()
+            moveTo(13f, 9f); horizontalLineToRelative(-2f); verticalLineTo(7f); horizontalLineToRelative(2f); verticalLineToRelative(2f); close()
+        }
+    }
+
     private fun icon(
         name: String,
         block: PathBuilder.() -> Unit,
