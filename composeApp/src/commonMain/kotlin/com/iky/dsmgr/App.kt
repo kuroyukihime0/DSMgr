@@ -29,6 +29,7 @@ import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
 import com.iky.dsmgr.feature.files.FilesScreen
+import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
@@ -37,6 +38,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Dashboard("控制台", DsmgrIcons.Dashboard),
     Files("文件", DsmgrIcons.Folder),
     Docker("容器", DsmgrIcons.Container),
+    Packages("套件", DsmgrIcons.Apps),
     Settings("设置", DsmgrIcons.Settings),
 }
 
@@ -113,6 +115,7 @@ private fun TabContent(tab: MainTab) {
         MainTab.Dashboard -> DashboardScreen()
         MainTab.Files -> FilesScreen()
         MainTab.Docker -> DockerScreen()
+        MainTab.Packages -> PackagesScreen()
         MainTab.Settings -> SettingsScreen()
     }
 }
