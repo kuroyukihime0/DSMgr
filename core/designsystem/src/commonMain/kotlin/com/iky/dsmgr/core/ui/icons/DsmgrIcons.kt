@@ -327,6 +327,38 @@ object DsmgrIcons {
         }
     }
 
+    val Download: ImageVector by lazy {
+        icon("Download") {
+            moveTo(5f, 20f); horizontalLineToRelative(14f); verticalLineToRelative(-2f); horizontalLineTo(5f); close()
+            moveTo(19f, 9f); horizontalLineToRelative(-4f); verticalLineTo(3f); horizontalLineTo(9f); verticalLineToRelative(6f)
+            horizontalLineTo(5f); lineToRelative(7f, 7f); lineToRelative(7f, -7f); close()
+        }
+    }
+
+    val Add: ImageVector by lazy {
+        icon("Add") {
+            moveTo(19f, 13f); horizontalLineToRelative(-6f); verticalLineToRelative(6f); horizontalLineToRelative(-2f)
+            verticalLineToRelative(-6f); horizontalLineTo(5f); verticalLineToRelative(-2f); horizontalLineToRelative(6f)
+            verticalLineTo(5f); horizontalLineToRelative(2f); verticalLineToRelative(6f); horizontalLineToRelative(6f); close()
+        }
+    }
+
+    val Pause: ImageVector by lazy {
+        icon("Pause") {
+            moveTo(6f, 19f); horizontalLineToRelative(4f); verticalLineTo(5f); horizontalLineTo(6f); close()
+            moveTo(14f, 5f); verticalLineToRelative(14f); horizontalLineToRelative(4f); verticalLineTo(5f); close()
+        }
+    }
+
+    val Delete: ImageVector by lazy {
+        icon("Delete") {
+            moveTo(6f, 19f); curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f); horizontalLineToRelative(8f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f); verticalLineTo(7f); horizontalLineTo(6f); close()
+            moveTo(19f, 4f); horizontalLineToRelative(-3.5f); lineToRelative(-1f, -1f); horizontalLineToRelative(-5f)
+            lineToRelative(-1f, 1f); horizontalLineTo(5f); verticalLineToRelative(2f); horizontalLineToRelative(14f); close()
+        }
+    }
+
     private fun icon(
         name: String,
         block: PathBuilder.() -> Unit,

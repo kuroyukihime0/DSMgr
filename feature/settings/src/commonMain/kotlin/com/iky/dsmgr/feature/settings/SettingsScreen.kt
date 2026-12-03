@@ -37,6 +37,7 @@ private enum class PowerAction(val title: String, val confirmMessage: String) {
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
+    onOpenPackages: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
@@ -65,6 +66,27 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        if (onOpenPackages != null) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("套件中心", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "查看并启停 NAS 已安装套件",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenPackages) {
+                        Text("打开")
+                    }
                 }
             }
         }
