@@ -21,6 +21,7 @@ targets:
         PRODUCT_NAME: DSMgr
         PRODUCT_BUNDLE_IDENTIFIER: com.iky.dsmgr
         INFOPLIST_FILE: iosApp/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ENABLE_BITCODE: NO

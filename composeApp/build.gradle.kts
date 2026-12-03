@@ -127,6 +127,13 @@ compose.desktop {
 
             macOS {
                 bundleID = "com.iky.dsmgr"
+                iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
+            }
+            windows {
+                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
             }
         }
     }
