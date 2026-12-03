@@ -61,6 +61,21 @@ object CoreApiSpecs {
         override val minSupportedVersion = 2
         override val maxSupportedVersion = 2
     }
+    val FileStationCreateFolder = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.CreateFolder"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationRename = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Rename"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationDelete = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Delete"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
     val DockerContainer = object : SynoApiSpec {
         override val apiName = "SYNO.Docker.Container"
         override val minSupportedVersion = 1
