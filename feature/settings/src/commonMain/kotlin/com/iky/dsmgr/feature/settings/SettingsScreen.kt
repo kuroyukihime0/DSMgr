@@ -2,6 +2,8 @@ package com.iky.dsmgr.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,17 +33,19 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.DsmResult
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.strings
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class PowerAction(val title: String, val confirmMessage: String) {
-    REBOOT("重启 NAS", "确定要立即重新启动当前群晖设备吗？服务将在重启期间暂时中断。"),
-    SHUTDOWN("关闭 NAS", "确定要立即关闭当前群晖设备吗？关机后需通过物理按键或 WOL 唤醒。"),
+private enum class PowerAction {
+    REBOOT,
+    SHUTDOWN,
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
@@ -54,8 +58,10 @@ fun SettingsScreen(
     dashboardRepository: DashboardRepository = koinInject(),
     preferencesRepository: PreferencesRepository = koinInject(),
 ) {
+    val s = strings
     val session by authRepository.activeSession.collectAsState()
     val themeMode by preferencesRepository.themeMode.collectAsState()
+    val language by preferencesRepository.language.collectAsState()
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
@@ -68,7 +74,7 @@ fun SettingsScreen(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("更多与设置", style = MaterialTheme.typography.headlineSmall)
+        Text(s.settingsTitle, style = MaterialTheme.typography.headlineSmall)
 
         session?.let { active ->
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -76,10 +82,10 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("当前连接", style = MaterialTheme.typography.titleSmall)
+                    Text(s.settingsCurrentConnection, style = MaterialTheme.typography.titleSmall)
                     Text(active.profile.displayEndpoint, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "账号：${active.profile.username}  |  SSL：${active.profile.sslPolicy.name}",
+                        s.settingsAccountSsl(active.profile.username, active.profile.sslPolicy.name),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -88,11 +94,11 @@ fun SettingsScreen(
         }
 
         val tools = buildList {
-            if (onOpenControlPanel != null) add(Triple("控制面板", "计划任务、共享文件夹、用户与 SSH 开关", onOpenControlPanel))
-            if (onOpenPackages != null) add(Triple("套件中心", "查看并启停 NAS 已安装套件", onOpenPackages))
-            if (onOpenStorage != null) add(Triple("存储空间管理员", "存储卷、存储池与硬盘 S.M.A.R.T.", onOpenStorage))
-            if (onOpenVmm != null) add(Triple("虚拟机管理 (VMM)", "查看虚拟机状态与开关机", onOpenVmm))
-            if (onOpenLogs != null) add(Triple("日志中心", "系统与连接日志筛选检索", onOpenLogs))
+            if (onOpenControlPanel != null) add(Triple(s.cpTitle, s.settingsToolCpDesc, onOpenControlPanel))
+            if (onOpenPackages != null) add(Triple(s.pkgTitle, s.settingsToolPkgDesc, onOpenPackages))
+            if (onOpenStorage != null) add(Triple(s.storageTitle, s.settingsToolStorageDesc, onOpenStorage))
+            if (onOpenVmm != null) add(Triple(s.vmmTitle, s.settingsToolVmmDesc, onOpenVmm))
+            if (onOpenLogs != null) add(Triple(s.logsTitle, s.settingsToolLogsDesc, onOpenLogs))
         }
 
         if (tools.isNotEmpty()) {
@@ -101,7 +107,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("运维工具", style = MaterialTheme.typography.titleSmall)
+                    Text(s.settingsToolsTitle, style = MaterialTheme.typography.titleSmall)
                     tools.forEachIndexed { idx, (title, subtitle, onClick) ->
                         if (idx > 0) HorizontalDivider()
                         Row(
@@ -121,7 +127,7 @@ fun SettingsScreen(
                                 )
                             }
                             OutlinedButton(onClick = onClick) {
-                                Text("打开")
+                                Text(s.commonOpen)
                             }
                         }
                     }
@@ -134,13 +140,37 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("外观主题", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(s.settingsThemeTitle, style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AppThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = themeMode == mode,
                             onClick = { preferencesRepository.setThemeMode(mode) },
-                            label = { Text(mode.label) },
+                            label = { Text(s.themeLabel(mode)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(s.settingsLanguageTitle, style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = language == lang,
+                            onClick = { preferencesRepository.setLanguage(lang) },
+                            label = { Text(s.languageLabel(lang)) },
                         )
                     }
                 }
@@ -152,10 +182,10 @@ fun SettingsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("系统电源管理", style = MaterialTheme.typography.titleSmall)
+                Text(s.settingsPowerTitle, style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = { pendingPowerAction = PowerAction.REBOOT }) {
-                        Text("重启 NAS")
+                        Text(s.settingsReboot)
                     }
                     OutlinedButton(
                         onClick = { pendingPowerAction = PowerAction.SHUTDOWN },
@@ -163,7 +193,7 @@ fun SettingsScreen(
                             contentColor = MaterialTheme.colorScheme.error,
                         ),
                     ) {
-                        Text("关闭 NAS")
+                        Text(s.settingsShutdown)
                     }
                 }
                 if (statusMessage != null) {
@@ -184,15 +214,17 @@ fun SettingsScreen(
                 contentColor = MaterialTheme.colorScheme.error,
             ),
         ) {
-            Text("断开连接并退出登录")
+            Text(s.settingsLogout)
         }
     }
 
     pendingPowerAction?.let { action ->
+        val actionTitle = if (action == PowerAction.REBOOT) s.settingsReboot else s.settingsShutdown
+        val confirmMsg = if (action == PowerAction.REBOOT) s.settingsRebootConfirm else s.settingsShutdownConfirm
         AlertDialog(
             onDismissRequest = { pendingPowerAction = null },
-            title = { Text(action.title) },
-            text = { Text(action.confirmMessage) },
+            title = { Text(actionTitle) },
+            text = { Text(confirmMsg) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -203,18 +235,18 @@ fun SettingsScreen(
                                 PowerAction.SHUTDOWN -> dashboardRepository.shutdownNas()
                             }
                             statusMessage = when (result) {
-                                is DsmResult.Success -> "已发送「${action.title}」指令"
-                                is DsmResult.Failure -> "操作失败：${result.error.toLocalizedMessage()}"
+                                is DsmResult.Success -> s.settingsPowerSent(actionTitle)
+                                is DsmResult.Failure -> s.settingsPowerFailed(s.errorMessage(result.error))
                             }
                         }
                     },
                 ) {
-                    Text("确认执行")
+                    Text(s.settingsConfirmExecute)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingPowerAction = null }) {
-                    Text("取消")
+                    Text(s.commonCancel)
                 }
             },
         )

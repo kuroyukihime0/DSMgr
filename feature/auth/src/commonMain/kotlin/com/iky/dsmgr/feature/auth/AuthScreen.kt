@@ -50,7 +50,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
 import com.iky.dsmgr.core.model.NasProfile
 import com.iky.dsmgr.core.model.SslPolicy
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -60,6 +60,7 @@ fun AuthScreen(
     modifier: Modifier = Modifier,
     authRepository: AuthRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
     val savedProfiles by authRepository.savedProfiles.collectAsState()
     val sessionExpiredMessage by authRepository.sessionExpiredMessage.collectAsState()
@@ -106,7 +107,7 @@ fun AuthScreen(
                         requireOtp = true
                         activeProfileIdForOtp = profile.id
                     }
-                    errorMessage = result.error.toLocalizedMessage()
+                    errorMessage = s.errorMessage(result.error)
                 }
             }
         }
@@ -116,7 +117,7 @@ fun AuthScreen(
         val pendingSavedId = activeProfileIdForOtp
         if (pendingSavedId != null && requireOtp && password.isEmpty()) {
             if (otpCode.isBlank()) {
-                errorMessage = "请输入 6 位二次验证 (OTP) 动态码"
+                errorMessage = s.authErrOtpEmpty
                 return
             }
             isLoading = true
@@ -125,7 +126,7 @@ fun AuthScreen(
                 val result = authRepository.loginWithSavedProfile(pendingSavedId, otpCode.trim())
                 isLoading = false
                 if (result is DsmResult.Failure) {
-                    errorMessage = result.error.toLocalizedMessage()
+                    errorMessage = s.errorMessage(result.error)
                 }
             }
             return
@@ -134,25 +135,25 @@ fun AuthScreen(
         val parsedPort = portText.toIntOrNull()
         if (useQuickConnect) {
             if (quickConnectId.isBlank()) {
-                errorMessage = "请输入 QuickConnect ID"
+                errorMessage = s.authErrQcEmpty
                 return
             }
         } else {
             if (host.isBlank()) {
-                errorMessage = "请输入 NAS 服务器地址（IP 或域名）"
+                errorMessage = s.authErrHostEmpty
                 return
             }
             if (parsedPort == null || parsedPort !in 1..65535) {
-                errorMessage = "端口范围必须为 1 - 65535"
+                errorMessage = s.authErrPortRange
                 return
             }
         }
         if (username.isBlank() || password.isEmpty()) {
-            errorMessage = "请输入账号和密码"
+            errorMessage = s.authErrCredentialsEmpty
             return
         }
         if (requireOtp && otpCode.isBlank()) {
-            errorMessage = "请输入 6 位二次验证 (OTP) 动态码"
+            errorMessage = s.authErrOtpEmpty
             return
         }
 
@@ -179,7 +180,7 @@ fun AuthScreen(
                     if (result.error is DsmError.TwoFactorRequired) {
                         requireOtp = true
                     }
-                    errorMessage = result.error.toLocalizedMessage()
+                    errorMessage = s.errorMessage(result.error)
                 }
             }
         }
@@ -206,7 +207,7 @@ fun AuthScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("已保存的 NAS 节点", style = MaterialTheme.typography.titleSmall)
+                            Text(s.authSavedNodes, style = MaterialTheme.typography.titleSmall)
                             savedProfiles.forEachIndexed { idx, profile ->
                                 if (idx > 0) HorizontalDivider()
                                 Row(
@@ -239,7 +240,7 @@ fun AuthScreen(
                                         onClick = { authRepository.deleteSavedProfile(profile.id) },
                                         enabled = !isLoading,
                                     ) {
-                                        Icon(DsmgrIcons.Delete, contentDescription = "删除节点")
+                                        Icon(DsmgrIcons.Delete, contentDescription = s.authDeleteNode)
                                     }
                                 }
                             }
@@ -265,7 +266,7 @@ fun AuthScreen(
                             Column {
                                 Text("DSMgr", style = MaterialTheme.typography.headlineSmall)
                                 Text(
-                                    "连接 Synology DSM 7.3 / 7.4",
+                                    s.authSubtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -280,7 +281,7 @@ fun AuthScreen(
                                     activeProfileIdForOtp = null
                                     requireOtp = false
                                 },
-                                label = { Text("IP / 域名") },
+                                label = { Text(s.authModeDirect) },
                             )
                             FilterChip(
                                 selected = useQuickConnect,
@@ -289,7 +290,7 @@ fun AuthScreen(
                                     activeProfileIdForOtp = null
                                     requireOtp = false
                                 },
-                                label = { Text("QuickConnect") },
+                                label = { Text(s.authModeQuickConnect) },
                             )
                         }
 
@@ -301,8 +302,8 @@ fun AuthScreen(
                                     activeProfileIdForOtp = null
                                     requireOtp = false
                                 },
-                                label = { Text("QuickConnect ID") },
-                                placeholder = { Text("例如：myhome-nas") },
+                                label = { Text(s.authQuickConnectId) },
+                                placeholder = { Text(s.authQuickConnectPlaceholder) },
                                 singleLine = true,
                                 enabled = !isLoading,
                                 modifier = Modifier.fillMaxWidth(),
@@ -318,7 +319,7 @@ fun AuthScreen(
                                         host = it
                                         activeProfileIdForOtp = null
                                     },
-                                    label = { Text("服务器地址") },
+                                    label = { Text(s.authServerHost) },
                                     placeholder = { Text("192.168.1.10") },
                                     singleLine = true,
                                     enabled = !isLoading,
@@ -330,7 +331,7 @@ fun AuthScreen(
                                         portText = it.filter(Char::isDigit).take(5)
                                         activeProfileIdForOtp = null
                                     },
-                                    label = { Text("端口") },
+                                    label = { Text(s.authPort) },
                                     singleLine = true,
                                     enabled = !isLoading,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -344,7 +345,7 @@ fun AuthScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("使用 HTTPS 加密连接", style = MaterialTheme.typography.bodyMedium)
+                            Text(s.authUseHttps, style = MaterialTheme.typography.bodyMedium)
                             Switch(
                                 checked = useHttps,
                                 enabled = !isLoading,
@@ -363,9 +364,10 @@ fun AuthScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "信任自签名 SSL 证书（内网推荐）",
+                                    s.authTrustSelfSigned,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
                                 Switch(
                                     checked = trustSelfSigned,
@@ -381,7 +383,7 @@ fun AuthScreen(
                                 username = it
                                 activeProfileIdForOtp = null
                             },
-                            label = { Text("账号") },
+                            label = { Text(s.authUsername) },
                             leadingIcon = { Icon(DsmgrIcons.Person, contentDescription = null) },
                             singleLine = true,
                             enabled = !isLoading,
@@ -394,13 +396,13 @@ fun AuthScreen(
                                 password = it
                                 activeProfileIdForOtp = null
                             },
-                            label = { Text("密码") },
+                            label = { Text(s.authPassword) },
                             leadingIcon = { Icon(DsmgrIcons.Lock, contentDescription = null) },
                             trailingIcon = {
                                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
                                     Icon(
                                         imageVector = if (passwordVisible) DsmgrIcons.VisibilityOff else DsmgrIcons.Visibility,
-                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                        contentDescription = if (passwordVisible) s.authHidePassword else s.authShowPassword,
                                     )
                                 }
                             },
@@ -419,8 +421,8 @@ fun AuthScreen(
                                 OutlinedTextField(
                                     value = otpCode,
                                     onValueChange = { otpCode = it.filter(Char::isDigit).take(6) },
-                                    label = { Text("二次验证码 (OTP)") },
-                                    placeholder = { Text("6 位动态验证码") },
+                                    label = { Text(s.authOtpLabel) },
+                                    placeholder = { Text(s.authOtpPlaceholder) },
                                     singleLine = true,
                                     enabled = !isLoading,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -434,12 +436,12 @@ fun AuthScreen(
                                         enabled = !isLoading,
                                         onCheckedChange = { rememberDevice = it },
                                     )
-                                    Text("记住此设备（免重复二次验证）", style = MaterialTheme.typography.bodySmall)
+                                    Text(s.authRememberDevice, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
 
-                        val bannerError = errorMessage ?: sessionExpiredMessage
+                        val bannerError = errorMessage ?: sessionExpiredMessage?.let { s.errSessionExpired(119) }
                         if (bannerError != null) {
                             Card(
                                 colors = CardDefaults.cardColors(
@@ -470,7 +472,7 @@ fun AuthScreen(
                                     color = MaterialTheme.colorScheme.onPrimary,
                                 )
                             } else {
-                                Text(if (requireOtp) "验证并登录" else "连接 NAS")
+                                Text(if (requireOtp) s.authVerifyAndLogin else s.authConnectNas)
                             }
                         }
                     }

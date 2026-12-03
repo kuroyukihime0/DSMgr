@@ -35,7 +35,8 @@ import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.model.DiskDriveInfo
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.StorageOverviewSnapshot
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -45,6 +46,7 @@ fun StorageScreen(
     modifier: Modifier = Modifier,
     storageRepository: StorageRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var overview by remember { mutableStateOf<StorageOverviewSnapshot?>(null) }
@@ -59,7 +61,7 @@ fun StorageScreen(
                     overview = result.data
                     errorText = null
                 }
-                is DsmResult.Failure -> errorText = "加载存储信息失败：${result.error.toLocalizedMessage()}"
+                is DsmResult.Failure -> errorText = s.storageLoadFailed(s.errorMessage(result.error))
             }
         } finally {
             isLoading = false
@@ -82,10 +84,10 @@ fun StorageScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
-                Text("存储空间管理员", style = MaterialTheme.typography.headlineSmall)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(s.storageTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "存储卷、存储池与硬盘 S.M.A.R.T. 健康状态",
+                    s.storageSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -97,7 +99,7 @@ fun StorageScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新存储状态")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
@@ -129,7 +131,7 @@ fun StorageScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("存储卷 (${data.volumes.size})", style = MaterialTheme.typography.titleMedium)
+                        Text(s.storageVolumes(data.volumes.size), style = MaterialTheme.typography.titleMedium)
                         data.volumes.forEachIndexed { idx, vol ->
                             if (idx > 0) HorizontalDivider()
                             val pct = (vol.usageFraction * 100).toInt()
@@ -139,7 +141,7 @@ fun StorageScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text("${vol.displayName} · ${vol.fsType.uppercase()}", style = MaterialTheme.typography.bodyMedium)
-                                    StatusBadge(vol.status)
+                                    StatusBadge(vol.status, s)
                                 }
                                 LinearProgressIndicator(
                                     progress = { vol.usageFraction },
@@ -162,7 +164,7 @@ fun StorageScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("存储池 (${data.pools.size})", style = MaterialTheme.typography.titleMedium)
+                        Text(s.storagePools(data.pools.size), style = MaterialTheme.typography.titleMedium)
                         data.pools.forEachIndexed { idx, pool ->
                             if (idx > 0) HorizontalDivider()
                             Row(
@@ -174,13 +176,13 @@ fun StorageScreen(
                                     Text(pool.id, style = MaterialTheme.typography.bodyMedium)
                                     if (pool.raidType.isNotBlank()) {
                                         Text(
-                                            "RAID 类型：${pool.raidType.uppercase()}",
+                                            "${s.storageRaidType}: ${pool.raidType.uppercase()}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
-                                StatusBadge(pool.status)
+                                StatusBadge(pool.status, s)
                             }
                         }
                     }
@@ -188,9 +190,9 @@ fun StorageScreen(
             }
 
             if (data.disks.isNotEmpty()) {
-                Text("物理硬盘与 S.M.A.R.T. (${data.disks.size})", style = MaterialTheme.typography.titleMedium)
+                Text(s.storageDisks(data.disks.size), style = MaterialTheme.typography.titleMedium)
                 data.disks.forEach { disk ->
-                    DiskCard(disk)
+                    DiskCard(disk, s)
                 }
             }
         }
@@ -198,7 +200,7 @@ fun StorageScreen(
 }
 
 @Composable
-private fun DiskCard(disk: DiskDriveInfo) {
+private fun DiskCard(disk: DiskDriveInfo, s: DsmgrStrings) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -210,21 +212,21 @@ private fun DiskCard(disk: DiskDriveInfo) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("${disk.name} (${disk.diskType.ifBlank { "Disk" }})", style = MaterialTheme.typography.titleSmall)
-                StatusBadge(disk.status)
+                StatusBadge(disk.status, s)
             }
             val modelLine = listOf(disk.vendor, disk.model).filter { it.isNotBlank() }.joinToString(" ")
             if (modelLine.isNotBlank()) {
                 Text(modelLine, style = MaterialTheme.typography.bodyMedium)
             }
-            val tempStr = disk.temperature?.let { "${it}°C" } ?: "未知"
+            val tempStr = disk.temperature?.let { "${it}°C" } ?: s.commonUnknown
             Text(
-                text = "容量：${formatBytes(disk.sizeBytes)}  |  温度：$tempStr  |  S.M.A.R.T.：${disk.smartStatus}",
+                text = s.storageDiskMeta(formatBytes(disk.sizeBytes), tempStr, disk.smartStatus),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (disk.serial.isNotBlank()) {
                 Text(
-                    text = "序列号：${disk.serial}",
+                    text = "${s.storageSerial}: ${disk.serial}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -234,14 +236,14 @@ private fun DiskCard(disk: DiskDriveInfo) {
 }
 
 @Composable
-private fun StatusBadge(status: String) {
+private fun StatusBadge(status: String, s: DsmgrStrings) {
     val isHealthy = status.equals("normal", ignoreCase = true) || status.equals("healthy", ignoreCase = true)
     Surface(
         shape = MaterialTheme.shapes.small,
         color = if (isHealthy) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
     ) {
         Text(
-            text = if (isHealthy) "正常" else status,
+            text = if (isHealthy) s.commonNormal else status,
             style = MaterialTheme.typography.labelSmall,
             color = if (isHealthy) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
