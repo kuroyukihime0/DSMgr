@@ -56,6 +56,16 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 3
     }
+    val CorePackage = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val CorePackageControl = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package.Control"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val FileStationList = object : SynoApiSpec {
         override val apiName = "SYNO.FileStation.List"
         override val minSupportedVersion = 2
