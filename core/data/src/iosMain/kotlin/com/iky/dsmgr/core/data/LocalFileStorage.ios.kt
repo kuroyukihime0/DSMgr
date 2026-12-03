@@ -9,10 +9,7 @@ import platform.Foundation.NSData
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
-import platform.Foundation.closeFile
 import platform.Foundation.create
-import platform.Foundation.fileHandleForWritingAtPath
-import platform.Foundation.writeData
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.Default
 
