@@ -96,7 +96,14 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
-            includeAllModules = true
+            modules(
+                "java.instrument",
+                "java.logging",
+                "java.naming",
+                "java.net.http",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
 
             macOS {
                 bundleID = "com.iky.dsmgr"

@@ -13,18 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -54,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -114,7 +103,7 @@ fun FilesScreen(
             ) {
                 if (currentPath != null) {
                     IconButton(onClick = { currentPath = parentPathOf(currentPath) }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上一级")
+                        Icon(DsmgrIcons.ArrowBack, contentDescription = "返回上一级")
                     }
                 }
                 Text("文件管理", style = MaterialTheme.typography.headlineSmall)
@@ -123,14 +112,14 @@ fun FilesScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (currentPath != null) {
                     IconButton(onClick = { showCreateFolderDialog = true }) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = "新建文件夹")
+                        Icon(DsmgrIcons.CreateNewFolder, contentDescription = "新建文件夹")
                     }
                 }
                 IconButton(
                     onClick = { scope.launch { reload() } },
                     enabled = !isLoading,
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新")
                 }
             }
         }
@@ -153,7 +142,7 @@ fun FilesScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = { Text("在当前目录筛选文件名...") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -339,7 +328,7 @@ private fun FileEntryRow(
         trailingContent = {
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+                    Icon(DsmgrIcons.MoreVert, contentDescription = "更多操作")
                 }
                 DropdownMenu(
                     expanded = menuExpanded,
@@ -411,14 +400,14 @@ private fun TextInputDialog(
 }
 
 private fun iconForEntry(entry: FileEntry): ImageVector {
-    if (entry.isDirectory) return Icons.Default.Folder
+    if (entry.isDirectory) return DsmgrIcons.Folder
     val ext = entry.name.substringAfterLast('.', "").lowercase()
     return when (ext) {
-        "jpg", "jpeg", "png", "gif", "webp", "heic" -> Icons.Default.Image
-        "mp4", "mkv", "mov", "avi", "webm" -> Icons.Default.VideoFile
-        "mp3", "flac", "wav", "aac", "m4a" -> Icons.Default.AudioFile
-        "zip", "tar", "gz", "7z", "rar" -> Icons.Default.FolderZip
-        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+        "jpg", "jpeg", "png", "gif", "webp", "heic" -> DsmgrIcons.Image
+        "mp4", "mkv", "mov", "avi", "webm" -> DsmgrIcons.Video
+        "mp3", "flac", "wav", "aac", "m4a" -> DsmgrIcons.Audio
+        "zip", "tar", "gz", "7z", "rar" -> DsmgrIcons.Archive
+        else -> DsmgrIcons.File
     }
 }
 
