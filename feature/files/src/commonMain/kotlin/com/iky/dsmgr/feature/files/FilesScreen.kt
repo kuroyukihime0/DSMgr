@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +55,9 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
+import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -73,9 +77,9 @@ fun FilesScreen(
     val scope = rememberCoroutineScope()
     val transferTasks by transferRepository.tasks.collectAsState()
 
-    var currentPath by remember { mutableStateOf<String?>(null) }
+    var currentPath by rememberSaveable { mutableStateOf<String?>(null) }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -86,6 +90,8 @@ fun FilesScreen(
     var showSharingDialog by remember { mutableStateOf(false) }
     var sharingLinks by remember { mutableStateOf<List<SharedLink>>(emptyList()) }
     var isLoadingShares by remember { mutableStateOf(false) }
+    var deletingShareLink by remember { mutableStateOf<SharedLink?>(null) }
+    var deletingShareLinkId by remember { mutableStateOf<String?>(null) }
 
     var renamingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -94,6 +100,7 @@ fun FilesScreen(
     var previewContent by remember { mutableStateOf<String?>(null) }
     var isLoadingPreview by remember { mutableStateOf(false) }
     var listRequestSeq by remember { mutableStateOf(0) }
+    var previewRequestSeq by remember { mutableStateOf(0) }
 
     suspend fun reload(path: String? = currentPath) {
         val seq = ++listRequestSeq
@@ -128,17 +135,24 @@ fun FilesScreen(
     }
 
     fun openTextPreview(entry: FileEntry) {
+        val seq = ++previewRequestSeq
         previewTitle = entry.name
         previewContent = null
         isLoadingPreview = true
         scope.launch {
             try {
                 when (val res = fileStationRepository.readTextPreview(entry.path)) {
-                    is DsmResult.Success -> previewContent = res.data
-                    is DsmResult.Failure -> previewContent = s.filesPreviewFailed(s.errorMessage(res.error))
+                    is DsmResult.Success -> if (seq == previewRequestSeq && previewTitle == entry.name) {
+                        previewContent = res.data
+                    }
+                    is DsmResult.Failure -> if (seq == previewRequestSeq && previewTitle == entry.name) {
+                        previewContent = s.filesPreviewFailed(s.errorMessage(res.error))
+                    }
                 }
             } finally {
-                isLoadingPreview = false
+                if (seq == previewRequestSeq) {
+                    isLoadingPreview = false
+                }
             }
         }
     }
@@ -259,14 +273,20 @@ fun FilesScreen(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-
+        val breadcrumbScroll = rememberScrollState()
+        LaunchedEffect(breadcrumbs.size) {
+            breadcrumbScroll.animateScrollTo(breadcrumbScroll.maxValue)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(breadcrumbScroll),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             breadcrumbs.forEach { (label, path) ->
@@ -277,37 +297,24 @@ fun FilesScreen(
             }
         }
 
-        OutlinedTextField(
+        DsmgrSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text(s.filesSearchPlaceholder) },
-            leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = s.filesSearchPlaceholder,
         )
 
-        if (statusMessage != null) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = statusMessage.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
         if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
+            DsmgrBanner(
+                text = errorText.orEmpty(),
+                isError = true,
+                onDismiss = { errorText = null },
+            )
+        } else if (statusMessage != null) {
+            DsmgrBanner(
+                text = statusMessage.orEmpty(),
+                isError = false,
+                onDismiss = { statusMessage = null },
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -443,17 +450,15 @@ fun FilesScreen(
                                         Text(link.name.ifBlank { link.path }, style = MaterialTheme.typography.bodyMedium)
                                         Text(link.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            scope.launch {
-                                                when (val res = fileStationRepository.deleteSharingLink(link.id)) {
-                                                    is DsmResult.Success -> loadSharingLinks()
-                                                    is DsmResult.Failure -> errorText = s.filesShareDeleteFailed(s.errorMessage(res.error))
-                                                }
-                                            }
-                                        },
-                                    ) {
-                                        Icon(DsmgrIcons.Delete, contentDescription = s.commonDelete)
+                                    if (deletingShareLinkId == link.id) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        IconButton(
+                                            enabled = deletingShareLinkId == null,
+                                            onClick = { deletingShareLink = link },
+                                        ) {
+                                            Icon(DsmgrIcons.Delete, contentDescription = s.commonDelete)
+                                        }
                                     }
                                 }
                             }
@@ -463,6 +468,37 @@ fun FilesScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showSharingDialog = false }) { Text(s.commonClose) }
+            },
+        )
+    }
+
+    deletingShareLink?.let { link ->
+        AlertDialog(
+            onDismissRequest = { deletingShareLink = null },
+            title = { Text(s.commonDelete) },
+            text = { Text(s.dockerDeleteConfirm(link.name.ifBlank { link.path })) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingShareLink = null
+                        scope.launch {
+                            deletingShareLinkId = link.id
+                            try {
+                                when (val res = fileStationRepository.deleteSharingLink(link.id)) {
+                                    is DsmResult.Success -> loadSharingLinks()
+                                    is DsmResult.Failure -> errorText = s.filesShareDeleteFailed(s.errorMessage(res.error))
+                                }
+                            } finally {
+                                deletingShareLinkId = null
+                            }
+                        }
+                    },
+                ) {
+                    Text(s.commonDelete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingShareLink = null }) { Text(s.commonCancel) }
             },
         )
     }

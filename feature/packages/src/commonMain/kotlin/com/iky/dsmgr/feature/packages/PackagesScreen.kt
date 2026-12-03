@@ -3,40 +3,50 @@ package com.iky.dsmgr.feature.packages
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.InstalledPackage
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -52,14 +62,17 @@ fun PackagesScreen(
     packageRepository: PackageRepository = koinInject(),
 ) {
     val s = strings
+    val palette = dsmgrColors
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
 
     var packages by remember { mutableStateOf<List<InstalledPackage>>(emptyList()) }
     var filter by remember { mutableStateOf(PackageFilter.ALL) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var busyPackageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var stoppingPackage by remember { mutableStateOf<InstalledPackage?>(null) }
 
     suspend fun reload() {
         isLoading = true
@@ -73,6 +86,26 @@ fun PackagesScreen(
             }
         } finally {
             isLoading = false
+        }
+    }
+
+    fun executeToggle(pkg: InstalledPackage) {
+        if (pkg.id in busyPackageIds) return
+        scope.launch {
+            busyPackageIds = busyPackageIds + pkg.id
+            try {
+                val res = if (pkg.isRunning) {
+                    packageRepository.stop(pkg.id)
+                } else {
+                    packageRepository.start(pkg.id)
+                }
+                when (res) {
+                    is DsmResult.Success -> reload()
+                    is DsmResult.Failure -> errorText = s.pkgOpFailed(s.errorMessage(res.error))
+                }
+            } finally {
+                busyPackageIds = busyPackageIds - pkg.id
+            }
         }
     }
 
@@ -95,123 +128,131 @@ fun PackagesScreen(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(s.pkgTitle, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    s.pkgSubtitle(packages.size, packages.count { it.isRunning }),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(
+    DsmgrOpsScaffold(
+        title = s.pkgTitle,
+        subtitle = s.pkgSubtitle(packages.size, packages.count { it.isRunning }),
+        modifier = modifier,
+        actions = {
+            Surface(
                 onClick = { scope.launch { reload() } },
                 enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.iconBadgeBg,
+                modifier = Modifier.size(38.dp),
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.iconBadgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PackageFilter.entries.forEach { option ->
-                val label = when (option) {
-                    PackageFilter.ALL -> s.commonAll
-                    PackageFilter.RUNNING -> s.commonRunning
-                    PackageFilter.STOPPED -> s.commonStopped
-                }
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { filter = option },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text(s.pkgSearchPlaceholder) },
-            leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                isLoading && packages.isEmpty() -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                }
-
-                filtered.isEmpty() -> {
-                    Text(
-                        text = s.pkgEmpty,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PackageFilter.entries.forEach { option ->
+                    val label = when (option) {
+                        PackageFilter.ALL -> s.commonAll
+                        PackageFilter.RUNNING -> s.commonRunning
+                        PackageFilter.STOPPED -> s.commonStopped
+                    }
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(12.dp),
                     )
                 }
+            }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(filtered, key = { it.id }) { pkg ->
-                            PackageCard(
-                                pkg = pkg,
-                                s = s,
-                                isBusy = pkg.id in busyPackageIds,
-                                onToggle = {
-                                    if (pkg.id in busyPackageIds) return@PackageCard
-                                    scope.launch {
-                                        busyPackageIds = busyPackageIds + pkg.id
-                                        try {
-                                            val res = if (pkg.isRunning) {
-                                                packageRepository.stop(pkg.id)
-                                            } else {
-                                                packageRepository.start(pkg.id)
-                                            }
-                                            when (res) {
-                                                is DsmResult.Success -> reload()
-                                                is DsmResult.Failure -> errorText = s.pkgOpFailed(s.errorMessage(res.error))
-                                            }
-                                        } finally {
-                                            busyPackageIds = busyPackageIds - pkg.id
+            DsmgrSearchField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = s.pkgSearchPlaceholder,
+            )
+
+            if (errorText != null) {
+                DsmgrBanner(
+                    text = errorText.orEmpty(),
+                    isError = true,
+                    onDismiss = { errorText = null },
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    isLoading && packages.isEmpty() -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
+                    filtered.isEmpty() -> {
+                        Text(
+                            text = s.pkgEmpty,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = bottomDockPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(filtered, key = { it.id }) { pkg ->
+                                PackageCard(
+                                    pkg = pkg,
+                                    s = s,
+                                    isBusy = pkg.id in busyPackageIds,
+                                    onToggle = {
+                                        if (pkg.isRunning) {
+                                            stoppingPackage = pkg
+                                        } else {
+                                            executeToggle(pkg)
                                         }
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    stoppingPackage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { stoppingPackage = null },
+            title = { Text(s.pkgStop) },
+            text = { Text("${s.pkgStop}: ${target.name}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        stoppingPackage = null
+                        executeToggle(target)
+                    },
+                ) {
+                    Text(s.pkgStop, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { stoppingPackage = null }) { Text(s.commonCancel) }
+            },
+        )
     }
 }
 
@@ -222,7 +263,7 @@ private fun PackageCard(
     isBusy: Boolean,
     onToggle: () -> Unit,
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -236,9 +277,15 @@ private fun PackageCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(pkg.name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = pkg.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     Surface(
-                        shape = MaterialTheme.shapes.small,
+                        shape = CircleShape,
                         color = if (pkg.isRunning) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
@@ -253,7 +300,7 @@ private fun PackageCard(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -267,6 +314,7 @@ private fun PackageCard(
                         text = pkg.description,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

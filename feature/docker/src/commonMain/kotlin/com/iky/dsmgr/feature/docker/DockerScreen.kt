@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +54,10 @@ import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -72,8 +79,10 @@ private enum class ContainerFilter {
     STOPPED,
 }
 
-private data class PendingDelete(
+private data class PendingConfirm(
     val title: String,
+    val message: String,
+    val confirmLabel: String,
     val onConfirm: suspend () -> Unit,
 )
 
@@ -88,8 +97,9 @@ fun DockerScreen(
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(DockerTab.CONTAINERS) }
-    var searchQuery by remember { mutableStateOf("") }
+    var activeTabName by rememberSaveable { mutableStateOf(DockerTab.CONTAINERS.name) }
+    val activeTab = runCatching { DockerTab.valueOf(activeTabName) }.getOrDefault(DockerTab.CONTAINERS)
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     var containers by remember { mutableStateOf<List<DockerContainer>>(emptyList()) }
     var projects by remember { mutableStateOf<List<DockerProject>>(emptyList()) }
@@ -97,6 +107,7 @@ fun DockerScreen(
 
     var filter by remember { mutableStateOf(ContainerFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
+    var reloadSeq by remember { mutableStateOf(0) }
     var busyKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -118,20 +129,21 @@ fun DockerScreen(
     // Image pull dialog
     var showPullImageDialog by remember { mutableStateOf(false) }
 
-    // Delete confirmation
-    var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
+    // Confirmation dialog for destructive actions (delete, force stop, clean)
+    var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
 
     suspend fun reload(tab: DockerTab = activeTab) {
+        val seq = ++reloadSeq
         isLoading = true
         try {
             when (tab) {
                 DockerTab.CONTAINERS -> {
                     when (val result = containerRepository.listContainers()) {
-                        is DsmResult.Success -> {
+                        is DsmResult.Success -> if (seq == reloadSeq) {
                             containers = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> {
+                        is DsmResult.Failure -> if (seq == reloadSeq) {
                             errorText = when (result.error) {
                                 is DsmError.ApiUnsupported -> s.dockerUnsupported
                                 else -> s.dockerLoadFailed(s.errorMessage(result.error))
@@ -142,11 +154,11 @@ fun DockerScreen(
 
                 DockerTab.PROJECTS -> {
                     when (val result = containerRepository.listProjects()) {
-                        is DsmResult.Success -> {
+                        is DsmResult.Success -> if (seq == reloadSeq) {
                             projects = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> {
+                        is DsmResult.Failure -> if (seq == reloadSeq) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
                         }
                     }
@@ -154,18 +166,20 @@ fun DockerScreen(
 
                 DockerTab.IMAGES -> {
                     when (val result = containerRepository.listImages()) {
-                        is DsmResult.Success -> {
+                        is DsmResult.Success -> if (seq == reloadSeq) {
                             images = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> {
+                        is DsmResult.Failure -> if (seq == reloadSeq) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
                         }
                     }
                 }
             }
         } finally {
-            isLoading = false
+            if (seq == reloadSeq) {
+                isLoading = false
+            }
         }
     }
 
@@ -174,13 +188,13 @@ fun DockerScreen(
         isLoadingLogs = true
         try {
             when (val result = containerRepository.fetchLogs(name)) {
-                is DsmResult.Success -> logs = result.data
-                is DsmResult.Failure -> logs = listOf(
-                    DockerLogEntry("", "stderr", s.dockerLogFailed(s.errorMessage(result.error))),
-                )
+                is DsmResult.Success -> if (logTarget == name) logs = result.data
+                is DsmResult.Failure -> if (logTarget == name) {
+                    logs = listOf(DockerLogEntry("", "stderr", s.dockerLogFailed(s.errorMessage(result.error))))
+                }
             }
         } finally {
-            isLoadingLogs = false
+            if (logTarget == name) isLoadingLogs = false
         }
     }
 
@@ -190,11 +204,11 @@ fun DockerScreen(
         isLoadingDetail = true
         try {
             when (val result = containerRepository.fetchContainerDetail(name)) {
-                is DsmResult.Success -> detailText = result.data
-                is DsmResult.Failure -> detailText = s.errorMessage(result.error)
+                is DsmResult.Success -> if (detailTarget == name) detailText = result.data
+                is DsmResult.Failure -> if (detailTarget == name) detailText = s.errorMessage(result.error)
             }
         } finally {
-            isLoadingDetail = false
+            if (detailTarget == name) isLoadingDetail = false
         }
     }
 
@@ -246,94 +260,85 @@ fun DockerScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Header row with summary + contextual Add + Refresh
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(s.dockerTitle, style = MaterialTheme.typography.titleLarge)
-                val subtitle = when (activeTab) {
-                    DockerTab.CONTAINERS -> s.dockerSubtitle(containers.count { it.isRunning }, containers.size)
-                    DockerTab.PROJECTS -> "${projects.count { it.isRunning }} / ${projects.size} ${s.dockerTabProjects}"
-                    DockerTab.IMAGES -> "${images.size} ${s.dockerTabImages}"
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (activeTab == DockerTab.PROJECTS) {
-                    Surface(
-                        onClick = { showCreateProjectDialog = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = DsmgrIcons.Add,
-                                contentDescription = s.dockerProjectCreate,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                } else if (activeTab == DockerTab.IMAGES) {
-                    Surface(
-                        onClick = { showPullImageDialog = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = DsmgrIcons.Download,
-                                contentDescription = s.dockerImagePull,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+    val subtitle = when (activeTab) {
+        DockerTab.CONTAINERS -> s.dockerSubtitle(containers.count { it.isRunning }, containers.size)
+        DockerTab.PROJECTS -> "${projects.count { it.isRunning }} / ${projects.size} ${s.dockerTabProjects}"
+        DockerTab.IMAGES -> "${images.size} ${s.dockerTabImages}"
+    }
 
+    DsmgrOpsScaffold(
+        title = s.dockerTitle,
+        subtitle = subtitle,
+        modifier = modifier,
+        actions = {
+            if (activeTab == DockerTab.PROJECTS) {
                 Surface(
-                    onClick = { scope.launch { reload() } },
-                    enabled = !isLoading,
+                    onClick = { showCreateProjectDialog = true },
                     shape = CircleShape,
-                    color = palette.iconBadgeBg,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(38.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (isLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                imageVector = DsmgrIcons.Refresh,
-                                contentDescription = s.commonRefresh,
-                                tint = palette.iconBadgeTint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = DsmgrIcons.Add,
+                            contentDescription = s.dockerProjectCreate,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            } else if (activeTab == DockerTab.IMAGES) {
+                Surface(
+                    onClick = { showPullImageDialog = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = DsmgrIcons.Download,
+                            contentDescription = s.dockerImagePull,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
-        }
 
+            Surface(
+                onClick = { scope.launch { reload() } },
+                enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.iconBadgeBg,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.iconBadgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        },
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         // 3-tab segmented switcher: Containers | Compose | Images
         DsmgrSegmentedControl(
             options = DockerTab.entries,
             selected = activeTab,
-            onSelect = { activeTab = it },
+            onSelect = { activeTabName = it.name },
             label = { tab ->
                 when (tab) {
                     DockerTab.CONTAINERS -> s.dockerTabContainers
@@ -343,15 +348,11 @@ fun DockerScreen(
             },
         )
 
-        // Search input
-        OutlinedTextField(
+        // Search input with clear button
+        DsmgrSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text(s.dockerSearchPlaceholder) },
-            leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = s.dockerSearchPlaceholder,
         )
 
         if (activeTab == DockerTab.CONTAINERS) {
@@ -373,18 +374,11 @@ fun DockerScreen(
         }
 
         if (errorText != null) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
+            DsmgrBanner(
+                text = errorText.orEmpty(),
+                isError = true,
+                onDismiss = { errorText = null },
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -417,12 +411,26 @@ fun DockerScreen(
                                         isBusy = container.name in busyKeys,
                                         onStart = { runBusyAction(container.name, s.dockerActionStart) { containerRepository.start(container.name) } },
                                         onStop = { runBusyAction(container.name, s.dockerActionStop) { containerRepository.stop(container.name) } },
-                                        onForceStop = { runBusyAction(container.name, s.dockerActionForceStop) { containerRepository.forceStop(container.name) } },
+                                        onForceStop = {
+                                            pendingConfirm = PendingConfirm(
+                                                title = s.dockerActionForceStop,
+                                                message = "${s.dockerActionForceStop}: ${container.name}",
+                                                confirmLabel = s.dockerActionForceStop,
+                                            ) {
+                                                runBusyAction(container.name, s.dockerActionForceStop) {
+                                                    containerRepository.forceStop(container.name)
+                                                }
+                                            }
+                                        },
                                         onRestart = { runBusyAction(container.name, s.dockerActionRestart) { containerRepository.restart(container.name) } },
                                         onViewLogs = { scope.launch { loadLogs(container.name) } },
                                         onViewDetail = { scope.launch { loadDetail(container.name) } },
                                         onDelete = {
-                                            pendingDelete = PendingDelete(container.name) {
+                                            pendingConfirm = PendingConfirm(
+                                                title = s.dockerActionDelete,
+                                                message = s.dockerDeleteConfirm(container.name),
+                                                confirmLabel = s.dockerActionDelete,
+                                            ) {
                                                 runBusyAction(container.name, s.dockerActionDelete) {
                                                     containerRepository.deleteContainer(container.name)
                                                 }
@@ -465,7 +473,17 @@ fun DockerScreen(
                                         onStop = { runBusyAction(project.id, s.dockerActionStop) { containerRepository.stopProject(project.id) } },
                                         onRestart = { runBusyAction(project.id, s.dockerActionRestart) { containerRepository.restartProject(project.id) } },
                                         onBuild = { runBusyAction(project.id, s.dockerProjectBuildStart) { containerRepository.buildProject(project.id) } },
-                                        onClean = { runBusyAction(project.id, s.dockerProjectClean) { containerRepository.cleanProject(project.id) } },
+                                        onClean = {
+                                            pendingConfirm = PendingConfirm(
+                                                title = s.dockerProjectClean,
+                                                message = "${s.dockerProjectClean}: ${project.name}",
+                                                confirmLabel = s.dockerProjectClean,
+                                            ) {
+                                                runBusyAction(project.id, s.dockerProjectClean) {
+                                                    containerRepository.cleanProject(project.id)
+                                                }
+                                            }
+                                        },
                                         onEditYaml = {
                                             editingProject = project
                                             editingYaml = project.content
@@ -473,16 +491,26 @@ fun DockerScreen(
                                             scope.launch {
                                                 try {
                                                     when (val res = containerRepository.getProject(project.id)) {
-                                                        is DsmResult.Success -> editingYaml = res.data.content
-                                                        is DsmResult.Failure -> errorText = s.errorMessage(res.error)
+                                                        is DsmResult.Success -> if (editingProject?.id == project.id) {
+                                                            editingYaml = res.data.content
+                                                        }
+                                                        is DsmResult.Failure -> if (editingProject?.id == project.id) {
+                                                            errorText = s.errorMessage(res.error)
+                                                        }
                                                     }
                                                 } finally {
-                                                    isLoadingYaml = false
+                                                    if (editingProject?.id == project.id) {
+                                                        isLoadingYaml = false
+                                                    }
                                                 }
                                             }
                                         },
                                         onDelete = {
-                                            pendingDelete = PendingDelete(project.name) {
+                                            pendingConfirm = PendingConfirm(
+                                                title = s.dockerActionDelete,
+                                                message = s.dockerDeleteConfirm(project.name),
+                                                confirmLabel = s.dockerActionDelete,
+                                            ) {
                                                 runBusyAction(project.id, s.dockerActionDelete) {
                                                     containerRepository.deleteProject(project.id)
                                                 }
@@ -548,7 +576,11 @@ fun DockerScreen(
                                             } else {
                                                 IconButton(
                                                     onClick = {
-                                                        pendingDelete = PendingDelete(busyKey) {
+                                                        pendingConfirm = PendingConfirm(
+                                                            title = s.dockerActionDelete,
+                                                            message = s.dockerDeleteConfirm(busyKey),
+                                                            confirmLabel = s.dockerActionDelete,
+                                                        ) {
                                                             runBusyAction(busyKey, s.dockerActionDelete) {
                                                                 containerRepository.deleteImage(image.repository, firstTag)
                                                             }
@@ -571,6 +603,7 @@ fun DockerScreen(
                 }
             }
         }
+    }
     }
 
     // Logs dialog
@@ -794,24 +827,24 @@ fun DockerScreen(
         )
     }
 
-    // Delete confirmation dialog
-    pendingDelete?.let { req ->
+    // Confirmation dialog (delete, force stop, clean)
+    pendingConfirm?.let { req ->
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text(s.dockerActionDelete) },
-            text = { Text(s.dockerDeleteConfirm(req.title)) },
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text(req.title) },
+            text = { Text(req.message) },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pendingDelete = null
+                        pendingConfirm = null
                         scope.launch { req.onConfirm() }
                     },
                 ) {
-                    Text(s.dockerActionDelete, color = MaterialTheme.colorScheme.error)
+                    Text(req.confirmLabel, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
+                TextButton(onClick = { pendingConfirm = null }) {
                     Text(s.commonCancel)
                 }
             },
@@ -911,19 +944,13 @@ private fun ContainerCard(
                 if (isBusy) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
+                    var menuExpanded by remember { mutableStateOf(false) }
                     if (container.isRunning) {
                         IconButton(onClick = onStop) {
                             Icon(DsmgrIcons.Stop, contentDescription = s.dockerActionStop)
                         }
                         IconButton(onClick = onRestart) {
                             Icon(DsmgrIcons.Refresh, contentDescription = s.dockerActionRestart)
-                        }
-                        IconButton(onClick = onForceStop) {
-                            Icon(
-                                imageVector = DsmgrIcons.Bolt,
-                                contentDescription = s.dockerActionForceStop,
-                                tint = palette.statusWarning,
-                            )
                         }
                     } else {
                         IconButton(onClick = onStart) {
@@ -933,15 +960,53 @@ private fun ContainerCard(
                     IconButton(onClick = onViewLogs) {
                         Icon(DsmgrIcons.Terminal, contentDescription = s.dockerViewLogs)
                     }
-                    IconButton(onClick = onViewDetail) {
-                        Icon(DsmgrIcons.Info, contentDescription = s.dockerDetailTitle(container.name))
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = DsmgrIcons.Delete,
-                            contentDescription = s.dockerActionDelete,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(DsmgrIcons.MoreVert, contentDescription = null)
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            if (container.isRunning) {
+                                DropdownMenuItem(
+                                    text = { Text(s.dockerActionForceStop) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = DsmgrIcons.Bolt,
+                                            contentDescription = null,
+                                            tint = palette.statusWarning,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onForceStop()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(s.dockerDetailTitle(container.name)) },
+                                leadingIcon = { Icon(DsmgrIcons.Info, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onViewDetail()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.dockerActionDelete, color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = DsmgrIcons.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
                     }
                 }
             }

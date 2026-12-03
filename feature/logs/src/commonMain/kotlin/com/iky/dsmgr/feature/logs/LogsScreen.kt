@@ -1,24 +1,25 @@
 package com.iky.dsmgr.feature.logs
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,8 +36,14 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
+import com.iky.dsmgr.core.ui.components.DsmgrBanner
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -52,11 +60,13 @@ fun LogsScreen(
     logRepository: LogCenterRepository = koinInject(),
 ) {
     val s = strings
+    val palette = dsmgrColors
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
 
     var logs by remember { mutableStateOf<List<SystemLogEntry>>(emptyList()) }
     var filter by remember { mutableStateOf(LogLevelFilter.ALL) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -95,136 +105,148 @@ fun LogsScreen(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(s.logsTitle, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    s.logsCount(filtered.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(
+    DsmgrOpsScaffold(
+        title = s.logsTitle,
+        subtitle = s.logsCount(filtered.size),
+        modifier = modifier,
+        actions = {
+            Surface(
                 onClick = { scope.launch { reload() } },
                 enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.iconBadgeBg,
+                modifier = Modifier.size(38.dp),
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.iconBadgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LogLevelFilter.entries.forEach { option ->
-                val label = when (option) {
-                    LogLevelFilter.ALL -> s.commonAll
-                    LogLevelFilter.INFO -> s.logsFilterInfo
-                    LogLevelFilter.WARN -> s.logsFilterWarn
-                    LogLevelFilter.ERROR -> s.logsFilterError
-                }
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { filter = option },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text(s.logsSearchPlaceholder) },
-            leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                isLoading && logs.isEmpty() -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                }
-
-                filtered.isEmpty() -> {
-                    Text(
-                        text = s.logsEmpty,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
+                LogLevelFilter.entries.forEach { option ->
+                    val label = when (option) {
+                        LogLevelFilter.ALL -> s.commonAll
+                        LogLevelFilter.INFO -> s.logsFilterInfo
+                        LogLevelFilter.WARN -> s.logsFilterWarn
+                        LogLevelFilter.ERROR -> s.logsFilterError
+                    }
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(12.dp),
                     )
                 }
+            }
 
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(
-                            items = filtered,
-                            key = { index, entry -> "${index}_${entry.time}_${entry.user}_${entry.description.hashCode()}" },
-                        ) { _, entry ->
-                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+            DsmgrSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = s.logsSearchPlaceholder,
+            )
+
+            if (errorText != null) {
+                DsmgrBanner(
+                    text = errorText.orEmpty(),
+                    isError = true,
+                    onDismiss = { errorText = null },
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    isLoading && logs.isEmpty() -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
+                    filtered.isEmpty() -> {
+                        Text(
+                            text = s.logsEmpty,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = bottomDockPadding),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                items = filtered,
+                                key = { index, entry -> "${index}_${entry.time}_${entry.user}_${entry.description.hashCode()}" },
+                            ) { _, entry ->
+                                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        Text(
-                                            text = entry.time,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        val isError = entry.level.contains("err", ignoreCase = true)
-                                        Surface(
-                                            shape = MaterialTheme.shapes.small,
-                                            color = if (isError) {
-                                                MaterialTheme.colorScheme.errorContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            },
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = entry.level.uppercase(),
+                                                text = entry.time,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            val isError = entry.level.contains("err", ignoreCase = true)
+                                            val isWarn = entry.level.contains("warn", ignoreCase = true)
+                                            val badgeBg = when {
+                                                isError -> MaterialTheme.colorScheme.errorContainer
+                                                isWarn -> palette.statusWarning.copy(alpha = 0.16f)
+                                                else -> MaterialTheme.colorScheme.secondaryContainer
+                                            }
+                                            val badgeFg = when {
+                                                isError -> MaterialTheme.colorScheme.onErrorContainer
+                                                isWarn -> palette.statusWarning
+                                                else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = badgeBg,
+                                            ) {
+                                                Text(
+                                                    text = entry.level.uppercase(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = badgeFg,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                                        if (entry.user.isNotBlank()) {
+                                            Text(
+                                                text = "${s.commonUser}: ${entry.user}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                    }
-                                    Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                                    if (entry.user.isNotBlank()) {
-                                        Text(
-                                            text = "${s.commonUser}: ${entry.user}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
                                     }
                                 }
                             }
