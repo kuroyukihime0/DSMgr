@@ -30,9 +30,11 @@ import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
 import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
+import com.iky.dsmgr.feature.logs.LogsScreen
 import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import com.iky.dsmgr.feature.storage.StorageScreen
+import com.iky.dsmgr.feature.vmm.VmmScreen
 import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
 
@@ -43,7 +45,9 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Downloads("下载", DsmgrIcons.Download),
     Storage("存储", DsmgrIcons.Storage),
     Packages("套件", DsmgrIcons.Apps),
-    Settings("设置", DsmgrIcons.Settings),
+    Vmm("虚拟机", DsmgrIcons.Memory),
+    Logs("日志", DsmgrIcons.Terminal),
+    Settings("更多", DsmgrIcons.Settings),
 }
 
 @Composable
@@ -138,9 +142,13 @@ private fun TabContent(
         MainTab.Downloads -> DownloadStationScreen()
         MainTab.Storage -> StorageScreen()
         MainTab.Packages -> PackagesScreen()
+        MainTab.Vmm -> VmmScreen()
+        MainTab.Logs -> LogsScreen()
         MainTab.Settings -> SettingsScreen(
             onOpenPackages = { onSelectTab(MainTab.Packages) },
             onOpenStorage = { onSelectTab(MainTab.Storage) },
+            onOpenVmm = { onSelectTab(MainTab.Vmm) },
+            onOpenLogs = { onSelectTab(MainTab.Logs) },
         )
     }
 }

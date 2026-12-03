@@ -112,7 +112,27 @@ object CoreApiSpecs {
         override val maxSupportedVersion = 3
     }
     val VirtualizationGuest = object : SynoApiSpec {
+        override val apiName = "SYNO.Virtualization.API.Guest"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val VirtualizationLegacyGuest = object : SynoApiSpec {
         override val apiName = "SYNO.Virtualization.Guest"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val VirtualizationGuestAction = object : SynoApiSpec {
+        override val apiName = "SYNO.Virtualization.API.Guest.Action"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val LogCenterHistory = object : SynoApiSpec {
+        override val apiName = "SYNO.LogCenter.History"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreSyslogLog = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.SyslogClient.Log"
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }

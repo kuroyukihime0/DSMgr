@@ -49,6 +49,8 @@ kotlin {
             implementation(projects.feature.packages)
             implementation(projects.feature.downloadstation)
             implementation(projects.feature.storage)
+            implementation(projects.feature.vmm)
+            implementation(projects.feature.logs)
             implementation(projects.feature.settings)
             implementation(libs.koin.core)
             implementation(libs.koin.compose)
