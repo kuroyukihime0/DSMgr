@@ -176,9 +176,8 @@ private fun UpdateAvailableDialog(
                         .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(
-                        text = info.releaseNotes.ifBlank { s.updateNoReleaseNotes },
-                        style = MaterialTheme.typography.bodySmall,
+                    ReleaseNotesContent(
+                        rawMarkdown = info.releaseNotes.ifBlank { s.updateNoReleaseNotes },
                     )
                 }
 
@@ -246,6 +245,45 @@ private fun UpdateAvailableDialog(
             }
         },
     )
+}
+
+@Composable
+private fun ReleaseNotesContent(rawMarkdown: String) {
+    val lines = remember(rawMarkdown) {
+        rawMarkdown.lines()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() && it.trim() != "---" }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        lines.forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            when {
+                trimmed.startsWith("### ") || trimmed.startsWith("## ") -> {
+                    val heading = trimmed.removePrefix("### ").removePrefix("## ").replace("**", "")
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    val bullet = trimmed.drop(2).replace("**", "")
+                    Text(
+                        text = "• $bullet",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                else -> {
+                    Text(
+                        text = trimmed.replace("**", ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
