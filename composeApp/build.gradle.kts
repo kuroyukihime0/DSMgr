@@ -40,6 +40,7 @@ kotlin {
         }
         commonMain.dependencies {
             implementation(projects.core.designsystem)
+            implementation(projects.core.security)
             implementation(projects.core.data)
             implementation(projects.feature.auth)
             implementation(projects.feature.dashboard)

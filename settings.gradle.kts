@@ -45,6 +45,7 @@ include(":composeApp")
 include(":core:model")
 include(":core:network")
 include(":core:synology-api")
+include(":core:security")
 include(":core:data")
 include(":core:designsystem")
 
