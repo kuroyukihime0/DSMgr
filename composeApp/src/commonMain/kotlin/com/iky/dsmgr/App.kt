@@ -28,6 +28,7 @@ import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
+import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
 import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
@@ -38,6 +39,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Dashboard("控制台", DsmgrIcons.Dashboard),
     Files("文件", DsmgrIcons.Folder),
     Docker("容器", DsmgrIcons.Container),
+    Downloads("下载", DsmgrIcons.Download),
     Packages("套件", DsmgrIcons.Apps),
     Settings("设置", DsmgrIcons.Settings),
 }
@@ -83,14 +85,24 @@ private fun AdaptiveMainShell() {
                     }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    TabContent(selectedTab)
+                    TabContent(
+                        tab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
                 }
             }
         } else {
+            val mobileTabs = listOf(
+                MainTab.Dashboard,
+                MainTab.Files,
+                MainTab.Docker,
+                MainTab.Downloads,
+                MainTab.Settings,
+            )
             Scaffold(
                 bottomBar = {
                     NavigationBar {
-                        MainTab.entries.forEach { tab ->
+                        mobileTabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = selectedTab == tab,
                                 onClick = { selectedTab = tab },
@@ -102,7 +114,10 @@ private fun AdaptiveMainShell() {
                 },
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    TabContent(selectedTab)
+                    TabContent(
+                        tab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
                 }
             }
         }
@@ -110,12 +125,18 @@ private fun AdaptiveMainShell() {
 }
 
 @Composable
-private fun TabContent(tab: MainTab) {
+private fun TabContent(
+    tab: MainTab,
+    onSelectTab: (MainTab) -> Unit,
+) {
     when (tab) {
         MainTab.Dashboard -> DashboardScreen()
         MainTab.Files -> FilesScreen()
         MainTab.Docker -> DockerScreen()
+        MainTab.Downloads -> DownloadStationScreen()
         MainTab.Packages -> PackagesScreen()
-        MainTab.Settings -> SettingsScreen()
+        MainTab.Settings -> SettingsScreen(
+            onOpenPackages = { onSelectTab(MainTab.Packages) },
+        )
     }
 }

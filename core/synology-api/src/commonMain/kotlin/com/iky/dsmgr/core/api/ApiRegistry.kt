@@ -106,6 +106,11 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 2
     }
+    val DownloadStationLegacyTask = object : SynoApiSpec {
+        override val apiName = "SYNO.DownloadStation.Task"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
+    }
     val VirtualizationGuest = object : SynoApiSpec {
         override val apiName = "SYNO.Virtualization.Guest"
         override val minSupportedVersion = 1
