@@ -56,11 +56,11 @@ import com.iky.dsmgr.feature.storage.StorageScreen
 import com.iky.dsmgr.feature.vmm.VmmScreen
 import org.koin.compose.KoinContext
 import org.koin.compose.koinInject
-import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
+import org.koin.mp.KoinPlatformTools
 
 fun initDsmgrKoin() {
-    if (GlobalContext.getOrNull() == null) {
+    if (KoinPlatformTools.defaultContext().getOrNull() == null) {
         startKoin {
             modules(coreDataModule)
         }
