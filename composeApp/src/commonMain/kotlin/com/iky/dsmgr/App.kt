@@ -8,12 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -21,12 +24,15 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,8 +41,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.model.AppThemeMode
+import com.iky.dsmgr.core.model.AppUpdateInfo
+import com.iky.dsmgr.core.model.UpdateInstallState
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.LocalStrings
 import com.iky.dsmgr.core.ui.i18n.resolveStrings
@@ -54,6 +63,7 @@ import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import com.iky.dsmgr.feature.storage.StorageScreen
 import com.iky.dsmgr.feature.vmm.VmmScreen
+import kotlinx.coroutines.launch
 import org.koin.compose.KoinContext
 import org.koin.compose.koinInject
 import org.koin.core.context.startKoin
@@ -104,18 +114,174 @@ fun DsmgrApp() {
 @Composable
 private fun ThemedRoot(
     preferencesRepository: PreferencesRepository = koinInject(),
+    updateRepository: UpdateRepository = koinInject(),
 ) {
     val themeMode by preferencesRepository.themeMode.collectAsState()
     val language by preferencesRepository.language.collectAsState()
+    val availableUpdate by updateRepository.availableUpdate.collectAsState()
+    val installState by updateRepository.installState.collectAsState()
     val resolvedStrings = remember(language) { resolveStrings(language) }
     val darkTheme = when (themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
+
+    LaunchedEffect(Unit) {
+        updateRepository.checkForUpdates(manual = false)
+    }
+
     CompositionLocalProvider(LocalStrings provides resolvedStrings) {
         DsmgrTheme(darkTheme = darkTheme) {
             RootRouter()
+            availableUpdate?.let { update ->
+                UpdateAvailableDialog(
+                    info = update,
+                    installState = installState,
+                    supportsInAppInstall = updateRepository.supportsInAppInstall &&
+                        update.assetName?.endsWith(".apk", ignoreCase = true) == true,
+                    onInstallOrDownload = { updateRepository.installOrOpenUpdate(update) },
+                    onIgnore = { updateRepository.ignoreVersion(update.versionTag) },
+                    onDismiss = { updateRepository.dismissUpdatePrompt() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableDialog(
+    info: AppUpdateInfo,
+    installState: UpdateInstallState,
+    supportsInAppInstall: Boolean,
+    onInstallOrDownload: suspend () -> Unit,
+    onIgnore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val s = strings
+    val scope = rememberCoroutineScope()
+    val isDownloading = installState is UpdateInstallState.Downloading
+
+    AlertDialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        title = { Text(s.updateDialogTitle(info.versionTag)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    ReleaseNotesContent(
+                        rawMarkdown = info.releaseNotes.ifBlank { s.updateNoReleaseNotes },
+                    )
+                }
+
+                when (installState) {
+                    is UpdateInstallState.Downloading -> {
+                        val frac = installState.progressFraction
+                        val pct = frac?.let { (it * 100).toInt() }
+                        Text(
+                            text = s.updateDownloading(pct),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (frac != null) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    is UpdateInstallState.ReadyToInstall -> {
+                        Text(
+                            text = s.updateInstallerLaunched,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    is UpdateInstallState.Error -> {
+                        Text(
+                            text = s.updateInstallFailed(installState.message),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    UpdateInstallState.Idle -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isDownloading,
+                onClick = { scope.launch { onInstallOrDownload() } },
+            ) {
+                Text(if (supportsInAppInstall) s.updateDownloadAndInstall else s.updateGoToDownload)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = !isDownloading,
+                    onClick = onIgnore,
+                ) {
+                    Text(s.updateIgnoreVersion)
+                }
+                TextButton(
+                    enabled = !isDownloading,
+                    onClick = onDismiss,
+                ) {
+                    Text(s.updateLater)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReleaseNotesContent(rawMarkdown: String) {
+    val lines = remember(rawMarkdown) {
+        rawMarkdown.lines()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() && it.trim() != "---" }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        lines.forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            when {
+                trimmed.startsWith("### ") || trimmed.startsWith("## ") -> {
+                    val heading = trimmed.removePrefix("### ").removePrefix("## ").replace("**", "")
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    val bullet = trimmed.drop(2).replace("**", "")
+                    Text(
+                        text = "• $bullet",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                else -> {
+                    Text(
+                        text = trimmed.replace("**", ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
     }
 }
