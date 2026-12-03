@@ -25,6 +25,9 @@ class FileStationApiTest {
             "SYNO.FileStation.CreateFolder" to ApiDescriptor("SYNO.FileStation.CreateFolder", "entry.cgi", 1, 2),
             "SYNO.FileStation.Rename" to ApiDescriptor("SYNO.FileStation.Rename", "entry.cgi", 1, 2),
             "SYNO.FileStation.Delete" to ApiDescriptor("SYNO.FileStation.Delete", "entry.cgi", 1, 2),
+            "SYNO.FileStation.Sharing" to ApiDescriptor("SYNO.FileStation.Sharing", "entry.cgi", 1, 3),
+            "SYNO.FileStation.Download" to ApiDescriptor("SYNO.FileStation.Download", "entry.cgi", 1, 2),
+            "SYNO.FileStation.Upload" to ApiDescriptor("SYNO.FileStation.Upload", "entry.cgi", 1, 2),
         ),
     )
 
@@ -115,5 +118,48 @@ class FileStationApiTest {
             ),
             recordedCalls,
         )
+    }
+
+    @Test
+    fun supportsSharingLinksTextPreviewAndUpload() = runTest {
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val url = request.url.toString()
+            if (url.contains("SYNO.FileStation.Download")) {
+                return@MockEngine respond(
+                    "version: '3'\nservices:\n  web:\n    image: nginx",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "text/plain"),
+                )
+            }
+            val body = request.body
+            if (body is FormDataContent) {
+                when (body.formData["method"]) {
+                    "list", "create" -> respond(
+                        """{"success":true,"data":{"links":[{"id":"lnk1","name":"compose.yaml","path":"/docker/compose.yaml","url":"https://nas.local/sharing/abc","status":"valid"}]}}""",
+                        HttpStatusCode.OK,
+                        headers,
+                    )
+                    else -> respond("""{"success":true,"data":{}}""", HttpStatusCode.OK, headers)
+                }
+            } else {
+                respond("""{"success":true,"data":{}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val links = assertIs<DsmResult.Success<List<com.iky.dsmgr.core.model.SharedLink>>>(api.listSharingLinks()).data
+        assertEquals(1, links.size)
+        assertEquals("https://nas.local/sharing/abc", links.first().url)
+
+        val created = assertIs<DsmResult.Success<com.iky.dsmgr.core.model.SharedLink>>(api.createSharingLink("/docker/compose.yaml")).data
+        assertEquals("lnk1", created.id)
+        assertIs<DsmResult.Success<Unit>>(api.deleteSharingLink("lnk1"))
+
+        val preview = assertIs<DsmResult.Success<String>>(api.readTextPreview("/docker/compose.yaml")).data
+        assertTrue(preview.contains("nginx"))
+
+        assertIs<DsmResult.Success<Unit>>(api.uploadBytes("/docker", "test.txt", "hello".encodeToByteArray()))
     }
 }

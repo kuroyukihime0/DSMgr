@@ -1,5 +1,6 @@
 package com.iky.dsmgr.core.data
 
+import com.iky.dsmgr.core.api.QuickConnectResolver
 import com.iky.dsmgr.core.api.SynologyApiClient
 import com.iky.dsmgr.core.model.AuthSession
 import com.iky.dsmgr.core.model.DsmError
@@ -40,13 +41,36 @@ class DefaultAuthRepository(
         private set
 
     override suspend fun login(request: LoginRequest): DsmResult<AuthSession> {
-        val profileId = buildProfileId(request.host, request.port, request.username)
+        val resolvedBaseUrl = if (!request.quickConnectId.isNullOrBlank()) {
+            val probeClient = createPlatformHttpClient(sslPolicy = request.sslPolicy)
+            try {
+                when (val qcRes = QuickConnectResolver(probeClient).resolve(request.quickConnectId.orEmpty(), request.useHttps)) {
+                    is DsmResult.Failure -> return qcRes
+                    is DsmResult.Success -> {
+                        qcRes.data.candidateBaseUrls.firstOrNull { candidate ->
+                            SynologyApiClient(candidate, probeClient).fetchApiInfo() is DsmResult.Success
+                        } ?: qcRes.data.candidateBaseUrls.first()
+                    }
+                }
+            } finally {
+                probeClient.close()
+            }
+        } else {
+            request.baseUrl
+        }
+
+        val profileHost = if (!request.quickConnectId.isNullOrBlank()) {
+            request.quickConnectId.orEmpty().trim()
+        } else {
+            request.host.trim()
+        }
+        val profileId = buildProfileId(profileHost, request.port, request.username)
         val cachedCreds = profileStore.loadCredentials(profileId)
         val effectiveDeviceId = request.deviceId ?: cachedCreds?.deviceId
 
         val httpClient = createPlatformHttpClient(sslPolicy = request.sslPolicy)
         val client = SynologyApiClient(
-            baseUrl = request.baseUrl,
+            baseUrl = resolvedBaseUrl,
             httpClient = httpClient,
         )
 

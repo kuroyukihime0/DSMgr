@@ -7,9 +7,11 @@ import org.koin.dsl.module
 val coreDataModule = module {
     single { ApiRegistry() }
     single { NasProfileStore() }
+    single<PreferencesRepository> { DefaultPreferencesRepository() }
     single<AuthRepository> { DefaultAuthRepository(get()) }
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
     single<FileStationRepository> { DefaultFileStationRepository(get()) }
+    single<TransferRepository> { DefaultTransferRepository(get()) }
     single<ContainerRepository> { DefaultContainerRepository(get()) }
     single<PackageRepository> { DefaultPackageRepository(get()) }
     single<DownloadStationRepository> { DefaultDownloadStationRepository(get()) }

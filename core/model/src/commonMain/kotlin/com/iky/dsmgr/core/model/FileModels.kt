@@ -25,3 +25,14 @@ data class FileEntry(
     val owner: String = "",
     val description: String = "",
 )
+
+@Serializable
+data class SharedLink(
+    val id: String,
+    val name: String,
+    val path: String,
+    val url: String,
+    val status: String = "valid",
+    val expireDate: String = "",
+    val hasPassword: Boolean = false,
+)

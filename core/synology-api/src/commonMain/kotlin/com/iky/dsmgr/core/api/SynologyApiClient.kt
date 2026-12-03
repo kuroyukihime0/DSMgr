@@ -7,11 +7,17 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmSystemInfo
 import com.iky.dsmgr.core.network.DsmJson
 import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.parameters
 import kotlinx.serialization.KSerializer
@@ -233,6 +239,59 @@ class SynologyApiClient(
             buildCookieHeader()?.let { cookie ->
                 header(HttpHeaders.Cookie, cookie)
             }
+        }.bodyAsText()
+    }
+
+    suspend fun getAuthenticatedBytes(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        extraParams: Map<String, String> = emptyMap(),
+    ): ByteArray {
+        return httpClient.get("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            parameter("api", endpoint.apiName)
+            parameter("version", endpoint.version.toString())
+            parameter("method", method)
+            extraParams.forEach { (key, value) -> parameter(key, value) }
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+        }.bodyAsBytes()
+    }
+
+    suspend fun uploadAuthenticatedMultipart(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        fields: Map<String, String>,
+        fileName: String,
+        fileBytes: ByteArray,
+    ): String {
+        return httpClient.post("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append("api", endpoint.apiName)
+                        append("version", endpoint.version.toString())
+                        append("method", method)
+                        fields.forEach { (key, value) -> append(key, value) }
+                        append(
+                            "file",
+                            fileBytes,
+                            Headers.build {
+                                append(HttpHeaders.ContentDisposition, "filename=\"$fileName\"")
+                            },
+                        )
+                    },
+                ),
+            )
         }.bodyAsText()
     }
 

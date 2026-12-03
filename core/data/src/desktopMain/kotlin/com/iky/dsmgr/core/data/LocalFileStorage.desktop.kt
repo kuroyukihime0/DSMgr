@@ -1,0 +1,12 @@
+package com.iky.dsmgr.core.data
+
+import java.io.File
+
+actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
+    val safeName = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+    val dir = File(File(System.getProperty("user.home"), "Downloads"), "DSMgr")
+    if (!dir.exists()) dir.mkdirs()
+    val target = File(dir, safeName)
+    target.writeBytes(bytes)
+    return target.absolutePath
+}
