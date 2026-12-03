@@ -35,6 +35,7 @@ import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.model.DiskDriveInfo
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.StorageOverviewSnapshot
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -52,12 +53,17 @@ fun StorageScreen(
 
     suspend fun reload() {
         isLoading = true
-        errorText = null
-        when (val result = storageRepository.loadOverview()) {
-            is DsmResult.Success -> overview = result.data
-            is DsmResult.Failure -> errorText = "加载存储信息失败：${result.error}"
+        try {
+            when (val result = storageRepository.loadOverview()) {
+                is DsmResult.Success -> {
+                    overview = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> errorText = "加载存储信息失败：${result.error.toLocalizedMessage()}"
+            }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     LaunchedEffect(Unit) {

@@ -50,6 +50,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
 import com.iky.dsmgr.core.model.NasProfile
 import com.iky.dsmgr.core.model.SslPolicy
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -61,6 +62,7 @@ fun AuthScreen(
 ) {
     val scope = rememberCoroutineScope()
     val savedProfiles by authRepository.savedProfiles.collectAsState()
+    val sessionExpiredMessage by authRepository.sessionExpiredMessage.collectAsState()
 
     var useQuickConnect by remember { mutableStateOf(false) }
     var quickConnectId by remember { mutableStateOf("") }
@@ -273,12 +275,20 @@ fun AuthScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = !useQuickConnect,
-                                onClick = { useQuickConnect = false },
+                                onClick = {
+                                    useQuickConnect = false
+                                    activeProfileIdForOtp = null
+                                    requireOtp = false
+                                },
                                 label = { Text("IP / 域名") },
                             )
                             FilterChip(
                                 selected = useQuickConnect,
-                                onClick = { useQuickConnect = true },
+                                onClick = {
+                                    useQuickConnect = true
+                                    activeProfileIdForOtp = null
+                                    requireOtp = false
+                                },
                                 label = { Text("QuickConnect") },
                             )
                         }
@@ -286,7 +296,11 @@ fun AuthScreen(
                         if (useQuickConnect) {
                             OutlinedTextField(
                                 value = quickConnectId,
-                                onValueChange = { quickConnectId = it },
+                                onValueChange = {
+                                    quickConnectId = it
+                                    activeProfileIdForOtp = null
+                                    requireOtp = false
+                                },
                                 label = { Text("QuickConnect ID") },
                                 placeholder = { Text("例如：myhome-nas") },
                                 singleLine = true,
@@ -312,7 +326,10 @@ fun AuthScreen(
                                 )
                                 OutlinedTextField(
                                     value = portText,
-                                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                                    onValueChange = {
+                                        portText = it.filter(Char::isDigit).take(5)
+                                        activeProfileIdForOtp = null
+                                    },
                                     label = { Text("端口") },
                                     singleLine = true,
                                     enabled = !isLoading,
@@ -422,7 +439,8 @@ fun AuthScreen(
                             }
                         }
 
-                        if (errorMessage != null) {
+                        val bannerError = errorMessage ?: sessionExpiredMessage
+                        if (bannerError != null) {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -430,7 +448,7 @@ fun AuthScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = errorMessage.orEmpty(),
+                                    text = bannerError,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(12.dp),
@@ -460,14 +478,4 @@ fun AuthScreen(
             }
         }
     }
-}
-
-private fun DsmError.toLocalizedMessage(): String = when (this) {
-    is DsmError.Network -> "无法连接到服务器：$message"
-    is DsmError.SslUntrusted -> "证书不受信任（$host），请检查 SSL 策略"
-    is DsmError.TwoFactorRequired -> "当前账号已启用二次验证，请输入 6 位 OTP 验证码"
-    is DsmError.PermissionDenied -> "账号、密码错误或权限不足（错误码 $code）"
-    is DsmError.SessionExpired -> "登录会话已过期（错误码 $code）"
-    is DsmError.ApiUnsupported -> "目标设备不支持接口 $apiName（请确认 DSM 版本为 7.x）"
-    is DsmError.ServerError -> "服务端返回错误（错误码 $code）"
 }

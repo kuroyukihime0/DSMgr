@@ -36,6 +36,7 @@ import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.VmmGuest
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -49,23 +50,43 @@ fun VmmScreen(
 
     var guests by remember { mutableStateOf<List<VmmGuest>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
-    var busyGuestId by remember { mutableStateOf<String?>(null) }
+    var busyGuestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var forceOffTarget by remember { mutableStateOf<VmmGuest?>(null) }
 
     suspend fun reload() {
         isLoading = true
-        errorText = null
-        when (val result = vmmRepository.listGuests()) {
-            is DsmResult.Success -> guests = result.data
-            is DsmResult.Failure -> {
-                errorText = when (result.error) {
-                    is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Virtual Machine Manager 套件"
-                    else -> "加载虚拟机列表失败：${result.error}"
+        try {
+            when (val result = vmmRepository.listGuests()) {
+                is DsmResult.Success -> {
+                    guests = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> {
+                    errorText = when (result.error) {
+                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Virtual Machine Manager 套件"
+                        else -> "加载虚拟机列表失败：${result.error.toLocalizedMessage()}"
+                    }
                 }
             }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
+    }
+
+    fun runGuestAction(guest: VmmGuest, label: String, action: suspend () -> DsmResult<Unit>) {
+        if (guest.id in busyGuestIds) return
+        scope.launch {
+            busyGuestIds = busyGuestIds + guest.id
+            try {
+                when (val res = action()) {
+                    is DsmResult.Success -> reload()
+                    is DsmResult.Failure -> errorText = "${label}「${guest.name}」失败：${res.error.toLocalizedMessage()}"
+                }
+            } finally {
+                busyGuestIds = busyGuestIds - guest.id
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -173,32 +194,18 @@ fun VmmScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                     ) {
-                                        if (busyGuestId == guest.id) {
+                                        if (guest.id in busyGuestIds) {
                                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                         } else if (guest.isRunning) {
                                             OutlinedButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        busyGuestId = guest.id
-                                                        vmmRepository.shutdown(guest.id)
-                                                        busyGuestId = null
-                                                        reload()
-                                                    }
-                                                },
+                                                onClick = { runGuestAction(guest, "关机") { vmmRepository.shutdown(guest.id) } },
                                             ) { Text("关机") }
                                             OutlinedButton(
                                                 onClick = { forceOffTarget = guest },
                                             ) { Text("强制断电") }
                                         } else {
                                             OutlinedButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        busyGuestId = guest.id
-                                                        vmmRepository.powerOn(guest.id)
-                                                        busyGuestId = null
-                                                        reload()
-                                                    }
-                                                },
+                                                onClick = { runGuestAction(guest, "开机") { vmmRepository.powerOn(guest.id) } },
                                             ) { Text("开机") }
                                         }
                                     }
@@ -220,12 +227,7 @@ fun VmmScreen(
                 TextButton(
                     onClick = {
                         forceOffTarget = null
-                        scope.launch {
-                            busyGuestId = target.id
-                            vmmRepository.forcePowerOff(target.id)
-                            busyGuestId = null
-                            reload()
-                        }
+                        runGuestAction(target, "强制断电") { vmmRepository.forcePowerOff(target.id) }
                     },
                 ) {
                     Text("确认断电", color = MaterialTheme.colorScheme.error)

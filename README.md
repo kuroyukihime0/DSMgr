@@ -1,0 +1,119 @@
+# DSMgr
+
+**DSMgr** 是一款基于 **Kotlin Multiplatform + Compose Multiplatform (Material 3)** 构建的跨平台 Synology NAS 管理客户端，面向 **Synology DSM 7.3 / 7.4** 深度适配，一套代码原生运行于 **Android、iOS、macOS、Windows、Linux** 五大平台。
+
+---
+
+## 核心特性
+
+### 认证与安全连接
+- **DSM 7.3 / 7.4 协议原生适配**：启动时通过 `SYNO.API.Info` 动态探测接口路径与版本（自动协商 `SYNO.API.Auth` v6/v7），全量采用 POST 表单认证并自动注入 `X-SYNO-TOKEN` 与 Cookie。
+- **二次验证与免重登**：完整支持 2FA（6 位 OTP 动态码）与受信任设备令牌（`device_id`）持久化。
+- **QuickConnect 极速直连**：内置 QuickConnect 解析器，支持并发竞速探测 LAN / DDNS / 外网 / 中继地址，优先选择最快可用链路。
+- **多 NAS 节点管理与加密凭据库**：
+  - Android：Android Keystore（AES-256-GCM）加密存储，禁用云备份泄露；
+  - iOS：原生 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`）加密存储；
+  - Desktop：本地 AES-256-GCM 原子落盘加密库（`~/.dsmgr/vault.dat`）。
+- **灵活的 SSL 策略**：支持严格 CA 校验证书、自签名证书信任与证书 SHA-256 指纹校验（`TOFU_PINNING`）。
+
+### 全套 NAS 运维模块
+| 模块 | 核心能力 |
+| --- | --- |
+| **控制台 & 资源监控** | Compound 复合请求实时采样（3s 周期）、CPU / 内存 / 网络 Canvas 实时折线趋势图、存储卷概览、在线连接用户、Top 进程任务管理器 |
+| **文件管理 (File Station)** | 共享文件夹与层级目录浏览、面包屑导航、文件名实时筛选、新建/重命名/删除、共享链接管理、流式文本预览（防大文件 OOM）、流式分块下载与文本上传传输队列 |
+| **容器管理 (Container Manager)** | 容器列表与运行状态筛选、启动/停止/重启控制、实时 CPU/内存占用查看、容器日志检索 |
+| **下载中心 (Download Station)** | 自动适配 v2/v1 接口、任务进度与速率监控、新建 HTTP/HTTPS/Magnet 任务、暂停/恢复/删除 |
+| **存储空间管理员** | 存储卷使用率、存储池 RAID 状态、物理硬盘温度与 S.M.A.R.T. 健康详情 |
+| **套件中心 (Package Center)** | 已安装套件搜索与状态筛选、一键启动与停用 |
+| **虚拟机管理 (VMM)** | 虚拟机列表、vCPU/内存配置、开机/正常关机/强制断电（二次确认） |
+| **日志中心 (Log Center)** | 兼容 `SYNO.Core.SyslogClient.Log` 与 `SYNO.LogCenter.History`，支持级别筛选与关键字搜索 |
+| **控制面板** | 计划任务（启用/停用/立即运行）、共享文件夹详情（回收站/加密状态）、本地用户列表、SSH 开关与端口配置 |
+| **更多与设置** | 浅色 / 深色 / 跟随系统持久化主题切换、NAS 远程重启/关机（二次确认）、一键断开与会话过期自动登出 |
+
+---
+
+## 下载安装
+
+前往 [GitHub Releases](https://github.com/kuroyukihime0/DSMgr/releases) 下载对应平台的预构建安装包：
+
+| 平台 | 产物文件 | 说明 |
+| --- | --- | --- |
+| **Android** | `composeApp-release.apk` | 支持 Android 8.0 (API 26)+ |
+| **iOS** | `DSMgr-unsigned.ipa` | 未签名 IPA（arm64），需使用自签工具（AltStore / SideStore / TrollStore 等）安装 |
+| **macOS** | `DSMgr-1.x.x.dmg` | Apple Silicon / macOS 桌面端（内置精简 JRE） |
+| **Windows** | `DSMgr-1.x.x.msi` | Windows x64 安装包 |
+| **Linux** | `dsmgr_1.x.x_amd64.deb` | Debian / Ubuntu x64 安装包 |
+
+> 注：Desktop `jpackage` 要求安装包主版本号 `>= 1`，因此桌面端安装包版本号对应映射为 `1.x.x`（如 `v0.3.1` 对应桌面端 `1.3.1`）。
+
+---
+
+## 技术栈与项目架构
+
+- **语言与框架**：Kotlin 2.1.20、Compose Multiplatform 1.8.0、Material 3、Coroutines、Kotlinx Serialization
+- **网络与依赖注入**：Ktor Client 3.1.1（Android/Desktop 使用 OkHttp，iOS 使用 Darwin）、Koin 4.0
+- **响应式自适应布局**：宽屏（Desktop / 平板 `>= 600dp`）采用侧边 `NavigationRail`，窄屏（手机 `< 600dp`）采用底部 `NavigationBar` + 二级页面返回导航与系统返回键拦截
+
+```text
+DSMgr/
+├── composeApp/              # 多平台入口（Android / iOS / Desktop）与自适应导航壳
+├── iosApp/                  # iOS SwiftUI 容器与 XcodeGen 配置 (project.yml)
+├── core/
+│   ├── model/               # 跨平台领域模型与统一本地化错误映射
+│   ├── network/             # Ktor HttpClient 工厂与三端 TLS 策略实现
+│   ├── synology-api/        # DSM 7.3/7.4 协议层、动态版本协商、流式传输与单元测试
+│   ├── security/            # 三端硬件级/AES 加密 KeyValueStore 与节点凭据库
+│   ├── data/                # Repository 编排、会话生命周期管理与跨平台流式本地存储
+│   └── designsystem/        # Material 3 主题、轻量级矢量图标库与实时图表组件
+└── feature/                 # 11 个独立业务功能模块 (auth / dashboard / files / docker / ...)
+```
+
+更多架构与协议细节请参阅 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+---
+
+## 本地开发与构建
+
+### 环境要求
+- **JDK 21**
+- **Android SDK**（Compile SDK 35，Min SDK 26）
+- **Xcode 16+ & XcodeGen**（仅构建 iOS 时需要）
+
+### 常用命令
+
+```bash
+# 运行核心模块单元测试
+./gradlew :core:model:desktopTest :core:synology-api:desktopTest :core:security:desktopTest :core:data:desktopTest --no-daemon
+
+# 运行 Desktop 桌面端应用
+./gradlew :composeApp:run
+
+# 构建 Android Debug APK
+./gradlew :composeApp:assembleDebug --no-daemon
+
+# 打包当前系统桌面安装包 (DMG / MSI / DEB)
+./gradlew :composeApp:packageDistributionForCurrentOS --no-daemon
+```
+
+### Android Release 签名配置（可选）
+CI 发布流程支持通过 GitHub Repository Secrets 注入固定的 Android Release Keystore，以确保跨版本覆盖升级时签名一致：
+
+| Secret 名称 | 说明 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Base64 编码后的 `.jks` / `.keystore` 文件内容 |
+| `ANDROID_KEYSTORE_PASSWORD` | Keystore 密码 |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 密钥密码 |
+
+若未配置上述 Secrets，构建脚本会自动回退至 Debug 签名以保证构建可用。
+
+---
+
+## 分支管理与 CI/CD
+
+本项目采用标准 **Git Flow** 工作流：
+- `main`：稳定发布分支，每次发版均打 `vX.Y.Z` 标签；
+- `develop`：日常集成开发分支；
+- `feature/*` / `fix/*` / `release/*`：功能开发、缺陷修复与发布准备分支。
+
+推送代码触发 [.github/workflows/ci.yml](.github/workflows/ci.yml)（单元测试 + Android/macOS/Windows/Linux/iOS 编译检查）；推送 `v*.*.*` 标签自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 打包五端产物并发布至 GitHub Releases。

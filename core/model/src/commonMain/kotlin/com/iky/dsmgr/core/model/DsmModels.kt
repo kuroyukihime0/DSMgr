@@ -16,7 +16,7 @@ data class NasProfile(
     val host: String,
     val port: Int = 5001,
     val useHttps: Boolean = true,
-    val sslPolicy: SslPolicy = SslPolicy.TOFU_PINNING,
+    val sslPolicy: SslPolicy = SslPolicy.TRUST_ALL,
     val pinnedCertSha256: String? = null,
     val username: String,
     val dsmVersion: String? = null,
@@ -68,4 +68,15 @@ sealed interface DsmError {
 sealed interface DsmResult<out T> {
     data class Success<T>(val data: T) : DsmResult<T>
     data class Failure(val error: DsmError) : DsmResult<Nothing>
+}
+
+fun DsmError.toLocalizedMessage(): String = when (this) {
+    is DsmError.Network -> "网络请求失败：$message"
+    is DsmError.SslUntrusted -> "证书不受信任（$host），请检查 SSL 策略"
+    is DsmError.TwoFactorRequired -> "当前账号已启用二次验证，请输入 6 位 OTP 验证码"
+    is DsmError.PermissionDenied -> "账号、密码错误或权限不足（错误码 $code）"
+    is DsmError.SessionExpired -> "登录会话已过期，请重新登录（错误码 $code）"
+    is DsmError.ApiUnsupported -> "目标设备不支持接口 $apiName（请确认 DSM 版本或套件已安装）"
+    is DsmError.ServerError -> rawMessage?.takeIf { it.isNotBlank() }?.let { "服务端错误（$code）：$it" }
+        ?: "服务端返回错误（错误码 $code）"
 }

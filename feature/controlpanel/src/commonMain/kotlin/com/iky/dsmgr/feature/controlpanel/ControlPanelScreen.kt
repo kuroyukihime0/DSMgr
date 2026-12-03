@@ -43,6 +43,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -64,6 +65,9 @@ fun ControlPanelScreen(
 
     var selectedTab by remember { mutableStateOf(ControlPanelTab.TASKS) }
     var isLoading by remember { mutableStateOf(false) }
+    var busyTaskIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var isSavingSsh by remember { mutableStateOf(false) }
+    var tabRequestSeq by remember { mutableStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -73,39 +77,62 @@ fun ControlPanelScreen(
     var sshEnabled by remember { mutableStateOf(false) }
     var sshPortText by remember { mutableStateOf("22") }
 
-    suspend fun loadCurrentTab() {
+    suspend fun loadTab(tab: ControlPanelTab) {
+        val seq = ++tabRequestSeq
         isLoading = true
-        errorText = null
-        when (selectedTab) {
-            ControlPanelTab.TASKS -> when (val res = repository.listTasks()) {
-                is DsmResult.Success -> tasks = res.data
-                is DsmResult.Failure -> errorText = "加载计划任务失败：${res.error}"
-            }
-
-            ControlPanelTab.SHARES -> when (val res = repository.listSharedFolders()) {
-                is DsmResult.Success -> shares = res.data
-                is DsmResult.Failure -> errorText = "加载共享文件夹失败：${res.error}"
-            }
-
-            ControlPanelTab.USERS -> when (val res = repository.listUsers()) {
-                is DsmResult.Success -> users = res.data
-                is DsmResult.Failure -> errorText = "加载用户列表失败：${res.error}"
-            }
-
-            ControlPanelTab.SSH -> when (val res = repository.getSshSettings()) {
-                is DsmResult.Success -> {
-                    sshEnabled = res.data.enabled
-                    sshPortText = res.data.port.toString()
+        try {
+            when (tab) {
+                ControlPanelTab.TASKS -> when (val res = repository.listTasks()) {
+                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                        tasks = res.data
+                        errorText = null
+                    }
+                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                        errorText = "加载计划任务失败：${res.error.toLocalizedMessage()}"
+                    }
                 }
-                is DsmResult.Failure -> errorText = "加载 SSH 配置失败：${res.error}"
+
+                ControlPanelTab.SHARES -> when (val res = repository.listSharedFolders()) {
+                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                        shares = res.data
+                        errorText = null
+                    }
+                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                        errorText = "加载共享文件夹失败：${res.error.toLocalizedMessage()}"
+                    }
+                }
+
+                ControlPanelTab.USERS -> when (val res = repository.listUsers()) {
+                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                        users = res.data
+                        errorText = null
+                    }
+                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                        errorText = "加载用户列表失败：${res.error.toLocalizedMessage()}"
+                    }
+                }
+
+                ControlPanelTab.SSH -> when (val res = repository.getSshSettings()) {
+                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                        sshEnabled = res.data.enabled
+                        sshPortText = res.data.port.toString()
+                        errorText = null
+                    }
+                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                        errorText = "加载 SSH 配置失败：${res.error.toLocalizedMessage()}"
+                    }
+                }
+            }
+        } finally {
+            if (seq == tabRequestSeq) {
+                isLoading = false
             }
         }
-        isLoading = false
     }
 
     LaunchedEffect(selectedTab) {
         statusMessage = null
-        loadCurrentTab()
+        loadTab(selectedTab)
     }
 
     Column(
@@ -119,7 +146,7 @@ fun ControlPanelScreen(
         ) {
             Text("控制面板", style = MaterialTheme.typography.headlineSmall)
             IconButton(
-                onClick = { scope.launch { loadCurrentTab() } },
+                onClick = { scope.launch { loadTab(selectedTab) } },
                 enabled = !isLoading,
             ) {
                 if (isLoading) {
@@ -193,16 +220,24 @@ fun ControlPanelScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
+                                            val taskBusy = task.id in busyTaskIds
                                             Switch(
                                                 checked = task.enabled,
+                                                enabled = !taskBusy,
                                                 onCheckedChange = { enabled ->
+                                                    if (task.id in busyTaskIds) return@Switch
                                                     scope.launch {
-                                                        when (val res = repository.setTaskEnabled(task.id, enabled)) {
-                                                            is DsmResult.Success -> {
-                                                                statusMessage = "已${if (enabled) "启用" else "停用"}任务「${task.name}」"
-                                                                loadCurrentTab()
+                                                        busyTaskIds = busyTaskIds + task.id
+                                                        try {
+                                                            when (val res = repository.setTaskEnabled(task.id, enabled)) {
+                                                                is DsmResult.Success -> {
+                                                                    statusMessage = "已${if (enabled) "启用" else "停用"}任务「${task.name}」"
+                                                                    loadTab(ControlPanelTab.TASKS)
+                                                                }
+                                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
                                                             }
-                                                            is DsmResult.Failure -> errorText = "操作失败：${res.error}"
+                                                        } finally {
+                                                            busyTaskIds = busyTaskIds - task.id
                                                         }
                                                     }
                                                 },
@@ -213,11 +248,18 @@ fun ControlPanelScreen(
                                             horizontalArrangement = Arrangement.End,
                                         ) {
                                             OutlinedButton(
+                                                enabled = task.id !in busyTaskIds,
                                                 onClick = {
+                                                    if (task.id in busyTaskIds) return@OutlinedButton
                                                     scope.launch {
-                                                        when (val res = repository.runTask(task.id)) {
-                                                            is DsmResult.Success -> statusMessage = "已触发运行「${task.name}」"
-                                                            is DsmResult.Failure -> errorText = "运行失败：${res.error}"
+                                                        busyTaskIds = busyTaskIds + task.id
+                                                        try {
+                                                            when (val res = repository.runTask(task.id)) {
+                                                                is DsmResult.Success -> statusMessage = "已触发运行「${task.name}」"
+                                                                is DsmResult.Failure -> errorText = "运行失败：${res.error.toLocalizedMessage()}"
+                                                            }
+                                                        } finally {
+                                                            busyTaskIds = busyTaskIds - task.id
                                                         }
                                                     }
                                                 },
@@ -348,6 +390,7 @@ fun ControlPanelScreen(
                             )
 
                             Button(
+                                enabled = !isSavingSsh,
                                 onClick = {
                                     val port = sshPortText.toIntOrNull()
                                     if (port == null || port !in 1..65535) {
@@ -355,15 +398,20 @@ fun ControlPanelScreen(
                                         return@Button
                                     }
                                     scope.launch {
-                                        when (val res = repository.setSshSettings(sshEnabled, port)) {
-                                            is DsmResult.Success -> statusMessage = "SSH 设置已保存"
-                                            is DsmResult.Failure -> errorText = "保存失败：${res.error}"
+                                        isSavingSsh = true
+                                        try {
+                                            when (val res = repository.setSshSettings(sshEnabled, port)) {
+                                                is DsmResult.Success -> statusMessage = "SSH 设置已保存"
+                                                is DsmResult.Failure -> errorText = "保存失败：${res.error.toLocalizedMessage()}"
+                                            }
+                                        } finally {
+                                            isSavingSsh = false
                                         }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("保存 SSH 配置")
+                                Text(if (isSavingSsh) "保存中..." else "保存 SSH 配置")
                             }
                         }
                     }
