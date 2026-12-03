@@ -85,7 +85,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Link iOS Simulator Arm64 Framework
-        run: ./gradlew :composeApp:linkDebugFrameworkIosSimulatorArm64 --no-daemon
+        run: |
+          set +e
+          ./gradlew :composeApp:linkDebugFrameworkIosSimulatorArm64 --no-daemon > ios_build.log 2>&1
+          EXIT_CODE=$?
+          cat ios_build.log
+          if [ $EXIT_CODE -ne 0 ]; then
+            grep -E '^e:|FAILED|Exception' ios_build.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit $EXIT_CODE
 
       - name: Generate Xcode project with XcodeGen
         run: |
