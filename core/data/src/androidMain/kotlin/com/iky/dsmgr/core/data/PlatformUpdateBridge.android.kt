@@ -25,7 +25,7 @@ actual fun currentAppVersion(): String = runCatching {
     val context = AndroidSecurityContext.requireContext()
     @Suppress("DEPRECATION")
     context.packageManager.getPackageInfo(context.packageName, 0).versionName
-}.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.3.3"
+}.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.3.4"
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()
 
