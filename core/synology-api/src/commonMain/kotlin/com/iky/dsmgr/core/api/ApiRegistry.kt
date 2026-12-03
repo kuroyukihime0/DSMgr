@@ -136,6 +136,26 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val TaskScheduler = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.TaskScheduler"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val CoreShare = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Share"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreUser = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.User"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CoreTerminal = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Terminal"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
+    }
     val PhotosBrowse = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Browse.Item"
         override val minSupportedVersion = 1

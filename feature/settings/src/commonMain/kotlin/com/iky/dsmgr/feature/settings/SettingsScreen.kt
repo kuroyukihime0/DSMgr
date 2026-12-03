@@ -45,6 +45,7 @@ fun SettingsScreen(
     onOpenStorage: (() -> Unit)? = null,
     onOpenVmm: (() -> Unit)? = null,
     onOpenLogs: (() -> Unit)? = null,
+    onOpenControlPanel: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
@@ -81,6 +82,7 @@ fun SettingsScreen(
         }
 
         val tools = buildList {
+            if (onOpenControlPanel != null) add(Triple("控制面板", "计划任务、共享文件夹、用户与 SSH 开关", onOpenControlPanel))
             if (onOpenPackages != null) add(Triple("套件中心", "查看并启停 NAS 已安装套件", onOpenPackages))
             if (onOpenStorage != null) add(Triple("存储空间管理员", "存储卷、存储池与硬盘 S.M.A.R.T.", onOpenStorage))
             if (onOpenVmm != null) add(Triple("虚拟机管理 (VMM)", "查看虚拟机状态与开关机", onOpenVmm))
