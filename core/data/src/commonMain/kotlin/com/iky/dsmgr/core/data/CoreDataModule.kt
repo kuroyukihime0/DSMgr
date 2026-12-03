@@ -7,4 +7,5 @@ val coreDataModule = module {
     single { ApiRegistry() }
     single<AuthRepository> { DefaultAuthRepository() }
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
+    single<FileStationRepository> { DefaultFileStationRepository(get()) }
 }
