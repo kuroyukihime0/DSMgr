@@ -31,6 +31,7 @@ data class LoginRequest(
     val otpCode: String? = null,
     val deviceId: String? = null,
     val rememberDevice: Boolean = true,
+    val quickConnectId: String? = null,
 ) {
     val baseUrl: String
         get() = "${if (useHttps) "https" else "http"}://${host.trim()}:$port"

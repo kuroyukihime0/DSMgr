@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -30,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,10 +41,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
+import com.iky.dsmgr.core.model.SharedLink
+import com.iky.dsmgr.core.model.TransferDirection
+import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -50,19 +58,31 @@ import org.koin.compose.koinInject
 fun FilesScreen(
     modifier: Modifier = Modifier,
     fileStationRepository: FileStationRepository = koinInject(),
+    transferRepository: TransferRepository = koinInject(),
 ) {
     val scope = rememberCoroutineScope()
+    val transferTasks by transferRepository.tasks.collectAsState()
 
     var currentPath by remember { mutableStateOf<String?>(null) }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showUploadTextDialog by remember { mutableStateOf(false) }
+    var showTransfersDialog by remember { mutableStateOf(false) }
+    var showSharingDialog by remember { mutableStateOf(false) }
+    var sharingLinks by remember { mutableStateOf<List<SharedLink>>(emptyList()) }
+    var isLoadingShares by remember { mutableStateOf(false) }
+
     var renamingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var inspectingEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var previewTitle by remember { mutableStateOf<String?>(null) }
+    var previewContent by remember { mutableStateOf<String?>(null) }
+    var isLoadingPreview by remember { mutableStateOf(false) }
 
     suspend fun reload(path: String? = currentPath) {
         isLoading = true
@@ -72,6 +92,28 @@ fun FilesScreen(
             is DsmResult.Failure -> errorText = "加载失败：${result.error}"
         }
         isLoading = false
+    }
+
+    suspend fun loadSharingLinks() {
+        isLoadingShares = true
+        when (val res = fileStationRepository.listSharingLinks()) {
+            is DsmResult.Success -> sharingLinks = res.data
+            is DsmResult.Failure -> errorText = "加载共享链接失败：${res.error}"
+        }
+        isLoadingShares = false
+    }
+
+    fun openTextPreview(entry: FileEntry) {
+        previewTitle = entry.name
+        previewContent = null
+        isLoadingPreview = true
+        scope.launch {
+            when (val res = fileStationRepository.readTextPreview(entry.path)) {
+                is DsmResult.Success -> previewContent = res.data
+                is DsmResult.Failure -> previewContent = "预览失败：${res.error}"
+            }
+            isLoadingPreview = false
+        }
     }
 
     LaunchedEffect(currentPath) {
@@ -114,6 +156,20 @@ fun FilesScreen(
                     IconButton(onClick = { showCreateFolderDialog = true }) {
                         Icon(DsmgrIcons.CreateNewFolder, contentDescription = "新建文件夹")
                     }
+                    IconButton(onClick = { showUploadTextDialog = true }) {
+                        Icon(DsmgrIcons.Add, contentDescription = "新建并上传文本")
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        showSharingDialog = true
+                        scope.launch { loadSharingLinks() }
+                    },
+                ) {
+                    Icon(DsmgrIcons.People, contentDescription = "共享链接管理")
+                }
+                IconButton(onClick = { showTransfersDialog = true }) {
+                    Icon(DsmgrIcons.Download, contentDescription = "传输队列 (${transferTasks.size})")
                 }
                 IconButton(
                     onClick = { scope.launch { reload() } },
@@ -146,6 +202,16 @@ fun FilesScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        if (statusMessage != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = statusMessage.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+        }
 
         if (errorText != null) {
             Card(
@@ -183,10 +249,30 @@ fun FilesScreen(
                                 entry = entry,
                                 isShareRoot = currentPath == null,
                                 onClick = {
-                                    if (entry.isDirectory) {
-                                        currentPath = entry.path
-                                    } else {
-                                        inspectingEntry = entry
+                                    when {
+                                        entry.isDirectory -> currentPath = entry.path
+                                        isTextPreviewable(entry.name) -> openTextPreview(entry)
+                                        else -> inspectingEntry = entry
+                                    }
+                                },
+                                onPreviewText = { openTextPreview(entry) },
+                                onDownload = {
+                                    statusMessage = "开始下载「${entry.name}」..."
+                                    scope.launch {
+                                        val task = transferRepository.downloadFile(entry.path, entry.name)
+                                        statusMessage = if (task.status == TransferStatus.COMPLETED) {
+                                            "已下载至：${task.localPath}"
+                                        } else {
+                                            "下载失败：${task.errorMessage}"
+                                        }
+                                    }
+                                },
+                                onCreateShare = {
+                                    scope.launch {
+                                        when (val res = fileStationRepository.createSharingLink(entry.path)) {
+                                            is DsmResult.Success -> statusMessage = "共享链接：${res.data.url}"
+                                            is DsmResult.Failure -> errorText = "创建共享链接失败：${res.error}"
+                                        }
                                     }
                                 },
                                 onRename = { renamingEntry = entry },
@@ -217,6 +303,150 @@ fun FilesScreen(
                         is DsmResult.Failure -> errorText = "创建失败：${result.error}"
                     }
                 }
+            },
+        )
+    }
+
+    if (showUploadTextDialog && currentPath != null) {
+        UploadTextFileDialog(
+            onDismiss = { showUploadTextDialog = false },
+            onUpload = { fileName, content ->
+                val parent = currentPath ?: return@UploadTextFileDialog
+                showUploadTextDialog = false
+                statusMessage = "正在上传「$fileName」..."
+                scope.launch {
+                    val task = transferRepository.uploadTextFile(parent, fileName, content)
+                    if (task.status == TransferStatus.COMPLETED) {
+                        statusMessage = "已上传「$fileName」"
+                        reload(parent)
+                    } else {
+                        errorText = "上传失败：${task.errorMessage}"
+                    }
+                }
+            },
+        )
+    }
+
+    if (showSharingDialog) {
+        AlertDialog(
+            onDismissRequest = { showSharingDialog = false },
+            title = { Text("共享链接管理 (${sharingLinks.size})") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 100.dp, max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    when {
+                        isLoadingShares -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        sharingLinks.isEmpty() -> Text("暂无共享链接", style = MaterialTheme.typography.bodySmall)
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            sharingLinks.forEachIndexed { idx, link ->
+                                if (idx > 0) HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(link.name.ifBlank { link.path }, style = MaterialTheme.typography.bodyMedium)
+                                        Text(link.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                fileStationRepository.deleteSharingLink(link.id)
+                                                loadSharingLinks()
+                                            }
+                                        },
+                                    ) {
+                                        Icon(DsmgrIcons.Delete, contentDescription = "删除链接")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSharingDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showTransfersDialog) {
+        AlertDialog(
+            onDismissRequest = { showTransfersDialog = false },
+            title = { Text("传输队列 (${transferTasks.size})") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 80.dp, max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (transferTasks.isEmpty()) {
+                        Text("暂无传输记录", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            transferTasks.forEachIndexed { idx, task ->
+                                if (idx > 0) HorizontalDivider()
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    val dirLabel = if (task.direction == TransferDirection.DOWNLOAD) "下载" else "上传"
+                                    val stLabel = when (task.status) {
+                                        TransferStatus.RUNNING -> "进行中"
+                                        TransferStatus.COMPLETED -> "已完成"
+                                        TransferStatus.FAILED -> "失败"
+                                    }
+                                    Text("[$dirLabel · $stLabel] ${task.fileName}", style = MaterialTheme.typography.bodyMedium)
+                                    task.localPath?.let {
+                                        Text("已保存：$it", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    task.errorMessage?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTransfersDialog = false }) { Text("关闭") }
+            },
+            dismissButton = {
+                if (transferTasks.isNotEmpty()) {
+                    TextButton(onClick = { transferRepository.clearCompleted() }) { Text("清空已完成") }
+                }
+            },
+        )
+    }
+
+    previewTitle?.let { title ->
+        AlertDialog(
+            onDismissRequest = { previewTitle = null },
+            title = { Text("预览：$title") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (isLoadingPreview) {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        Text(
+                            text = previewContent.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewTitle = null }) { Text("关闭") }
             },
         )
     }
@@ -300,6 +530,9 @@ private fun FileEntryRow(
     entry: FileEntry,
     isShareRoot: Boolean,
     onClick: () -> Unit,
+    onPreviewText: () -> Unit,
+    onDownload: () -> Unit,
+    onCreateShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onInspect: () -> Unit,
@@ -341,7 +574,30 @@ private fun FileEntryRow(
                             onInspect()
                         },
                     )
+                    if (!entry.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("下载到本地") },
+                            onClick = {
+                                menuExpanded = false
+                                onDownload()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("文本预览") },
+                            onClick = {
+                                menuExpanded = false
+                                onPreviewText()
+                            },
+                        )
+                    }
                     if (!isShareRoot) {
+                        DropdownMenuItem(
+                            text = { Text("创建共享链接") },
+                            onClick = {
+                                menuExpanded = false
+                                onCreateShare()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("重命名") },
                             onClick = {
@@ -397,6 +653,54 @@ private fun TextInputDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+@Composable
+private fun UploadTextFileDialog(
+    onDismiss: () -> Unit,
+    onUpload: (fileName: String, content: String) -> Unit,
+) {
+    var fileName by remember { mutableStateOf("note.txt") }
+    var content by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新建并上传文本文件") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("文件名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("文件内容") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onUpload(fileName.trim(), content) },
+                enabled = fileName.isNotBlank(),
+            ) {
+                Text("上传")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+private fun isTextPreviewable(name: String): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return ext in setOf("txt", "md", "yml", "yaml", "json", "log", "conf", "sh", "xml", "ini", "properties", "py", "kt", "env", "csv")
 }
 
 private fun iconForEntry(entry: FileEntry): ImageVector {
