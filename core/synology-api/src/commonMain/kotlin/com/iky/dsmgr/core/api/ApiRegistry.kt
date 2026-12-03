@@ -36,6 +36,26 @@ object CoreApiSpecs {
         override val minSupportedVersion = 2
         override val maxSupportedVersion = 2
     }
+    val SystemUtilization = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.System.Utilization"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val StorageOverview = object : SynoApiSpec {
+        override val apiName = "SYNO.Storage.CGI.Storage"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CurrentConnection = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.CurrentConnection"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val SystemPower = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.System"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
+    }
     val FileStationList = object : SynoApiSpec {
         override val apiName = "SYNO.FileStation.List"
         override val minSupportedVersion = 2
