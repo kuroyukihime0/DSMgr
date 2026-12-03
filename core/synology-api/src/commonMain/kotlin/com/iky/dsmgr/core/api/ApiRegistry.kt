@@ -81,6 +81,11 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val DockerLog = object : SynoApiSpec {
+        override val apiName = "SYNO.Docker.Container.Log"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val DockerProject = object : SynoApiSpec {
         override val apiName = "SYNO.Docker.Project"
         override val minSupportedVersion = 1

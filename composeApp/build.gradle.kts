@@ -44,6 +44,7 @@ kotlin {
             implementation(projects.feature.auth)
             implementation(projects.feature.dashboard)
             implementation(projects.feature.files)
+            implementation(projects.feature.docker)
             implementation(projects.feature.settings)
             implementation(libs.koin.core)
             implementation(libs.koin.compose)
