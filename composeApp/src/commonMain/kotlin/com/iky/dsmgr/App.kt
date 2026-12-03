@@ -5,10 +5,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -27,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.coreDataModule
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
@@ -36,9 +33,9 @@ import org.koin.compose.KoinApplication
 import org.koin.compose.koinInject
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
-    Dashboard("控制台", Icons.Default.Dashboard),
-    Files("文件", Icons.Default.Folder),
-    Settings("设置", Icons.Default.Settings),
+    Dashboard("控制台", DsmgrIcons.Dashboard),
+    Files("文件", DsmgrIcons.Folder),
+    Settings("设置", DsmgrIcons.Settings),
 }
 
 @Composable

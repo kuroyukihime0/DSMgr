@@ -15,12 +15,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,6 +45,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
 import com.iky.dsmgr.core.model.SslPolicy
+import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -148,7 +143,7 @@ fun AuthScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Storage,
+                            imageVector = DsmgrIcons.Storage,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(32.dp),
@@ -227,7 +222,7 @@ fun AuthScreen(
                         value = username,
                         onValueChange = { username = it },
                         label = { Text("账号") },
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        leadingIcon = { Icon(DsmgrIcons.Person, contentDescription = null) },
                         singleLine = true,
                         enabled = !isLoading,
                         modifier = Modifier.fillMaxWidth(),
@@ -237,11 +232,11 @@ fun AuthScreen(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("密码") },
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        leadingIcon = { Icon(DsmgrIcons.Lock, contentDescription = null) },
                         trailingIcon = {
                             IconButton(onClick = { passwordVisible = !passwordVisible }) {
                                 Icon(
-                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    imageVector = if (passwordVisible) DsmgrIcons.VisibilityOff else DsmgrIcons.Visibility,
                                     contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
                                 )
                             }
