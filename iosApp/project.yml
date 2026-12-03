@@ -1,0 +1,51 @@
+name: DSMgr
+options:
+  bundleIdPrefix: com.iky
+  deploymentTarget:
+    iOS: "15.0"
+
+configs:
+  Debug: debug
+  Release: release
+
+targets:
+  DSMgr:
+    type: application
+    platform: iOS
+    sources:
+      - path: iosApp
+        excludes:
+          - "**/*.plist"
+    settings:
+      base:
+        PRODUCT_NAME: DSMgr
+        PRODUCT_BUNDLE_IDENTIFIER: com.iky.dsmgr
+        INFOPLIST_FILE: iosApp/Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_BITCODE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-framework"
+          - "ComposeApp"
+      configs:
+        Debug:
+          FRAMEWORK_SEARCH_PATHS:
+            - "$(inherited)"
+            - "$(SRCROOT)/../composeApp/build/bin/iosSimulatorArm64/debugFramework"
+        Release:
+          FRAMEWORK_SEARCH_PATHS:
+            - "$(inherited)"
+            - "$(SRCROOT)/../composeApp/build/bin/iosArm64/releaseFramework"
+schemes:
+  DSMgr:
+    build:
+      targets:
+        DSMgr: all
+    run:
+      config: Debug
+    archive:
+      config: Release

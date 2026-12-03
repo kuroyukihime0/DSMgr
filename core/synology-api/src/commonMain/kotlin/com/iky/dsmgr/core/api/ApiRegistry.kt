@@ -1,0 +1,133 @@
+package com.iky.dsmgr.core.api
+
+import com.iky.dsmgr.core.model.ApiDescriptor
+import com.iky.dsmgr.core.model.DsmCapabilities
+
+interface SynoApiSpec {
+    val apiName: String
+    val minSupportedVersion: Int
+    val maxSupportedVersion: Int
+}
+
+data class ResolvedEndpoint(
+    val apiName: String,
+    val path: String,
+    val version: Int,
+)
+
+object CoreApiSpecs {
+    val ApiInfo = object : SynoApiSpec {
+        override val apiName = "SYNO.API.Info"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val Auth = object : SynoApiSpec {
+        override val apiName = "SYNO.API.Auth"
+        override val minSupportedVersion = 6
+        override val maxSupportedVersion = 7
+    }
+    val EntryRequest = object : SynoApiSpec {
+        override val apiName = "SYNO.Entry.Request"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val DsmInfo = object : SynoApiSpec {
+        override val apiName = "SYNO.DSM.Info"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val SystemUtilization = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.System.Utilization"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val StorageOverview = object : SynoApiSpec {
+        override val apiName = "SYNO.Storage.CGI.Storage"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val CurrentConnection = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.CurrentConnection"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val SystemPower = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.System"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 3
+    }
+    val FileStationList = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.List"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationCreateFolder = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.CreateFolder"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationRename = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Rename"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationDelete = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Delete"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val DockerContainer = object : SynoApiSpec {
+        override val apiName = "SYNO.Docker.Container"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val DockerProject = object : SynoApiSpec {
+        override val apiName = "SYNO.Docker.Project"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val DownloadStationTask = object : SynoApiSpec {
+        override val apiName = "SYNO.DownloadStation2.Task"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val VirtualizationGuest = object : SynoApiSpec {
+        override val apiName = "SYNO.Virtualization.Guest"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
+    val PhotosBrowse = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Item"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 5
+    }
+}
+
+class ApiRegistry(
+    private val entries: Map<String, ApiDescriptor> = emptyMap(),
+) {
+    fun resolve(spec: SynoApiSpec): ResolvedEndpoint? {
+        val descriptor = entries[spec.apiName] ?: return null
+        val negotiatedVersion = minOf(spec.maxSupportedVersion, descriptor.maxVersion)
+        if (negotiatedVersion < spec.minSupportedVersion || negotiatedVersion < descriptor.minVersion) {
+            return null
+        }
+        return ResolvedEndpoint(
+            apiName = spec.apiName,
+            path = descriptor.path,
+            version = negotiatedVersion,
+        )
+    }
+
+    fun hasApi(apiName: String): Boolean = entries.containsKey(apiName)
+
+    fun detectCapabilities(): DsmCapabilities = DsmCapabilities(
+        hasFileStation = hasApi(CoreApiSpecs.FileStationList.apiName),
+        hasContainerManager = hasApi(CoreApiSpecs.DockerContainer.apiName),
+        hasContainerProjects = hasApi(CoreApiSpecs.DockerProject.apiName),
+        hasDownloadStation = hasApi(CoreApiSpecs.DownloadStationTask.apiName) || hasApi("SYNO.DownloadStation.Task"),
+        hasVirtualMachineManager = hasApi(CoreApiSpecs.VirtualizationGuest.apiName),
+        hasStorageTiering = entries.keys.any { it.startsWith("SYNO.Storage.Tiering") || it.contains("Tiering") },
+        hasPhotos = hasApi(CoreApiSpecs.PhotosBrowse.apiName),
+    )
+}
