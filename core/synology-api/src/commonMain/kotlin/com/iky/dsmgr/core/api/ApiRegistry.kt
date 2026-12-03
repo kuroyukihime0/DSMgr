@@ -121,6 +121,11 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val DockerImage = object : SynoApiSpec {
+        override val apiName = "SYNO.Docker.Image"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val DownloadStationTask = object : SynoApiSpec {
         override val apiName = "SYNO.DownloadStation2.Task"
         override val minSupportedVersion = 1
@@ -158,6 +163,11 @@ object CoreApiSpecs {
     }
     val TaskScheduler = object : SynoApiSpec {
         override val apiName = "SYNO.Core.TaskScheduler"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val TaskSchedulerRoot = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.TaskScheduler.Root"
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 4
     }

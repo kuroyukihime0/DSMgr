@@ -79,6 +79,7 @@ fun SettingsScreen(
     val themeMode by preferencesRepository.themeMode.collectAsState()
     val language by preferencesRepository.language.collectAsState()
     val autoCheckUpdates by preferencesRepository.autoCheckUpdates.collectAsState()
+    val defaultProfileId by preferencesRepository.defaultProfileId.collectAsState()
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
@@ -100,36 +101,61 @@ fun SettingsScreen(
         ) {
             // Active connection card
             session?.let { active ->
+                val isDefaultNode = active.profile.id == defaultProfileId
                 DsmgrCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        DsmgrBrandMark(size = 46.dp)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            DsmgrBrandMark(size = 46.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.statusSuccess),
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.statusSuccess),
+                                    )
+                                    Text(
+                                        text = active.profile.displayEndpoint,
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                }
                                 Text(
-                                    text = active.profile.displayEndpoint,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = s.settingsAccountSsl(active.profile.username, active.profile.sslPolicy.name),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = s.settingsAccountSsl(active.profile.username, active.profile.sslPolicy.name),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = if (isDefaultNode) s.authUnsetDefault else s.authSetDefault,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Switch(
+                                checked = isDefaultNode,
+                                onCheckedChange = { checked ->
+                                    preferencesRepository.setDefaultProfileId(if (checked) active.profile.id else null)
+                                },
                             )
                         }
                     }

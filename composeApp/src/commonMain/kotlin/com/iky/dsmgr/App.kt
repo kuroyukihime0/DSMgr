@@ -354,9 +354,14 @@ private fun ReleaseNotesContent(rawMarkdown: String) {
 @Composable
 private fun RootRouter(authRepository: AuthRepository = koinInject()) {
     val activeSession by authRepository.activeSession.collectAsState()
+    var allowAutoConnect by remember { mutableStateOf(true) }
     if (activeSession == null) {
-        AuthScreen()
+        AuthScreen(
+            autoConnectDefault = allowAutoConnect,
+            onAutoConnectAttempted = { allowAutoConnect = false },
+        )
     } else {
+        LaunchedEffect(Unit) { allowAutoConnect = false }
         AdaptiveMainShell()
     }
 }
@@ -687,7 +692,11 @@ private fun TabContent(
                 onSelectTab(target)
             },
         )
-        MainTab.Files -> FilesScreen()
+        MainTab.Files -> FilesScreen(
+            backHandler = { enabled, onBack ->
+                PlatformBackHandler(enabled = enabled, onBack = onBack)
+            },
+        )
         MainTab.OpsHub -> OpsHubScreen(onOpenTool = onSelectTab)
         MainTab.Docker -> DockerScreen()
         MainTab.Downloads -> DownloadStationScreen()

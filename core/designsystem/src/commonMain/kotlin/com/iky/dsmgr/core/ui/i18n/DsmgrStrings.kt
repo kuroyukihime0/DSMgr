@@ -331,6 +331,31 @@ interface DsmgrStrings {
     val opsToolDockerDesc: String
     val opsToolDownloadsDesc: String
 
+    val authDefaultBadge: String
+    val authSetDefault: String
+    val authUnsetDefault: String
+    val authAutoConnecting: (String) -> String
+
+    val dockerTabContainers: String
+    val dockerTabProjects: String
+    val dockerTabImages: String
+    val dockerSearchPlaceholder: String
+    val dockerActionForceStop: String
+    val dockerActionDelete: String
+    val dockerDeleteConfirm: (String) -> String
+    val dockerProjectBuildStart: String
+    val dockerProjectClean: String
+    val dockerProjectEditYaml: String
+    val dockerProjectCreate: String
+    val dockerProjectNameLabel: String
+    val dockerProjectPathLabel: String
+    val dockerProjectYamlLabel: String
+    val dockerProjectsEmpty: String
+    val dockerImagesEmpty: String
+    val dockerImagePull: String
+    val dockerImagePullHint: String
+    val dockerDetailTitle: (String) -> String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight
