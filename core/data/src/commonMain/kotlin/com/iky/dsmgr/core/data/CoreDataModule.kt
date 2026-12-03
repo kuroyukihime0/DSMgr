@@ -6,4 +6,5 @@ import org.koin.dsl.module
 val coreDataModule = module {
     single { ApiRegistry() }
     single<AuthRepository> { DefaultAuthRepository() }
+    single<DashboardRepository> { DefaultDashboardRepository(get()) }
 }
