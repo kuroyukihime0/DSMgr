@@ -18,6 +18,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,9 +34,11 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.UpdateCheckResult
 import com.iky.dsmgr.core.ui.i18n.strings
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -57,15 +60,19 @@ fun SettingsScreen(
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
     preferencesRepository: PreferencesRepository = koinInject(),
+    updateRepository: UpdateRepository = koinInject(),
 ) {
     val s = strings
     val session by authRepository.activeSession.collectAsState()
     val themeMode by preferencesRepository.themeMode.collectAsState()
     val language by preferencesRepository.language.collectAsState()
+    val autoCheckUpdates by preferencesRepository.autoCheckUpdates.collectAsState()
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -171,6 +178,82 @@ fun SettingsScreen(
                             selected = language == lang,
                             onClick = { preferencesRepository.setLanguage(lang) },
                             label = { Text(s.languageLabel(lang)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(s.updateSectionTitle, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = s.updateCurrentVersion(updateRepository.currentVersion),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(s.updateAutoCheckLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            s.updateAutoCheckDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoCheckUpdates,
+                        onCheckedChange = { preferencesRepository.setAutoCheckUpdates(it) },
+                    )
+                }
+                OutlinedButton(
+                    enabled = !isCheckingUpdate,
+                    onClick = {
+                        scope.launch {
+                            isCheckingUpdate = true
+                            updateStatusText = null
+                            try {
+                                when (val res = updateRepository.checkForUpdates(manual = true)) {
+                                    is UpdateCheckResult.UpToDate -> {
+                                        updateStatusText = s.updateUpToDate(res.currentVersion)
+                                    }
+                                    is UpdateCheckResult.UpdateAvailable -> {
+                                        updateStatusText = s.updateDialogTitle(res.info.versionTag)
+                                    }
+                                    is UpdateCheckResult.Error -> {
+                                        updateStatusText = s.updateCheckFailed(res.message)
+                                    }
+                                }
+                            } finally {
+                                isCheckingUpdate = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (isCheckingUpdate) s.updateChecking else s.updateCheckNow)
+                }
+                if (updateStatusText != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = updateStatusText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp),
                         )
                     }
                 }

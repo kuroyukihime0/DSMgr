@@ -282,4 +282,22 @@ object StringsDe : DsmgrStrings {
     override val settingsPowerFailed: (String) -> String = { "Vorgang fehlgeschlagen: $it" }
     override val settingsConfirmExecute = "Ausführen"
     override val settingsLogout = "Trennen & Abmelden"
+
+    override val updateSectionTitle = "App-Updates"
+    override val updateCurrentVersion: (String) -> String = { "Aktuelle Version: v$it" }
+    override val updateAutoCheckLabel = "Automatisch nach Updates suchen"
+    override val updateAutoCheckDesc = "Beim Start alle 24 Std. still auf GitHub Releases prüfen"
+    override val updateCheckNow = "Jetzt nach Updates suchen"
+    override val updateChecking = "Suche nach Updates..."
+    override val updateUpToDate: (String) -> String = { "Bereits aktuell (v$it)" }
+    override val updateCheckFailed: (String) -> String = { "Update-Prüfung fehlgeschlagen: $it" }
+    override val updateDialogTitle: (String) -> String = { "Neue Version verfügbar: $it" }
+    override val updateNoReleaseNotes = "Dieses Release enthält Verbesserungen und Fehlerbehebungen."
+    override val updateDownloadAndInstall = "Herunterladen & Installieren"
+    override val updateGoToDownload = "Herunterladen"
+    override val updateIgnoreVersion = "Ignorieren"
+    override val updateLater = "Später"
+    override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "Wird heruntergeladen ($pct%)..." else "Wird heruntergeladen..." }
+    override val updateInstallerLaunched = "Download abgeschlossen. Installer gestartet."
+    override val updateInstallFailed: (String) -> String = { "Update fehlgeschlagen: $it" }
 }

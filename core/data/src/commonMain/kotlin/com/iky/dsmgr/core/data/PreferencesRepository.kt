@@ -11,8 +11,16 @@ import kotlinx.coroutines.flow.asStateFlow
 interface PreferencesRepository {
     val themeMode: StateFlow<AppThemeMode>
     val language: StateFlow<AppLanguage>
+    val autoCheckUpdates: StateFlow<Boolean>
     fun setThemeMode(mode: AppThemeMode)
     fun setLanguage(language: AppLanguage)
+    fun setAutoCheckUpdates(enabled: Boolean)
+    fun getLastUpdateCheckEpochMs(): Long
+    fun setLastUpdateCheckEpochMs(epochMs: Long)
+    fun getIgnoredUpdateVersion(): String?
+    fun setIgnoredUpdateVersion(versionTag: String?)
+    fun getUpdateEtag(): String?
+    fun setUpdateEtag(etag: String?)
 }
 
 class DefaultPreferencesRepository(
@@ -24,6 +32,9 @@ class DefaultPreferencesRepository(
     private val _language = MutableStateFlow(loadLanguage())
     override val language: StateFlow<AppLanguage> = _language.asStateFlow()
 
+    private val _autoCheckUpdates = MutableStateFlow(loadAutoCheckUpdates())
+    override val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
     override fun setThemeMode(mode: AppThemeMode) {
         store.putString(KEY_THEME_MODE, mode.name)
         _themeMode.value = mode
@@ -32,6 +43,40 @@ class DefaultPreferencesRepository(
     override fun setLanguage(language: AppLanguage) {
         store.putString(KEY_LANGUAGE, language.name)
         _language.value = language
+    }
+
+    override fun setAutoCheckUpdates(enabled: Boolean) {
+        store.putString(KEY_AUTO_CHECK_UPDATES, enabled.toString())
+        _autoCheckUpdates.value = enabled
+    }
+
+    override fun getLastUpdateCheckEpochMs(): Long =
+        store.getString(KEY_LAST_UPDATE_CHECK_MS)?.toLongOrNull() ?: 0L
+
+    override fun setLastUpdateCheckEpochMs(epochMs: Long) {
+        store.putString(KEY_LAST_UPDATE_CHECK_MS, epochMs.toString())
+    }
+
+    override fun getIgnoredUpdateVersion(): String? =
+        store.getString(KEY_IGNORED_UPDATE_VERSION)?.takeIf { it.isNotBlank() }
+
+    override fun setIgnoredUpdateVersion(versionTag: String?) {
+        if (versionTag.isNullOrBlank()) {
+            store.remove(KEY_IGNORED_UPDATE_VERSION)
+        } else {
+            store.putString(KEY_IGNORED_UPDATE_VERSION, versionTag)
+        }
+    }
+
+    override fun getUpdateEtag(): String? =
+        store.getString(KEY_UPDATE_ETAG)?.takeIf { it.isNotBlank() }
+
+    override fun setUpdateEtag(etag: String?) {
+        if (etag.isNullOrBlank()) {
+            store.remove(KEY_UPDATE_ETAG)
+        } else {
+            store.putString(KEY_UPDATE_ETAG, etag)
+        }
     }
 
     private fun loadThemeMode(): AppThemeMode {
@@ -44,8 +89,15 @@ class DefaultPreferencesRepository(
         return runCatching { AppLanguage.valueOf(raw) }.getOrDefault(AppLanguage.SYSTEM)
     }
 
+    private fun loadAutoCheckUpdates(): Boolean =
+        store.getString(KEY_AUTO_CHECK_UPDATES)?.toBooleanStrictOrNull() ?: true
+
     companion object {
         private const val KEY_THEME_MODE = "app_theme_mode_v1"
         private const val KEY_LANGUAGE = "app_language_v1"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_v1"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
+        private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version_v1"
+        private const val KEY_UPDATE_ETAG = "update_etag_v1"
     }
 }
