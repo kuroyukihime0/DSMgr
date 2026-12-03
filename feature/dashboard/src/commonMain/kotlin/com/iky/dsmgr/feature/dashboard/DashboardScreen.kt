@@ -44,6 +44,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.components.ChartSeries
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -80,28 +81,31 @@ fun DashboardScreen(
 
     suspend fun loadDashboard(includeProcesses: Boolean) {
         isRefreshing = true
-        when (val result = dashboardRepository.fetchDashboard()) {
-            is DsmResult.Success -> {
-                snapshot = result.data
-                errorText = null
-                result.data.utilization?.let { u ->
-                    cpuHistory = (cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
-                    memHistory = (memHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
-                    rxHistory = (rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
-                    txHistory = (txHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+        try {
+            when (val result = dashboardRepository.fetchDashboard()) {
+                is DsmResult.Success -> {
+                    snapshot = result.data
+                    errorText = null
+                    result.data.utilization?.let { u ->
+                        cpuHistory = (cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
+                        memHistory = (memHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
+                        rxHistory = (rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
+                        txHistory = (txHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+                    }
+                }
+                is DsmResult.Failure -> {
+                    errorText = "刷新失败：${result.error.toLocalizedMessage()}"
                 }
             }
-            is DsmResult.Failure -> {
-                errorText = "刷新失败：${result.error}"
+            if (includeProcesses) {
+                when (val procResult = dashboardRepository.listProcesses()) {
+                    is DsmResult.Success -> processes = procResult.data
+                    is DsmResult.Failure -> Unit
+                }
             }
+        } finally {
+            isRefreshing = false
         }
-        if (includeProcesses) {
-            when (val procResult = dashboardRepository.listProcesses()) {
-                is DsmResult.Success -> processes = procResult.data
-                is DsmResult.Failure -> Unit
-            }
-        }
-        isRefreshing = false
     }
 
     LaunchedEffect(session?.profile?.id, selectedTab) {
@@ -186,7 +190,7 @@ fun DashboardScreen(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "${active.profile.baseUrl}  |  用户：${active.profile.username}",
+                                text = "${active.profile.displayEndpoint}  |  用户：${active.profile.username}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

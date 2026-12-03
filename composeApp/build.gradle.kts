@@ -81,10 +81,22 @@ android {
         }
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("DSMGR_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("DSMGR_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DSMGR_KEY_ALIAS")
+                keyPassword = System.getenv("DSMGR_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

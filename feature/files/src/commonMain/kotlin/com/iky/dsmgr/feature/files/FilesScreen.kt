@@ -50,6 +50,7 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -83,24 +84,38 @@ fun FilesScreen(
     var previewTitle by remember { mutableStateOf<String?>(null) }
     var previewContent by remember { mutableStateOf<String?>(null) }
     var isLoadingPreview by remember { mutableStateOf(false) }
+    var listRequestSeq by remember { mutableStateOf(0) }
 
     suspend fun reload(path: String? = currentPath) {
+        val seq = ++listRequestSeq
         isLoading = true
-        errorText = null
-        when (val result = fileStationRepository.listDirectory(path)) {
-            is DsmResult.Success -> entries = result.data
-            is DsmResult.Failure -> errorText = "加载失败：${result.error}"
+        try {
+            when (val result = fileStationRepository.listDirectory(path)) {
+                is DsmResult.Success -> if (seq == listRequestSeq) {
+                    entries = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> if (seq == listRequestSeq) {
+                    errorText = "加载失败：${result.error.toLocalizedMessage()}"
+                }
+            }
+        } finally {
+            if (seq == listRequestSeq) {
+                isLoading = false
+            }
         }
-        isLoading = false
     }
 
     suspend fun loadSharingLinks() {
         isLoadingShares = true
-        when (val res = fileStationRepository.listSharingLinks()) {
-            is DsmResult.Success -> sharingLinks = res.data
-            is DsmResult.Failure -> errorText = "加载共享链接失败：${res.error}"
+        try {
+            when (val res = fileStationRepository.listSharingLinks()) {
+                is DsmResult.Success -> sharingLinks = res.data
+                is DsmResult.Failure -> errorText = "加载共享链接失败：${res.error.toLocalizedMessage()}"
+            }
+        } finally {
+            isLoadingShares = false
         }
-        isLoadingShares = false
     }
 
     fun openTextPreview(entry: FileEntry) {
@@ -108,11 +123,14 @@ fun FilesScreen(
         previewContent = null
         isLoadingPreview = true
         scope.launch {
-            when (val res = fileStationRepository.readTextPreview(entry.path)) {
-                is DsmResult.Success -> previewContent = res.data
-                is DsmResult.Failure -> previewContent = "预览失败：${res.error}"
+            try {
+                when (val res = fileStationRepository.readTextPreview(entry.path)) {
+                    is DsmResult.Success -> previewContent = res.data
+                    is DsmResult.Failure -> previewContent = "预览失败：${res.error.toLocalizedMessage()}"
+                }
+            } finally {
+                isLoadingPreview = false
             }
-            isLoadingPreview = false
         }
     }
 
@@ -271,7 +289,7 @@ fun FilesScreen(
                                     scope.launch {
                                         when (val res = fileStationRepository.createSharingLink(entry.path)) {
                                             is DsmResult.Success -> statusMessage = "共享链接：${res.data.url}"
-                                            is DsmResult.Failure -> errorText = "创建共享链接失败：${res.error}"
+                                            is DsmResult.Failure -> errorText = "创建共享链接失败：${res.error.toLocalizedMessage()}"
                                         }
                                     }
                                 },
@@ -300,7 +318,7 @@ fun FilesScreen(
                 scope.launch {
                     when (val result = fileStationRepository.createFolder(parent, name)) {
                         is DsmResult.Success -> reload(parent)
-                        is DsmResult.Failure -> errorText = "创建失败：${result.error}"
+                        is DsmResult.Failure -> errorText = "创建失败：${result.error.toLocalizedMessage()}"
                     }
                 }
             },
@@ -356,8 +374,10 @@ fun FilesScreen(
                                     IconButton(
                                         onClick = {
                                             scope.launch {
-                                                fileStationRepository.deleteSharingLink(link.id)
-                                                loadSharingLinks()
+                                                when (val res = fileStationRepository.deleteSharingLink(link.id)) {
+                                                    is DsmResult.Success -> loadSharingLinks()
+                                                    is DsmResult.Failure -> errorText = "删除共享链接失败：${res.error.toLocalizedMessage()}"
+                                                }
                                             }
                                         },
                                     ) {
@@ -463,7 +483,7 @@ fun FilesScreen(
                 scope.launch {
                     when (val result = fileStationRepository.rename(target.path, newName)) {
                         is DsmResult.Success -> reload()
-                        is DsmResult.Failure -> errorText = "重命名失败：${result.error}"
+                        is DsmResult.Failure -> errorText = "重命名失败：${result.error.toLocalizedMessage()}"
                     }
                 }
             },
@@ -482,7 +502,7 @@ fun FilesScreen(
                         scope.launch {
                             when (val result = fileStationRepository.delete(target.path)) {
                                 is DsmResult.Success -> reload()
-                                is DsmResult.Failure -> errorText = "删除失败：${result.error}"
+                                is DsmResult.Failure -> errorText = "删除失败：${result.error.toLocalizedMessage()}"
                             }
                         }
                     },
@@ -629,22 +649,34 @@ private fun TextInputDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    val trimmed = text.trim()
+    val isValid = isValidFileName(trimmed)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text(label) },
+                    singleLine = true,
+                    isError = text.isNotEmpty() && !isValid,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (text.isNotEmpty() && !isValid) {
+                    Text(
+                        "名称不能包含 / \\ 控制字符，也不能为 . 或 ..",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(text.trim()) },
-                enabled = text.isNotBlank(),
+                onClick = { onConfirm(trimmed) },
+                enabled = isValid,
             ) {
                 Text(confirmText)
             }
@@ -662,6 +694,8 @@ private fun UploadTextFileDialog(
 ) {
     var fileName by remember { mutableStateOf("note.txt") }
     var content by remember { mutableStateOf("") }
+    val trimmedName = fileName.trim()
+    val isValid = isValidFileName(trimmedName)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建并上传文本文件") },
@@ -672,6 +706,7 @@ private fun UploadTextFileDialog(
                     onValueChange = { fileName = it },
                     label = { Text("文件名") },
                     singleLine = true,
+                    isError = fileName.isNotEmpty() && !isValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -686,8 +721,8 @@ private fun UploadTextFileDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onUpload(fileName.trim(), content) },
-                enabled = fileName.isNotBlank(),
+                onClick = { onUpload(trimmedName, content) },
+                enabled = isValid,
             ) {
                 Text("上传")
             }
@@ -696,6 +731,11 @@ private fun UploadTextFileDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+private fun isValidFileName(name: String): Boolean {
+    if (name.isBlank() || name == "." || name == "..") return false
+    return !name.any { it == '/' || it == '\\' || it.code < 0x20 }
 }
 
 private fun isTextPreviewable(name: String): Boolean {

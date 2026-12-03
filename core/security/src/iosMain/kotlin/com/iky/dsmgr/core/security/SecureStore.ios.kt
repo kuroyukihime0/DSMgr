@@ -24,6 +24,7 @@ import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
 import platform.Security.SecItemUpdate
+import platform.Security.errSecDuplicateItem
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
 import platform.Security.kSecAttrAccessible
@@ -68,7 +69,7 @@ private class IosKeychainKeyValueStore : KeyValueStore {
         val query = createBaseQuery(serviceRef, accountRef)
         val updateAttrs = CFDictionaryCreateMutable(
             null,
-            2,
+            0,
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr,
         )!!
@@ -79,7 +80,16 @@ private class IosKeychainKeyValueStore : KeyValueStore {
             if (updateStatus == errSecItemNotFound) {
                 CFDictionarySetValue(query, kSecValueData, dataRef)
                 CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-                SecItemAdd(query, null)
+                val addStatus = SecItemAdd(query, null)
+                if (addStatus == errSecDuplicateItem) {
+                    val deleteQuery = createBaseQuery(serviceRef, accountRef)
+                    try {
+                        SecItemDelete(deleteQuery)
+                    } finally {
+                        CFRelease(deleteQuery)
+                    }
+                    SecItemAdd(query, null)
+                }
             }
         } finally {
             CFRelease(updateAttrs)
@@ -109,7 +119,7 @@ private class IosKeychainKeyValueStore : KeyValueStore {
     ): CFMutableDictionaryRef {
         val dict = CFDictionaryCreateMutable(
             null,
-            5,
+            0,
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr,
         )!!

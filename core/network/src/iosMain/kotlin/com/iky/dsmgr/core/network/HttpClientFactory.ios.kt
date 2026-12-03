@@ -21,7 +21,7 @@ actual fun createPlatformHttpClient(
         configureRequest {
             setAllowsCellularAccess(true)
         }
-        if (sslPolicy == SslPolicy.TRUST_ALL) {
+        if (sslPolicy == SslPolicy.TRUST_ALL || (sslPolicy == SslPolicy.TOFU_PINNING && pinnedCertSha256.isNullOrBlank())) {
             handleChallenge { _, _, challenge, completionHandler ->
                 if (challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust) {
                     val serverTrust = challenge.protectionSpace.serverTrust

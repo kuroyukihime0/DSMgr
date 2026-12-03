@@ -4,7 +4,9 @@ import com.iky.dsmgr.core.model.SslPolicy
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.okhttp.OkHttp
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -15,17 +17,29 @@ actual fun createPlatformHttpClient(
     block: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = HttpClient(OkHttp) {
     engine {
-        if (sslPolicy == SslPolicy.TRUST_ALL) {
+        if (sslPolicy == SslPolicy.TRUST_ALL || sslPolicy == SslPolicy.TOFU_PINNING) {
             config {
-                val trustAll = object : X509TrustManager {
+                val normalizedPin = pinnedCertSha256?.replace(":", "")?.trim()?.lowercase()
+                val trustManager = object : X509TrustManager {
                     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+                    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                        if (sslPolicy == SslPolicy.TOFU_PINNING && !normalizedPin.isNullOrEmpty()) {
+                            val leaf = chain?.firstOrNull()
+                                ?: throw CertificateException("Empty server certificate chain")
+                            val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                            val fingerprint = digest.joinToString("") { "%02x".format(it) }
+                            if (fingerprint != normalizedPin) {
+                                throw CertificateException("Certificate SHA-256 mismatch: $fingerprint")
+                            }
+                        }
+                    }
+
                     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
                 }
                 val sslContext = SSLContext.getInstance("TLS").apply {
-                    init(null, arrayOf(trustAll), SecureRandom())
+                    init(null, arrayOf(trustManager), SecureRandom())
                 }
-                sslSocketFactory(sslContext.socketFactory, trustAll)
+                sslSocketFactory(sslContext.socketFactory, trustManager)
                 hostnameVerifier { _, _ -> true }
             }
         }

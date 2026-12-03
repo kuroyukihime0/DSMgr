@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.InstalledPackage
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -55,17 +56,22 @@ fun PackagesScreen(
     var filter by remember { mutableStateOf(PackageFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var busyPackageId by remember { mutableStateOf<String?>(null) }
+    var busyPackageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     suspend fun reload() {
         isLoading = true
-        errorText = null
-        when (val result = packageRepository.listInstalled()) {
-            is DsmResult.Success -> packages = result.data
-            is DsmResult.Failure -> errorText = "加载套件失败：${result.error}"
+        try {
+            when (val result = packageRepository.listInstalled()) {
+                is DsmResult.Success -> {
+                    packages = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> errorText = "加载套件失败：${result.error.toLocalizedMessage()}"
+            }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     LaunchedEffect(Unit) {
@@ -172,19 +178,23 @@ fun PackagesScreen(
                         items(filtered, key = { it.id }) { pkg ->
                             PackageCard(
                                 pkg = pkg,
-                                isBusy = busyPackageId == pkg.id,
+                                isBusy = pkg.id in busyPackageIds,
                                 onToggle = {
+                                    if (pkg.id in busyPackageIds) return@PackageCard
                                     scope.launch {
-                                        busyPackageId = pkg.id
-                                        val res = if (pkg.isRunning) {
-                                            packageRepository.stop(pkg.id)
-                                        } else {
-                                            packageRepository.start(pkg.id)
-                                        }
-                                        busyPackageId = null
-                                        when (res) {
-                                            is DsmResult.Success -> reload()
-                                            is DsmResult.Failure -> errorText = "操作失败：${res.error}"
+                                        busyPackageIds = busyPackageIds + pkg.id
+                                        try {
+                                            val res = if (pkg.isRunning) {
+                                                packageRepository.stop(pkg.id)
+                                            } else {
+                                                packageRepository.start(pkg.id)
+                                            }
+                                            when (res) {
+                                                is DsmResult.Success -> reload()
+                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
+                                            }
+                                        } finally {
+                                            busyPackageIds = busyPackageIds - pkg.id
                                         }
                                     }
                                 },

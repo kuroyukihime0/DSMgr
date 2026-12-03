@@ -41,6 +41,7 @@ import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -61,7 +62,7 @@ fun DockerScreen(
     var containers by remember { mutableStateOf<List<DockerContainer>>(emptyList()) }
     var filter by remember { mutableStateOf(ContainerFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
-    var busyContainer by remember { mutableStateOf<String?>(null) }
+    var busyContainers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var logTarget by remember { mutableStateOf<String?>(null) }
@@ -70,29 +71,52 @@ fun DockerScreen(
 
     suspend fun reload() {
         isLoading = true
-        errorText = null
-        when (val result = containerRepository.listContainers()) {
-            is DsmResult.Success -> containers = result.data
-            is DsmResult.Failure -> {
-                errorText = when (result.error) {
-                    is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Container Manager (Docker) 套件"
-                    else -> "加载容器失败：${result.error}"
+        try {
+            when (val result = containerRepository.listContainers()) {
+                is DsmResult.Success -> {
+                    containers = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> {
+                    errorText = when (result.error) {
+                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Container Manager (Docker) 套件"
+                        else -> "加载容器失败：${result.error.toLocalizedMessage()}"
+                    }
                 }
             }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     suspend fun loadLogs(name: String) {
         logTarget = name
         isLoadingLogs = true
-        when (val result = containerRepository.fetchLogs(name)) {
-            is DsmResult.Success -> logs = result.data
-            is DsmResult.Failure -> logs = listOf(
-                DockerLogEntry("", "stderr", "获取日志失败：${result.error}"),
-            )
+        try {
+            when (val result = containerRepository.fetchLogs(name)) {
+                is DsmResult.Success -> logs = result.data
+                is DsmResult.Failure -> logs = listOf(
+                    DockerLogEntry("", "stderr", "获取日志失败：${result.error.toLocalizedMessage()}"),
+                )
+            }
+        } finally {
+            isLoadingLogs = false
         }
-        isLoadingLogs = false
+    }
+
+    fun runContainerAction(name: String, actionLabel: String, action: suspend () -> DsmResult<Unit>) {
+        if (name in busyContainers) return
+        scope.launch {
+            busyContainers = busyContainers + name
+            try {
+                when (val res = action()) {
+                    is DsmResult.Success -> reload()
+                    is DsmResult.Failure -> errorText = "${actionLabel}容器「$name」失败：${res.error.toLocalizedMessage()}"
+                }
+            } finally {
+                busyContainers = busyContainers - name
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -183,31 +207,10 @@ fun DockerScreen(
                         items(filtered, key = { it.name }) { container ->
                             ContainerCard(
                                 container = container,
-                                isBusy = busyContainer == container.name,
-                                onStart = {
-                                    scope.launch {
-                                        busyContainer = container.name
-                                        containerRepository.start(container.name)
-                                        busyContainer = null
-                                        reload()
-                                    }
-                                },
-                                onStop = {
-                                    scope.launch {
-                                        busyContainer = container.name
-                                        containerRepository.stop(container.name)
-                                        busyContainer = null
-                                        reload()
-                                    }
-                                },
-                                onRestart = {
-                                    scope.launch {
-                                        busyContainer = container.name
-                                        containerRepository.restart(container.name)
-                                        busyContainer = null
-                                        reload()
-                                    }
-                                },
+                                isBusy = container.name in busyContainers,
+                                onStart = { runContainerAction(container.name, "启动") { containerRepository.start(container.name) } },
+                                onStop = { runContainerAction(container.name, "停止") { containerRepository.stop(container.name) } },
+                                onRestart = { runContainerAction(container.name, "重启") { containerRepository.restart(container.name) } },
                                 onViewLogs = { scope.launch { loadLogs(container.name) } },
                             )
                         }

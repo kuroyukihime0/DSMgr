@@ -294,17 +294,54 @@ class FileStationApi(
         }
     }
 
+    suspend fun downloadToStream(
+        path: String,
+        onChunk: suspend (ByteArray, Int) -> Unit,
+    ): DsmResult<Long> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationDownload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
+            client.downloadAuthenticatedStream(
+                endpoint = endpoint,
+                method = "download",
+                extraParams = mapOf(
+                    "path" to path,
+                    "mode" to "download",
+                ),
+                onChunk = onChunk,
+            )
+        }
+    }
+
     suspend fun readTextPreview(path: String, maxChars: Int = 32_768): DsmResult<String> {
-        return when (val result = downloadBytes(path)) {
-            is DsmResult.Failure -> result
-            is DsmResult.Success -> {
-                val text = result.data.decodeToString()
-                val trimmed = if (text.length > maxChars) {
-                    text.take(maxChars) + "\n\n...（内容过长，已截断预览）"
-                } else {
-                    text
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationDownload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
+
+        val maxBytes = (maxChars.coerceAtLeast(1024) * 3).coerceAtMost(128 * 1024)
+        return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
+            when (
+                val result = client.downloadAuthenticatedPrefix(
+                    endpoint = endpoint,
+                    method = "download",
+                    extraParams = mapOf(
+                        "path" to path,
+                        "mode" to "download",
+                    ),
+                    maxBytes = maxBytes,
+                )
+            ) {
+                is DsmResult.Failure -> result
+                is DsmResult.Success -> {
+                    val (bytes, truncatedByBytes) = result.data
+                    val text = bytes.decodeToString()
+                    val trimmed = if (truncatedByBytes || text.length > maxChars) {
+                        text.take(maxChars) + "\n\n...（内容过长，已截断预览）"
+                    } else {
+                        text
+                    }
+                    DsmResult.Success(trimmed)
                 }
-                DsmResult.Success(trimmed)
             }
         }
     }
