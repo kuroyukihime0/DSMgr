@@ -41,15 +41,16 @@ import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class ContainerFilter(val label: String) {
-    ALL("全部"),
-    RUNNING("运行中"),
-    STOPPED("已停止"),
+private enum class ContainerFilter {
+    ALL,
+    RUNNING,
+    STOPPED,
 }
 
 @Composable
@@ -57,6 +58,7 @@ fun DockerScreen(
     modifier: Modifier = Modifier,
     containerRepository: ContainerRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var containers by remember { mutableStateOf<List<DockerContainer>>(emptyList()) }
@@ -79,8 +81,8 @@ fun DockerScreen(
                 }
                 is DsmResult.Failure -> {
                     errorText = when (result.error) {
-                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Container Manager (Docker) 套件"
-                        else -> "加载容器失败：${result.error.toLocalizedMessage()}"
+                        is DsmError.ApiUnsupported -> s.dockerUnsupported
+                        else -> s.dockerLoadFailed(s.errorMessage(result.error))
                     }
                 }
             }
@@ -96,7 +98,7 @@ fun DockerScreen(
             when (val result = containerRepository.fetchLogs(name)) {
                 is DsmResult.Success -> logs = result.data
                 is DsmResult.Failure -> logs = listOf(
-                    DockerLogEntry("", "stderr", "获取日志失败：${result.error.toLocalizedMessage()}"),
+                    DockerLogEntry("", "stderr", s.dockerLogFailed(s.errorMessage(result.error))),
                 )
             }
         } finally {
@@ -111,7 +113,7 @@ fun DockerScreen(
             try {
                 when (val res = action()) {
                     is DsmResult.Success -> reload()
-                    is DsmResult.Failure -> errorText = "${actionLabel}容器「$name」失败：${res.error.toLocalizedMessage()}"
+                    is DsmResult.Failure -> errorText = s.dockerActionFailed(actionLabel, name, s.errorMessage(res.error))
                 }
             } finally {
                 busyContainers = busyContainers - name
@@ -141,9 +143,9 @@ fun DockerScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("容器管理", style = MaterialTheme.typography.headlineSmall)
+                Text(s.dockerTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Container Manager (${containers.count { it.isRunning }}/${containers.size} 运行中)",
+                    s.dockerSubtitle(containers.count { it.isRunning }, containers.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -155,17 +157,22 @@ fun DockerScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新容器")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ContainerFilter.entries.forEach { option ->
+                val label = when (option) {
+                    ContainerFilter.ALL -> s.commonAll
+                    ContainerFilter.RUNNING -> s.commonRunning
+                    ContainerFilter.STOPPED -> s.commonStopped
+                }
                 FilterChip(
                     selected = filter == option,
                     onClick = { filter = option },
-                    label = { Text(option.label) },
+                    label = { Text(label) },
                 )
             }
         }
@@ -192,7 +199,7 @@ fun DockerScreen(
 
                 filtered.isEmpty() -> {
                     Text(
-                        text = "暂无容器",
+                        text = s.dockerEmpty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
@@ -207,10 +214,11 @@ fun DockerScreen(
                         items(filtered, key = { it.name }) { container ->
                             ContainerCard(
                                 container = container,
+                                s = s,
                                 isBusy = container.name in busyContainers,
-                                onStart = { runContainerAction(container.name, "启动") { containerRepository.start(container.name) } },
-                                onStop = { runContainerAction(container.name, "停止") { containerRepository.stop(container.name) } },
-                                onRestart = { runContainerAction(container.name, "重启") { containerRepository.restart(container.name) } },
+                                onStart = { runContainerAction(container.name, s.dockerActionStart) { containerRepository.start(container.name) } },
+                                onStop = { runContainerAction(container.name, s.dockerActionStop) { containerRepository.stop(container.name) } },
+                                onRestart = { runContainerAction(container.name, s.dockerActionRestart) { containerRepository.restart(container.name) } },
                                 onViewLogs = { scope.launch { loadLogs(container.name) } },
                             )
                         }
@@ -223,7 +231,7 @@ fun DockerScreen(
     logTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { logTarget = null },
-            title = { Text("日志：$target") },
+            title = { Text(s.dockerLogsTitle(target)) },
             text = {
                 Box(
                     modifier = Modifier
@@ -234,7 +242,7 @@ fun DockerScreen(
                     if (isLoadingLogs) {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     } else if (logs.isEmpty()) {
-                        Text("暂无日志输出", style = MaterialTheme.typography.bodySmall)
+                        Text(s.dockerNoLogs, style = MaterialTheme.typography.bodySmall)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             logs.forEach { entry ->
@@ -250,12 +258,12 @@ fun DockerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { scope.launch { loadLogs(target) } }) {
-                    Text("刷新日志")
+                    Text(s.dockerRefreshLogs)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { logTarget = null }) {
-                    Text("关闭")
+                    Text(s.commonClose)
                 }
             },
         )
@@ -265,6 +273,7 @@ fun DockerScreen(
 @Composable
 private fun ContainerCard(
     container: DockerContainer,
+    s: DsmgrStrings,
     isBusy: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -298,7 +307,7 @@ private fun ContainerCard(
                     },
                 ) {
                     Text(
-                        text = if (container.isRunning) "运行中" else "已停止",
+                        text = if (container.isRunning) s.commonRunning else s.commonStopped,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (container.isRunning) {
                             MaterialTheme.colorScheme.onPrimaryContainer
@@ -314,7 +323,7 @@ private fun ContainerCard(
                 val memMb = container.memoryBytes / (1024 * 1024)
                 val cpuRounded = (container.cpuPercent * 10).toInt() / 10.0
                 Text(
-                    text = "CPU：$cpuRounded%  |  内存：$memMb MB",
+                    text = "CPU: $cpuRounded%  |  RAM: $memMb MB",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -330,18 +339,18 @@ private fun ContainerCard(
                 } else {
                     if (container.isRunning) {
                         IconButton(onClick = onStop) {
-                            Icon(DsmgrIcons.Stop, contentDescription = "停止")
+                            Icon(DsmgrIcons.Stop, contentDescription = s.dockerActionStop)
                         }
                         IconButton(onClick = onRestart) {
-                            Icon(DsmgrIcons.Refresh, contentDescription = "重启")
+                            Icon(DsmgrIcons.Refresh, contentDescription = s.dockerActionRestart)
                         }
                     } else {
                         IconButton(onClick = onStart) {
-                            Icon(DsmgrIcons.Play, contentDescription = "启动")
+                            Icon(DsmgrIcons.Play, contentDescription = s.dockerActionStart)
                         }
                     }
                     IconButton(onClick = onViewLogs) {
-                        Icon(DsmgrIcons.Terminal, contentDescription = "查看日志")
+                        Icon(DsmgrIcons.Terminal, contentDescription = s.dockerViewLogs)
                     }
                 }
             }

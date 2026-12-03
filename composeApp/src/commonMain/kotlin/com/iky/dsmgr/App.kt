@@ -22,6 +22,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,10 @@ import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.model.AppThemeMode
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.LocalStrings
+import com.iky.dsmgr.core.ui.i18n.resolveStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
@@ -62,17 +67,30 @@ fun initDsmgrKoin() {
     }
 }
 
-private enum class MainTab(val label: String, val icon: ImageVector) {
-    Dashboard("控制台", DsmgrIcons.Dashboard),
-    Files("文件", DsmgrIcons.Folder),
-    Docker("容器", DsmgrIcons.Container),
-    Downloads("下载", DsmgrIcons.Download),
-    Storage("存储", DsmgrIcons.Storage),
-    Packages("套件", DsmgrIcons.Apps),
-    Vmm("虚拟机", DsmgrIcons.Memory),
-    Logs("日志", DsmgrIcons.Terminal),
-    ControlPanel("控制面板", DsmgrIcons.Tune),
-    Settings("更多", DsmgrIcons.Settings),
+private enum class MainTab(val icon: ImageVector) {
+    Dashboard(DsmgrIcons.Dashboard),
+    Files(DsmgrIcons.Folder),
+    Docker(DsmgrIcons.Container),
+    Downloads(DsmgrIcons.Download),
+    Storage(DsmgrIcons.Storage),
+    Packages(DsmgrIcons.Apps),
+    Vmm(DsmgrIcons.Memory),
+    Logs(DsmgrIcons.Terminal),
+    ControlPanel(DsmgrIcons.Tune),
+    Settings(DsmgrIcons.Settings);
+
+    fun label(s: DsmgrStrings): String = when (this) {
+        Dashboard -> s.tabDashboard
+        Files -> s.tabFiles
+        Docker -> s.tabDocker
+        Downloads -> s.tabDownloads
+        Storage -> s.tabStorage
+        Packages -> s.tabPackages
+        Vmm -> s.tabVmm
+        Logs -> s.tabLogs
+        ControlPanel -> s.tabControlPanel
+        Settings -> s.tabSettings
+    }
 }
 
 @Composable
@@ -88,13 +106,17 @@ private fun ThemedRoot(
     preferencesRepository: PreferencesRepository = koinInject(),
 ) {
     val themeMode by preferencesRepository.themeMode.collectAsState()
+    val language by preferencesRepository.language.collectAsState()
+    val resolvedStrings = remember(language) { resolveStrings(language) }
     val darkTheme = when (themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
-    DsmgrTheme(darkTheme = darkTheme) {
-        RootRouter()
+    CompositionLocalProvider(LocalStrings provides resolvedStrings) {
+        DsmgrTheme(darkTheme = darkTheme) {
+            RootRouter()
+        }
     }
 }
 
@@ -110,6 +132,7 @@ private fun RootRouter(authRepository: AuthRepository = koinInject()) {
 
 @Composable
 private fun AdaptiveMainShell() {
+    val s = strings
     var selectedTabName by rememberSaveable { mutableStateOf(MainTab.Dashboard.name) }
     val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
     val selectTab: (MainTab) -> Unit = { selectedTabName = it.name }
@@ -123,11 +146,12 @@ private fun AdaptiveMainShell() {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     MainTab.entries.forEach { tab ->
+                        val tabLabel = tab.label(s)
                         NavigationRailItem(
                             selected = selectedTab == tab,
                             onClick = { selectTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
+                            icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                            label = { Text(tabLabel) },
                         )
                     }
                 }
@@ -154,11 +178,12 @@ private fun AdaptiveMainShell() {
                 bottomBar = {
                     NavigationBar {
                         mobileTabs.forEach { tab ->
+                            val tabLabel = tab.label(s)
                             NavigationBarItem(
                                 selected = selectedTab == tab || (isSecondaryTool && tab == MainTab.Settings),
                                 onClick = { selectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
+                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                label = { Text(tabLabel) },
                             )
                         }
                     }
@@ -172,10 +197,10 @@ private fun AdaptiveMainShell() {
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             IconButton(onClick = { selectTab(MainTab.Settings) }) {
-                                Icon(DsmgrIcons.ArrowBack, contentDescription = "返回更多")
+                                Icon(DsmgrIcons.ArrowBack, contentDescription = s.commonBackToMore)
                             }
                             Text(
-                                text = "返回更多 · ${selectedTab.label}",
+                                text = "${s.commonBackToMore} · ${selectedTab.label(s)}",
                                 style = MaterialTheme.typography.titleSmall,
                             )
                         }

@@ -34,16 +34,16 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class LogLevelFilter(val label: String) {
-    ALL("全部"),
-    INFO("信息"),
-    WARN("警告"),
-    ERROR("错误"),
+private enum class LogLevelFilter {
+    ALL,
+    INFO,
+    WARN,
+    ERROR,
 }
 
 @Composable
@@ -51,6 +51,7 @@ fun LogsScreen(
     modifier: Modifier = Modifier,
     logRepository: LogCenterRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var logs by remember { mutableStateOf<List<SystemLogEntry>>(emptyList()) }
@@ -67,7 +68,7 @@ fun LogsScreen(
                     logs = result.data
                     errorText = null
                 }
-                is DsmResult.Failure -> errorText = "加载日志失败：${result.error.toLocalizedMessage()}"
+                is DsmResult.Failure -> errorText = s.logsLoadFailed(s.errorMessage(result.error))
             }
         } finally {
             isLoading = false
@@ -104,9 +105,9 @@ fun LogsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("日志中心", style = MaterialTheme.typography.headlineSmall)
+                Text(s.logsTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "共 ${filtered.size} 条记录",
+                    s.logsCount(filtered.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -118,17 +119,23 @@ fun LogsScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新日志")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LogLevelFilter.entries.forEach { option ->
+                val label = when (option) {
+                    LogLevelFilter.ALL -> s.commonAll
+                    LogLevelFilter.INFO -> s.logsFilterInfo
+                    LogLevelFilter.WARN -> s.logsFilterWarn
+                    LogLevelFilter.ERROR -> s.logsFilterError
+                }
                 FilterChip(
                     selected = filter == option,
                     onClick = { filter = option },
-                    label = { Text(option.label) },
+                    label = { Text(label) },
                 )
             }
         }
@@ -136,7 +143,7 @@ fun LogsScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索日志内容或用户名...") },
+            placeholder = { Text(s.logsSearchPlaceholder) },
             leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -164,7 +171,7 @@ fun LogsScreen(
 
                 filtered.isEmpty() -> {
                     Text(
-                        text = "暂无匹配日志",
+                        text = s.logsEmpty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
@@ -195,7 +202,7 @@ fun LogsScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
-                                        val isError = entry.level.contains("err")
+                                        val isError = entry.level.contains("err", ignoreCase = true)
                                         Surface(
                                             shape = MaterialTheme.shapes.small,
                                             color = if (isError) {
@@ -214,7 +221,7 @@ fun LogsScreen(
                                     Text(entry.description, style = MaterialTheme.typography.bodySmall)
                                     if (entry.user.isNotBlank()) {
                                         Text(
-                                            text = "用户：${entry.user}",
+                                            text = "${s.commonUser}: ${entry.user}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

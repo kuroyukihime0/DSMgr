@@ -1,0 +1,342 @@
+package com.iky.dsmgr.core.ui.i18n
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.iky.dsmgr.core.model.AppLanguage
+import com.iky.dsmgr.core.model.AppThemeMode
+import com.iky.dsmgr.core.model.DsmError
+
+interface DsmgrStrings {
+    // Common
+    val commonRefresh: String
+    val commonCancel: String
+    val commonConfirm: String
+    val commonClose: String
+    val commonDelete: String
+    val commonOpen: String
+    val commonAdd: String
+    val commonAll: String
+    val commonRunning: String
+    val commonStopped: String
+    val commonNormal: String
+    val commonUnknown: String
+    val commonUser: String
+    val commonSaving: String
+    val commonBackToMore: String
+
+    // Navigation Tabs
+    val tabDashboard: String
+    val tabFiles: String
+    val tabDocker: String
+    val tabDownloads: String
+    val tabStorage: String
+    val tabPackages: String
+    val tabVmm: String
+    val tabLogs: String
+    val tabControlPanel: String
+    val tabSettings: String
+
+    // Theme & Language
+    val themeFollowSystem: String
+    val themeLight: String
+    val themeDark: String
+    val languageFollowSystem: String
+
+    // Errors
+    val errNetworkPrefix: String
+    val errSslUntrusted: (host: String) -> String
+    val errTwoFactorRequired: String
+    val errPermissionDenied: (code: Int) -> String
+    val errSessionExpired: (code: Int) -> String
+    val errApiUnsupported: (apiName: String) -> String
+    val errServerError: (code: Int, raw: String?) -> String
+
+    // Auth
+    val authSavedNodes: String
+    val authDeleteNode: String
+    val authSubtitle: String
+    val authModeDirect: String
+    val authModeQuickConnect: String
+    val authQuickConnectId: String
+    val authQuickConnectPlaceholder: String
+    val authServerHost: String
+    val authPort: String
+    val authUseHttps: String
+    val authTrustSelfSigned: String
+    val authUsername: String
+    val authPassword: String
+    val authShowPassword: String
+    val authHidePassword: String
+    val authOtpLabel: String
+    val authOtpPlaceholder: String
+    val authRememberDevice: String
+    val authVerifyAndLogin: String
+    val authConnectNas: String
+    val authErrOtpEmpty: String
+    val authErrQcEmpty: String
+    val authErrHostEmpty: String
+    val authErrPortRange: String
+    val authErrCredentialsEmpty: String
+
+    // Dashboard
+    val dashTitle: String
+    val dashPollingSubtitle: String
+    val dashTabOverview: String
+    val dashTabMonitor: String
+    val dashRefreshFailed: (String) -> String
+    val dashSystemSummary: (ramMb: Long, temp: String, uptime: String) -> String
+    val dashResourceMonitor: String
+    val dashCpuUsage: String
+    val dashCpuDetail: (total: Int, user: Int, sys: Int) -> String
+    val dashMemoryUsage: String
+    val dashDownloadRate: String
+    val dashUploadRate: String
+    val dashStorageSpace: String
+    val dashActiveConnections: (Int) -> String
+    val dashDetectedCapabilities: String
+    val dashCpuMemTrend: String
+    val dashNetworkThroughput: String
+    val dashTaskManagerTitle: String
+    val dashLoadingProcesses: String
+    val dashProcessMeta: (pid: Int, status: String) -> String
+    val dashUptimeDaysHours: (Long, Long) -> String
+    val dashUptimeHoursMins: (Long, Long) -> String
+    val dashUptimeMins: (Long) -> String
+
+    // Files
+    val filesTitle: String
+    val filesBackParent: String
+    val filesCreateFolder: String
+    val filesUploadText: String
+    val filesSharingManage: String
+    val filesTransferQueue: (Int) -> String
+    val filesRootBreadcrumb: String
+    val filesSearchPlaceholder: String
+    val filesEmptyDir: String
+    val filesNoMatch: String
+    val filesLoadFailed: (String) -> String
+    val filesShareLoadFailed: (String) -> String
+    val filesPreviewFailed: (String) -> String
+    val filesDownloading: (String) -> String
+    val filesDownloadedTo: (String) -> String
+    val filesDownloadFailed: (String) -> String
+    val filesShareCreated: (String) -> String
+    val filesShareCreateFailed: (String) -> String
+    val filesShareDeleteFailed: (String) -> String
+    val filesFolderCreateFailed: (String) -> String
+    val filesUploading: (String) -> String
+    val filesUploaded: (String) -> String
+    val filesUploadFailed: (String) -> String
+    val filesRenameFailed: (String) -> String
+    val filesDeleteFailed: (String) -> String
+    val filesFolderNameLabel: String
+    val filesCreateAction: String
+    val filesRenameTitle: String
+    val filesNewNameLabel: String
+    val filesDeleteTitle: String
+    val filesDeleteConfirm: (String) -> String
+    val filesUploadDialogTitle: String
+    val filesFileNameLabel: String
+    val filesContentLabel: String
+    val filesUploadAction: String
+    val filesInvalidNameHint: String
+    val filesSharingDialogTitle: (Int) -> String
+    val filesNoSharingLinks: String
+    val filesTransferDialogTitle: (Int) -> String
+    val filesNoTransfers: String
+    val filesClearCompleted: String
+    val filesDirDownload: String
+    val filesDirUpload: String
+    val filesStatusRunning: String
+    val filesStatusCompleted: String
+    val filesStatusFailed: String
+    val filesSavedAt: (String) -> String
+    val filesPreviewTitle: (String) -> String
+    val filesInspectPath: String
+    val filesInspectType: String
+    val filesTypeFolder: String
+    val filesTypeFile: String
+    val filesInspectSize: String
+    val filesInspectOwner: String
+    val filesInspectDesc: String
+    val filesMenuInspect: String
+    val filesMenuDownload: String
+    val filesMenuPreview: String
+    val filesMenuShare: String
+    val filesMenuRename: String
+    val filesMenuDelete: String
+
+    // Docker
+    val dockerTitle: String
+    val dockerSubtitle: (running: Int, total: Int) -> String
+    val dockerUnsupported: String
+    val dockerLoadFailed: (String) -> String
+    val dockerLogFailed: (String) -> String
+    val dockerActionFailed: (action: String, name: String, err: String) -> String
+    val dockerActionStart: String
+    val dockerActionStop: String
+    val dockerActionRestart: String
+    val dockerEmpty: String
+    val dockerViewLogs: String
+    val dockerLogsTitle: (String) -> String
+    val dockerNoLogs: String
+    val dockerRefreshLogs: String
+
+    // Download Station
+    val dlTitle: String
+    val dlSubtitle: (Int) -> String
+    val dlFilterActive: String
+    val dlFilterPaused: String
+    val dlFilterFinished: String
+    val dlUnsupported: String
+    val dlLoadFailed: (String) -> String
+    val dlOpFailed: (String) -> String
+    val dlCreateFailed: (String) -> String
+    val dlDeleteFailed: (String) -> String
+    val dlEmpty: String
+    val dlCreateTitle: String
+    val dlLinkLabel: String
+    val dlDestLabel: String
+    val dlDestPlaceholder: String
+    val dlDeleteTitle: String
+    val dlDeleteConfirm: (String) -> String
+    val dlPause: String
+    val dlResume: String
+
+    // Storage
+    val storageTitle: String
+    val storageSubtitle: String
+    val storageLoadFailed: (String) -> String
+    val storageVolumes: (Int) -> String
+    val storagePools: (Int) -> String
+    val storageRaidType: String
+    val storageDisks: (Int) -> String
+    val storageDiskMeta: (capacity: String, temp: String, smart: String) -> String
+    val storageSerial: String
+
+    // Packages
+    val pkgTitle: String
+    val pkgSubtitle: (total: Int, running: Int) -> String
+    val pkgSearchPlaceholder: String
+    val pkgLoadFailed: (String) -> String
+    val pkgOpFailed: (String) -> String
+    val pkgEmpty: String
+    val pkgVersion: String
+    val pkgStart: String
+    val pkgStop: String
+
+    // VMM
+    val vmmTitle: String
+    val vmmSubtitle: (running: Int, total: Int) -> String
+    val vmmUnsupported: String
+    val vmmLoadFailed: (String) -> String
+    val vmmActionFailed: (action: String, name: String, err: String) -> String
+    val vmmEmpty: String
+    val vmmSpec: (vcpu: Int, ramMb: Long) -> String
+    val vmmPowerOn: String
+    val vmmShutdown: String
+    val vmmForceOff: String
+    val vmmForceOffTitle: String
+    val vmmForceOffConfirm: (String) -> String
+    val vmmConfirmForceOff: String
+
+    // Logs
+    val logsTitle: String
+    val logsCount: (Int) -> String
+    val logsFilterInfo: String
+    val logsFilterWarn: String
+    val logsFilterError: String
+    val logsSearchPlaceholder: String
+    val logsLoadFailed: (String) -> String
+    val logsEmpty: String
+
+    // Control Panel
+    val cpTitle: String
+    val cpTabTasks: String
+    val cpTabShares: String
+    val cpTabUsers: String
+    val cpTabSsh: String
+    val cpLoadTasksFailed: (String) -> String
+    val cpLoadSharesFailed: (String) -> String
+    val cpLoadUsersFailed: (String) -> String
+    val cpLoadSshFailed: (String) -> String
+    val cpEmptyTasks: String
+    val cpEmptyShares: String
+    val cpEmptyUsers: String
+    val cpTaskMeta: (owner: String, next: String) -> String
+    val cpTaskToggled: (enabled: Boolean, name: String) -> String
+    val cpTaskRunTriggered: (String) -> String
+    val cpTaskRunNow: String
+    val cpTaskOpFailed: (String) -> String
+    val cpTaskRunFailed: (String) -> String
+    val cpBadgeRecycleBin: String
+    val cpBadgeEncrypted: String
+    val cpShareVolPath: String
+    val cpEnableSsh: String
+    val cpEnableSshDesc: String
+    val cpSshPort: String
+    val cpInvalidPort: String
+    val cpSshSaved: String
+    val cpSshSaveFailed: (String) -> String
+    val cpSaveSsh: String
+
+    // Settings
+    val settingsTitle: String
+    val settingsCurrentConnection: String
+    val settingsAccountSsl: (user: String, ssl: String) -> String
+    val settingsToolsTitle: String
+    val settingsToolCpDesc: String
+    val settingsToolPkgDesc: String
+    val settingsToolStorageDesc: String
+    val settingsToolVmmDesc: String
+    val settingsToolLogsDesc: String
+    val settingsThemeTitle: String
+    val settingsLanguageTitle: String
+    val settingsPowerTitle: String
+    val settingsReboot: String
+    val settingsShutdown: String
+    val settingsRebootConfirm: String
+    val settingsShutdownConfirm: String
+    val settingsPowerSent: (String) -> String
+    val settingsPowerFailed: (String) -> String
+    val settingsConfirmExecute: String
+    val settingsLogout: String
+    fun themeLabel(mode: AppThemeMode): String = when (mode) {
+        AppThemeMode.SYSTEM -> themeFollowSystem
+        AppThemeMode.LIGHT -> themeLight
+        AppThemeMode.DARK -> themeDark
+    }
+
+    fun languageLabel(lang: AppLanguage): String = when (lang) {
+        AppLanguage.SYSTEM -> languageFollowSystem
+        else -> lang.nativeLabel
+    }
+
+    fun errorMessage(error: DsmError): String = when (error) {
+        is DsmError.Network -> "$errNetworkPrefix${error.message}"
+        is DsmError.SslUntrusted -> errSslUntrusted(error.host)
+        is DsmError.TwoFactorRequired -> errTwoFactorRequired
+        is DsmError.PermissionDenied -> errPermissionDenied(error.code)
+        is DsmError.SessionExpired -> errSessionExpired(error.code)
+        is DsmError.ApiUnsupported -> errApiUnsupported(error.apiName)
+        is DsmError.ServerError -> errServerError(error.code, error.rawMessage)
+    }
+}
+
+val LocalStrings = staticCompositionLocalOf<DsmgrStrings> { StringsZhHans }
+
+val strings: DsmgrStrings
+    @Composable
+    get() = LocalStrings.current
+
+fun resolveStrings(language: AppLanguage): DsmgrStrings {
+    val effective = if (language == AppLanguage.SYSTEM) detectSystemLanguage() else language
+    return when (effective) {
+        AppLanguage.ZH_HANS -> StringsZhHans
+        AppLanguage.ZH_HANT -> StringsZhHant
+        AppLanguage.EN -> StringsEn
+        AppLanguage.ES -> StringsEs
+        AppLanguage.DE -> StringsDe
+        AppLanguage.SYSTEM -> StringsEn
+    }
+}
