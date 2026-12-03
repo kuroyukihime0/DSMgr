@@ -76,6 +76,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -95,6 +96,7 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
+            includeAllModules = true
 
             macOS {
                 bundleID = "com.iky.dsmgr"
