@@ -71,8 +71,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
     }
 
     packaging {
@@ -81,10 +81,22 @@ android {
         }
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("DSMGR_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("DSMGR_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DSMGR_KEY_ALIAS")
+                keyPassword = System.getenv("DSMGR_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -101,7 +113,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.3.0"
+            packageVersion = "1.3.1"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(

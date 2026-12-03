@@ -33,6 +33,7 @@ import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -76,7 +77,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text("当前连接", style = MaterialTheme.typography.titleSmall)
-                    Text(active.profile.baseUrl, style = MaterialTheme.typography.bodyMedium)
+                    Text(active.profile.displayEndpoint, style = MaterialTheme.typography.bodyMedium)
                     Text(
                         "账号：${active.profile.username}  |  SSL：${active.profile.sslPolicy.name}",
                         style = MaterialTheme.typography.bodySmall,
@@ -203,7 +204,7 @@ fun SettingsScreen(
                             }
                             statusMessage = when (result) {
                                 is DsmResult.Success -> "已发送「${action.title}」指令"
-                                is DsmResult.Failure -> "操作失败：${result.error}"
+                                is DsmResult.Failure -> "操作失败：${result.error.toLocalizedMessage()}"
                             }
                         }
                     },

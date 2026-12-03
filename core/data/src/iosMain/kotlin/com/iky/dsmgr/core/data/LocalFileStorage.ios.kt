@@ -3,18 +3,19 @@ package com.iky.dsmgr.core.data
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import platform.Foundation.NSData
+import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
 import platform.Foundation.create
-import platform.Foundation.writeToFile
+
+actual val ioDispatcher: CoroutineDispatcher = Dispatchers.Default
 
 @OptIn(ExperimentalForeignApi::class)
-actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
-    val cleaned = fileName
-        .replace(Regex("[/\\\\:*?\"<>|\\u0000-\\u001F]"), "_")
-        .trim()
-    val safeName = if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "download.bin" else cleaned
+actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
+    val safeName = sanitizeDownloadFileName(fileName)
     val dirPath = "${NSHomeDirectory()}/Documents/DSMgr"
     val fileManager = NSFileManager.defaultManager
     val created = fileManager.createDirectoryAtPath(
@@ -27,15 +28,28 @@ actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
         error("Failed to create download directory: $dirPath")
     }
     val filePath = "$dirPath/$safeName"
-    val data = if (bytes.isEmpty()) {
-        NSData()
-    } else {
-        bytes.usePinned { pinned ->
-            NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+    if (!fileManager.createFileAtPath(filePath, contents = null, attributes = null)) {
+        error("Failed to create file: $filePath")
+    }
+    val handle = NSFileHandle.fileHandleForWritingAtPath(filePath)
+        ?: error("Failed to open file handle: $filePath")
+    return object : DownloadedFileSink {
+        override fun write(buffer: ByteArray, length: Int) {
+            if (length <= 0) return
+            val data = buffer.usePinned { pinned ->
+                NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
+            }
+            handle.writeData(data)
+        }
+
+        override fun commit(): String {
+            handle.closeFile()
+            return filePath
+        }
+
+        override fun abort() {
+            runCatching { handle.closeFile() }
+            runCatching { fileManager.removeItemAtPath(filePath, error = null) }
         }
     }
-    if (!data.writeToFile(filePath, atomically = true)) {
-        error("Failed to write downloaded file: $filePath")
-    }
-    return filePath
 }

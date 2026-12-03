@@ -178,4 +178,30 @@ class FileStationApiTest {
         val err = assertIs<com.iky.dsmgr.core.model.DsmError.SessionExpired>(result.error)
         assertEquals(119, err.code)
     }
+
+    @Test
+    fun downloadToStreamWritesChunksAndPreviewTruncatesLargeFiles() = runTest {
+        val largeText = "A".repeat(20_000)
+        val engine = MockEngine {
+            respond(
+                largeText,
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "text/plain"),
+            )
+        }
+        val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val collected = StringBuilder()
+        val streamed = assertIs<DsmResult.Success<Long>>(
+            api.downloadToStream("/docker/big.log") { buf, len ->
+                collected.append(buf.decodeToString(0, len))
+            },
+        )
+        assertEquals(20_000L, streamed.data)
+        assertEquals(20_000, collected.length)
+
+        val preview = assertIs<DsmResult.Success<String>>(api.readTextPreview("/docker/big.log", maxChars = 1024)).data
+        assertTrue(preview.contains("已截断预览"))
+        assertTrue(preview.length < 1100)
+    }
 }

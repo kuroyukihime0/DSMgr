@@ -1,14 +1,22 @@
 package com.iky.dsmgr.core.data
 
+import android.content.ContentResolver
 import android.content.ContentValues
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.iky.dsmgr.core.security.AndroidSecurityContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 
-actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
-    val safeName = sanitizeFileName(fileName)
+actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
+    val safeName = sanitizeDownloadFileName(fileName)
     val context = AndroidSecurityContext.requireContext()
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -21,21 +29,13 @@ actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Failed to create MediaStore entry for $safeName")
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: error("Failed to open output stream for $safeName")
-
-            val completed = ContentValues().apply {
-                put(MediaStore.Downloads.IS_PENDING, 0)
-            }
-            resolver.update(uri, completed, null, null)
-            return "$relativePath/$safeName"
+        val out = try {
+            resolver.openOutputStream(uri) ?: error("Failed to open output stream for $safeName")
         } catch (t: Throwable) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             throw t
         }
+        return MediaStoreFileSink(resolver, uri, out, relativePath, safeName)
     }
 
     val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
@@ -44,13 +44,57 @@ actual fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
         error("Failed to create download directory: ${dir.absolutePath}")
     }
     val target = File(dir, safeName)
-    target.writeBytes(bytes)
-    return target.absolutePath
+    return DirectFileSink(target, FileOutputStream(target))
 }
 
-private fun sanitizeFileName(fileName: String): String {
-    val cleaned = fileName
-        .replace(Regex("[/\\\\:*?\"<>|\\u0000-\\u001F]"), "_")
-        .trim()
-    return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "download.bin" else cleaned
+private class MediaStoreFileSink(
+    private val resolver: ContentResolver,
+    private val uri: Uri,
+    private val out: OutputStream,
+    private val relativePath: String,
+    private val fallbackName: String,
+) : DownloadedFileSink {
+    override fun write(buffer: ByteArray, length: Int) {
+        out.write(buffer, 0, length)
+    }
+
+    override fun commit(): String {
+        out.flush()
+        out.close()
+        val completed = ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }
+        resolver.update(uri, completed, null, null)
+        val actualName = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackName
+        return "$relativePath/$actualName"
+    }
+
+    override fun abort() {
+        runCatching { out.close() }
+        runCatching { resolver.delete(uri, null, null) }
+    }
+}
+
+private class DirectFileSink(
+    private val target: File,
+    private val out: OutputStream,
+) : DownloadedFileSink {
+    override fun write(buffer: ByteArray, length: Int) {
+        out.write(buffer, 0, length)
+    }
+
+    override fun commit(): String {
+        out.flush()
+        out.close()
+        return target.absolutePath
+    }
+
+    override fun abort() {
+        runCatching { out.close() }
+        runCatching { target.delete() }
+    }
 }

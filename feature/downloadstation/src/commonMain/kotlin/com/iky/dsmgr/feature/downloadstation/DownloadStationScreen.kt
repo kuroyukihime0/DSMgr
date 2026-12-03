@@ -38,6 +38,7 @@ import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -61,7 +62,7 @@ fun DownloadStationScreen(
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
     var filter by remember { mutableStateOf(DownloadFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
-    var busyTaskId by remember { mutableStateOf<String?>(null) }
+    var busyTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -69,19 +70,22 @@ fun DownloadStationScreen(
 
     suspend fun reload() {
         isLoading = true
-        when (val result = repository.listTasks()) {
-            is DsmResult.Success -> {
-                tasks = result.data
-                errorText = null
-            }
-            is DsmResult.Failure -> {
-                errorText = when (result.error) {
-                    is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Download Station 套件"
-                    else -> "加载下载任务失败：${result.error}"
+        try {
+            when (val result = repository.listTasks()) {
+                is DsmResult.Success -> {
+                    tasks = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> {
+                    errorText = when (result.error) {
+                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Download Station 套件"
+                        else -> "加载下载任务失败：${result.error.toLocalizedMessage()}"
+                    }
                 }
             }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     LaunchedEffect(Unit) {
@@ -181,19 +185,23 @@ fun DownloadStationScreen(
                         items(filtered, key = { it.id }) { task ->
                             DownloadTaskCard(
                                 task = task,
-                                isBusy = busyTaskId == task.id,
+                                isBusy = task.id in busyTaskIds,
                                 onPauseResume = {
+                                    if (task.id in busyTaskIds) return@DownloadTaskCard
                                     scope.launch {
-                                        busyTaskId = task.id
-                                        val res = if (task.isPaused) {
-                                            repository.resume(task.id)
-                                        } else {
-                                            repository.pause(task.id)
-                                        }
-                                        busyTaskId = null
-                                        when (res) {
-                                            is DsmResult.Success -> reload()
-                                            is DsmResult.Failure -> errorText = "操作失败：${res.error}"
+                                        busyTaskIds = busyTaskIds + task.id
+                                        try {
+                                            val res = if (task.isPaused) {
+                                                repository.resume(task.id)
+                                            } else {
+                                                repository.pause(task.id)
+                                            }
+                                            when (res) {
+                                                is DsmResult.Success -> reload()
+                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
+                                            }
+                                        } finally {
+                                            busyTaskIds = busyTaskIds - task.id
                                         }
                                     }
                                 },
@@ -214,7 +222,7 @@ fun DownloadStationScreen(
                 scope.launch {
                     when (val res = repository.createTask(uri, dest)) {
                         is DsmResult.Success -> reload()
-                        is DsmResult.Failure -> errorText = "创建任务失败：${res.error}"
+                        is DsmResult.Failure -> errorText = "创建任务失败：${res.error.toLocalizedMessage()}"
                     }
                 }
             },
@@ -233,7 +241,7 @@ fun DownloadStationScreen(
                         scope.launch {
                             when (val res = repository.delete(target.id)) {
                                 is DsmResult.Success -> reload()
-                                is DsmResult.Failure -> errorText = "删除失败：${res.error}"
+                                is DsmResult.Failure -> errorText = "删除失败：${res.error.toLocalizedMessage()}"
                             }
                         }
                     },

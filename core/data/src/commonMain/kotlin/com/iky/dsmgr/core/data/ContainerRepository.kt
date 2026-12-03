@@ -18,39 +18,18 @@ class DefaultContainerRepository(
     private val authRepository: AuthRepository,
 ) : ContainerRepository {
 
-    private fun apiOrError(): Pair<ContainerManagerApi?, DsmError?> {
-        val client = authRepository.activeClient
-            ?: return null to DsmError.SessionExpired(119)
-        return ContainerManagerApi(client) to null
-    }
+    override suspend fun listContainers(): DsmResult<List<DockerContainer>> =
+        authRepository.withActiveClient { ContainerManagerApi(it).listContainers() }
 
-    override suspend fun listContainers(): DsmResult<List<DockerContainer>> {
-        val (api, err) = apiOrError()
-        if (api == null) return DsmResult.Failure(err!!)
-        return api.listContainers()
-    }
+    override suspend fun start(name: String): DsmResult<Unit> =
+        authRepository.withActiveClient { ContainerManagerApi(it).startContainer(name) }
 
-    override suspend fun start(name: String): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        if (api == null) return DsmResult.Failure(err!!)
-        return api.startContainer(name)
-    }
+    override suspend fun stop(name: String): DsmResult<Unit> =
+        authRepository.withActiveClient { ContainerManagerApi(it).stopContainer(name) }
 
-    override suspend fun stop(name: String): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        if (api == null) return DsmResult.Failure(err!!)
-        return api.stopContainer(name)
-    }
+    override suspend fun restart(name: String): DsmResult<Unit> =
+        authRepository.withActiveClient { ContainerManagerApi(it).restartContainer(name) }
 
-    override suspend fun restart(name: String): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        if (api == null) return DsmResult.Failure(err!!)
-        return api.restartContainer(name)
-    }
-
-    override suspend fun fetchLogs(name: String, limit: Int): DsmResult<List<DockerLogEntry>> {
-        val (api, err) = apiOrError()
-        if (api == null) return DsmResult.Failure(err!!)
-        return api.fetchLogs(name, limit)
-    }
+    override suspend fun fetchLogs(name: String, limit: Int): DsmResult<List<DockerLogEntry>> =
+        authRepository.withActiveClient { ContainerManagerApi(it).fetchLogs(name, limit) }
 }

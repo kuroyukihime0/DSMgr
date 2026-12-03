@@ -18,27 +18,15 @@ class DefaultDashboardRepository(
     private val authRepository: AuthRepository,
 ) : DashboardRepository {
 
-    override suspend fun fetchDashboard(): DsmResult<DashboardSnapshot> {
-        val client = authRepository.activeClient
-            ?: return DsmResult.Failure(DsmError.SessionExpired(119))
-        return DashboardApi(client).fetchSnapshot()
-    }
+    override suspend fun fetchDashboard(): DsmResult<DashboardSnapshot> =
+        authRepository.withActiveClient { DashboardApi(it).fetchSnapshot() }
 
-    override suspend fun listProcesses(): DsmResult<List<ProcessInfo>> {
-        val client = authRepository.activeClient
-            ?: return DsmResult.Failure(DsmError.SessionExpired(119))
-        return ResourceMonitorApi(client).listProcesses()
-    }
+    override suspend fun listProcesses(): DsmResult<List<ProcessInfo>> =
+        authRepository.withActiveClient { ResourceMonitorApi(it).listProcesses() }
 
-    override suspend fun rebootNas(): DsmResult<Unit> {
-        val client = authRepository.activeClient
-            ?: return DsmResult.Failure(DsmError.SessionExpired(119))
-        return DashboardApi(client).reboot()
-    }
+    override suspend fun rebootNas(): DsmResult<Unit> =
+        authRepository.withActiveClient { DashboardApi(it).reboot() }
 
-    override suspend fun shutdownNas(): DsmResult<Unit> {
-        val client = authRepository.activeClient
-            ?: return DsmResult.Failure(DsmError.SessionExpired(119))
-        return DashboardApi(client).shutdown()
-    }
+    override suspend fun shutdownNas(): DsmResult<Unit> =
+        authRepository.withActiveClient { DashboardApi(it).shutdown() }
 }

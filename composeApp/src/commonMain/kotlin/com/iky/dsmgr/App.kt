@@ -1,14 +1,20 @@
 package com.iky.dsmgr
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -20,7 +26,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -63,13 +71,13 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Packages("套件", DsmgrIcons.Apps),
     Vmm("虚拟机", DsmgrIcons.Memory),
     Logs("日志", DsmgrIcons.Terminal),
-    ControlPanel("控制面板", DsmgrIcons.Apps),
+    ControlPanel("控制面板", DsmgrIcons.Tune),
     Settings("更多", DsmgrIcons.Settings),
 }
 
 @Composable
 fun DsmgrApp() {
-    initDsmgrKoin()
+    remember { initDsmgrKoin() }
     KoinContext {
         ThemedRoot()
     }
@@ -102,7 +110,9 @@ private fun RootRouter(authRepository: AuthRepository = koinInject()) {
 
 @Composable
 private fun AdaptiveMainShell() {
-    var selectedTab by remember { mutableStateOf(MainTab.Dashboard) }
+    var selectedTabName by rememberSaveable { mutableStateOf(MainTab.Dashboard.name) }
+    val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
+    val selectTab: (MainTab) -> Unit = { selectedTabName = it.name }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -115,7 +125,7 @@ private fun AdaptiveMainShell() {
                     MainTab.entries.forEach { tab ->
                         NavigationRailItem(
                             selected = selectedTab == tab,
-                            onClick = { selectedTab = tab },
+                            onClick = { selectTab(tab) },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label) },
                         )
@@ -124,7 +134,7 @@ private fun AdaptiveMainShell() {
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     TabContent(
                         tab = selectedTab,
-                        onSelectTab = { selectedTab = it },
+                        onSelectTab = selectTab,
                     )
                 }
             }
@@ -136,13 +146,17 @@ private fun AdaptiveMainShell() {
                 MainTab.Downloads,
                 MainTab.Settings,
             )
+            val isSecondaryTool = selectedTab !in mobileTabs
+            PlatformBackHandler(enabled = isSecondaryTool) {
+                selectTab(MainTab.Settings)
+            }
             Scaffold(
                 bottomBar = {
                     NavigationBar {
                         mobileTabs.forEach { tab ->
                             NavigationBarItem(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
+                                selected = selectedTab == tab || (isSecondaryTool && tab == MainTab.Settings),
+                                onClick = { selectTab(tab) },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
                                 label = { Text(tab.label) },
                             )
@@ -150,11 +164,29 @@ private fun AdaptiveMainShell() {
                     }
                 },
             ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    TabContent(
-                        tab = selectedTab,
-                        onSelectTab = { selectedTab = it },
-                    )
+                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    if (isSecondaryTool) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            IconButton(onClick = { selectTab(MainTab.Settings) }) {
+                                Icon(DsmgrIcons.ArrowBack, contentDescription = "返回更多")
+                            }
+                            Text(
+                                text = "返回更多 · ${selectedTab.label}",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        TabContent(
+                            tab = selectedTab,
+                            onSelectTab = selectTab,
+                        )
+                    }
                 }
             }
         }

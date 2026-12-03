@@ -26,6 +26,7 @@ data class LoginRequest(
     val port: Int = 5001,
     val useHttps: Boolean = true,
     val sslPolicy: SslPolicy = SslPolicy.TRUST_ALL,
+    val pinnedCertSha256: String? = null,
     val username: String,
     val password: String,
     val otpCode: String? = null,

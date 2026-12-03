@@ -21,43 +21,24 @@ interface ControlPanelRepository {
 class DefaultControlPanelRepository(
     private val authRepository: AuthRepository,
 ) : ControlPanelRepository {
-    private fun apiOrError(): Pair<ControlPanelApi?, DsmError?> {
-        val client = authRepository.activeClient ?: return null to DsmError.SessionExpired(119)
-        return ControlPanelApi(client) to null
-    }
+    override suspend fun listTasks(): DsmResult<List<ScheduledTask>> =
+        authRepository.withActiveClient { ControlPanelApi(it).listTasks() }
 
-    override suspend fun listTasks(): DsmResult<List<ScheduledTask>> {
-        val (api, err) = apiOrError()
-        return api?.listTasks() ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun runTask(taskId: Int): DsmResult<Unit> =
+        authRepository.withActiveClient { ControlPanelApi(it).runTask(taskId) }
 
-    override suspend fun runTask(taskId: Int): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        return api?.runTask(taskId) ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean): DsmResult<Unit> =
+        authRepository.withActiveClient { ControlPanelApi(it).setTaskEnabled(taskId, enabled) }
 
-    override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        return api?.setTaskEnabled(taskId, enabled) ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun listSharedFolders(): DsmResult<List<SharedFolderInfo>> =
+        authRepository.withActiveClient { ControlPanelApi(it).listSharedFolders() }
 
-    override suspend fun listSharedFolders(): DsmResult<List<SharedFolderInfo>> {
-        val (api, err) = apiOrError()
-        return api?.listSharedFolders() ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun listUsers(): DsmResult<List<DsmUserInfo>> =
+        authRepository.withActiveClient { ControlPanelApi(it).listUsers() }
 
-    override suspend fun listUsers(): DsmResult<List<DsmUserInfo>> {
-        val (api, err) = apiOrError()
-        return api?.listUsers() ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun getSshSettings(): DsmResult<SshSettings> =
+        authRepository.withActiveClient { ControlPanelApi(it).getSshSettings() }
 
-    override suspend fun getSshSettings(): DsmResult<SshSettings> {
-        val (api, err) = apiOrError()
-        return api?.getSshSettings() ?: DsmResult.Failure(err!!)
-    }
-
-    override suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit> {
-        val (api, err) = apiOrError()
-        return api?.setSshSettings(enabled, port) ?: DsmResult.Failure(err!!)
-    }
+    override suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit> =
+        authRepository.withActiveClient { ControlPanelApi(it).setSshSettings(enabled, port) }
 }

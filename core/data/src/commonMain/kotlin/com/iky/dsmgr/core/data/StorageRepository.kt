@@ -12,9 +12,6 @@ interface StorageRepository {
 class DefaultStorageRepository(
     private val authRepository: AuthRepository,
 ) : StorageRepository {
-    override suspend fun loadOverview(): DsmResult<StorageOverviewSnapshot> {
-        val client = authRepository.activeClient
-            ?: return DsmResult.Failure(DsmError.SessionExpired(119))
-        return StorageManagerApi(client).loadOverview()
-    }
+    override suspend fun loadOverview(): DsmResult<StorageOverviewSnapshot> =
+        authRepository.withActiveClient { StorageManagerApi(it).loadOverview() }
 }

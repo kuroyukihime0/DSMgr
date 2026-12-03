@@ -7,6 +7,8 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmSystemInfo
 import com.iky.dsmgr.core.network.DsmJson
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitForm
@@ -14,9 +16,11 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
@@ -24,6 +28,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.http.parameters
+import io.ktor.utils.io.cancel
+import io.ktor.utils.io.readAvailable
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -44,15 +51,19 @@ class SynologyApiClient(
 ) {
     private val normalizedBaseUrl: String = baseUrl.trimEnd('/')
 
+    @Volatile
     var registry: ApiRegistry = initialRegistry
         private set
 
+    @Volatile
     var sid: String? = null
         private set
 
+    @Volatile
     var synoToken: String? = null
         private set
 
+    @Volatile
     var deviceId: String? = null
         private set
 
@@ -292,6 +303,132 @@ class SynologyApiClient(
         return DsmResult.Success(response.bodyAsBytes())
     }
 
+    suspend fun downloadAuthenticatedStream(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        extraParams: Map<String, String> = emptyMap(),
+        onChunk: suspend (ByteArray, Int) -> Unit,
+    ): DsmResult<Long> {
+        return httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+            }
+            parameter("api", endpoint.apiName)
+            parameter("version", endpoint.version.toString())
+            parameter("method", method)
+            extraParams.forEach { (key, value) -> parameter(key, value) }
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                return@execute DsmResult.Failure(
+                    DsmError.Network("HTTP ${response.status.value} ${response.status.description} (${endpoint.apiName})"),
+                )
+            }
+            val contentType = response.contentType()
+            val disposition = response.headers[HttpHeaders.ContentDisposition]
+            val isAttachment = disposition?.contains("attachment", ignoreCase = true) == true
+            if (!isAttachment && contentType?.match(ContentType.Application.Json) == true) {
+                val rawText = response.bodyAsText()
+                val parsedError = runCatching {
+                    decodeEnvelope(rawText, JsonElement.serializer())
+                }.getOrNull()
+                if (parsedError != null && !parsedError.success) {
+                    return@execute DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
+                }
+                val bytes = rawText.encodeToByteArray()
+                if (bytes.isNotEmpty()) {
+                    onChunk(bytes, bytes.size)
+                }
+                return@execute DsmResult.Success(bytes.size.toLong())
+            }
+
+            val channel = response.bodyAsChannel()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read < 0) break
+                if (read > 0) {
+                    onChunk(buffer, read)
+                    total += read
+                }
+            }
+            DsmResult.Success(total)
+        }
+    }
+
+    suspend fun downloadAuthenticatedPrefix(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        extraParams: Map<String, String> = emptyMap(),
+        maxBytes: Int = 65_536,
+    ): DsmResult<Pair<ByteArray, Boolean>> {
+        return httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            parameter("api", endpoint.apiName)
+            parameter("version", endpoint.version.toString())
+            parameter("method", method)
+            extraParams.forEach { (key, value) -> parameter(key, value) }
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                return@execute DsmResult.Failure(
+                    DsmError.Network("HTTP ${response.status.value} ${response.status.description} (${endpoint.apiName})"),
+                )
+            }
+            val contentType = response.contentType()
+            val disposition = response.headers[HttpHeaders.ContentDisposition]
+            val isAttachment = disposition?.contains("attachment", ignoreCase = true) == true
+            if (!isAttachment && contentType?.match(ContentType.Application.Json) == true) {
+                val rawText = response.bodyAsText()
+                val parsedError = runCatching {
+                    decodeEnvelope(rawText, JsonElement.serializer())
+                }.getOrNull()
+                if (parsedError != null && !parsedError.success) {
+                    return@execute DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
+                }
+                val bytes = rawText.encodeToByteArray()
+                val truncated = bytes.size > maxBytes
+                val slice = if (truncated) bytes.copyOf(maxBytes) else bytes
+                return@execute DsmResult.Success(slice to truncated)
+            }
+
+            val channel = response.bodyAsChannel()
+            val out = ByteArray(maxBytes)
+            val temp = ByteArray(8 * 1024)
+            var collected = 0
+            var truncated = false
+            while (true) {
+                val read = channel.readAvailable(temp, 0, temp.size)
+                if (read < 0) break
+                if (read == 0) continue
+                val remaining = maxBytes - collected
+                if (read > remaining) {
+                    if (remaining > 0) {
+                        temp.copyInto(out, destinationOffset = collected, startIndex = 0, endIndex = remaining)
+                        collected += remaining
+                    }
+                    truncated = true
+                    channel.cancel()
+                    break
+                } else {
+                    temp.copyInto(out, destinationOffset = collected, startIndex = 0, endIndex = read)
+                    collected += read
+                }
+            }
+            DsmResult.Success(out.copyOf(collected) to truncated)
+        }
+    }
+
     suspend fun uploadAuthenticatedMultipart(
         endpoint: ResolvedEndpoint,
         method: String,
@@ -304,6 +441,9 @@ class SynologyApiClient(
             .replace("\n", "")
             .replace("\"", "_")
         val response = httpClient.post("$normalizedBaseUrl/webapi/${endpoint.path}") {
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+            }
             synoToken?.takeIf { it.isNotBlank() }?.let { token ->
                 header("X-SYNO-TOKEN", token)
             }

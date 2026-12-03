@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
+import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -60,12 +61,17 @@ fun LogsScreen(
 
     suspend fun reload() {
         isLoading = true
-        errorText = null
-        when (val result = logRepository.listLogs()) {
-            is DsmResult.Success -> logs = result.data
-            is DsmResult.Failure -> errorText = "加载日志失败：${result.error}"
+        try {
+            when (val result = logRepository.listLogs()) {
+                is DsmResult.Success -> {
+                    logs = result.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> errorText = "加载日志失败：${result.error.toLocalizedMessage()}"
+            }
+        } finally {
+            isLoading = false
         }
-        isLoading = false
     }
 
     LaunchedEffect(Unit) {
@@ -77,9 +83,9 @@ fun LogsScreen(
         logs.filter { entry ->
             val matchLevel = when (filter) {
                 LogLevelFilter.ALL -> true
-                LogLevelFilter.INFO -> entry.level.contains("info")
-                LogLevelFilter.WARN -> entry.level.contains("warn")
-                LogLevelFilter.ERROR -> entry.level.contains("err")
+                LogLevelFilter.INFO -> entry.level.contains("info", ignoreCase = true)
+                LogLevelFilter.WARN -> entry.level.contains("warn", ignoreCase = true)
+                LogLevelFilter.ERROR -> entry.level.contains("err", ignoreCase = true)
             }
             val matchQuery = q.isEmpty() ||
                 entry.description.contains(q, ignoreCase = true) ||
@@ -170,7 +176,10 @@ fun LogsScreen(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        itemsIndexed(filtered) { _, entry ->
+                        itemsIndexed(
+                            items = filtered,
+                            key = { index, entry -> "${index}_${entry.time}_${entry.user}_${entry.description.hashCode()}" },
+                        ) { _, entry ->
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
