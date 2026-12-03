@@ -43,16 +43,16 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class ControlPanelTab(val label: String) {
-    TASKS("计划任务"),
-    SHARES("共享文件夹"),
-    USERS("用户"),
-    SSH("SSH"),
+private enum class ControlPanelTab {
+    TASKS,
+    SHARES,
+    USERS,
+    SSH,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,6 +61,7 @@ fun ControlPanelScreen(
     modifier: Modifier = Modifier,
     repository: ControlPanelRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableStateOf(ControlPanelTab.TASKS) }
@@ -88,7 +89,7 @@ fun ControlPanelScreen(
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
-                        errorText = "加载计划任务失败：${res.error.toLocalizedMessage()}"
+                        errorText = s.cpLoadTasksFailed(s.errorMessage(res.error))
                     }
                 }
 
@@ -98,7 +99,7 @@ fun ControlPanelScreen(
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
-                        errorText = "加载共享文件夹失败：${res.error.toLocalizedMessage()}"
+                        errorText = s.cpLoadSharesFailed(s.errorMessage(res.error))
                     }
                 }
 
@@ -108,7 +109,7 @@ fun ControlPanelScreen(
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
-                        errorText = "加载用户列表失败：${res.error.toLocalizedMessage()}"
+                        errorText = s.cpLoadUsersFailed(s.errorMessage(res.error))
                     }
                 }
 
@@ -119,7 +120,7 @@ fun ControlPanelScreen(
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
-                        errorText = "加载 SSH 配置失败：${res.error.toLocalizedMessage()}"
+                        errorText = s.cpLoadSshFailed(s.errorMessage(res.error))
                     }
                 }
             }
@@ -144,7 +145,7 @@ fun ControlPanelScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("控制面板", style = MaterialTheme.typography.headlineSmall)
+            Text(s.cpTitle, style = MaterialTheme.typography.headlineSmall)
             IconButton(
                 onClick = { scope.launch { loadTab(selectedTab) } },
                 enabled = !isLoading,
@@ -152,17 +153,23 @@ fun ControlPanelScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
 
         PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
             ControlPanelTab.entries.forEach { tab ->
+                val label = when (tab) {
+                    ControlPanelTab.TASKS -> s.cpTabTasks
+                    ControlPanelTab.SHARES -> s.cpTabShares
+                    ControlPanelTab.USERS -> s.cpTabUsers
+                    ControlPanelTab.SSH -> s.cpTabSsh
+                }
                 Tab(
                     selected = selectedTab == tab,
                     onClick = { selectedTab = tab },
-                    text = { Text(tab.label) },
+                    text = { Text(label) },
                 )
             }
         }
@@ -195,7 +202,7 @@ fun ControlPanelScreen(
             when (selectedTab) {
                 ControlPanelTab.TASKS -> {
                     if (tasks.isEmpty() && !isLoading) {
-                        Text("暂无计划任务", modifier = Modifier.align(Alignment.Center))
+                        Text(s.cpEmptyTasks, modifier = Modifier.align(Alignment.Center))
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -215,7 +222,7 @@ fun ControlPanelScreen(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(task.name, style = MaterialTheme.typography.titleSmall)
                                                 Text(
-                                                    "所有者：${task.owner} · 下次执行：${task.nextTriggerTime.ifBlank { "-" }}",
+                                                    s.cpTaskMeta(task.owner, task.nextTriggerTime.ifBlank { "-" }),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -231,10 +238,10 @@ fun ControlPanelScreen(
                                                         try {
                                                             when (val res = repository.setTaskEnabled(task.id, enabled)) {
                                                                 is DsmResult.Success -> {
-                                                                    statusMessage = "已${if (enabled) "启用" else "停用"}任务「${task.name}」"
+                                                                    statusMessage = s.cpTaskToggled(enabled, task.name)
                                                                     loadTab(ControlPanelTab.TASKS)
                                                                 }
-                                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
+                                                                is DsmResult.Failure -> errorText = s.cpTaskOpFailed(s.errorMessage(res.error))
                                                             }
                                                         } finally {
                                                             busyTaskIds = busyTaskIds - task.id
@@ -255,8 +262,8 @@ fun ControlPanelScreen(
                                                         busyTaskIds = busyTaskIds + task.id
                                                         try {
                                                             when (val res = repository.runTask(task.id)) {
-                                                                is DsmResult.Success -> statusMessage = "已触发运行「${task.name}」"
-                                                                is DsmResult.Failure -> errorText = "运行失败：${res.error.toLocalizedMessage()}"
+                                                                is DsmResult.Success -> statusMessage = s.cpTaskRunTriggered(task.name)
+                                                                is DsmResult.Failure -> errorText = s.cpTaskRunFailed(s.errorMessage(res.error))
                                                             }
                                                         } finally {
                                                             busyTaskIds = busyTaskIds - task.id
@@ -264,7 +271,7 @@ fun ControlPanelScreen(
                                                     }
                                                 },
                                             ) {
-                                                Text("立即运行")
+                                                Text(s.cpTaskRunNow)
                                             }
                                         }
                                     }
@@ -276,7 +283,7 @@ fun ControlPanelScreen(
 
                 ControlPanelTab.SHARES -> {
                     if (shares.isEmpty() && !isLoading) {
-                        Text("暂无共享文件夹", modifier = Modifier.align(Alignment.Center))
+                        Text(s.cpEmptyShares, modifier = Modifier.align(Alignment.Center))
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -295,15 +302,15 @@ fun ControlPanelScreen(
                                             Text(share.name, style = MaterialTheme.typography.titleSmall)
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 if (share.enableRecycleBin) {
-                                                    TagBadge("回收站")
+                                                    TagBadge(s.cpBadgeRecycleBin)
                                                 }
                                                 if (share.isEncrypted) {
-                                                    TagBadge("已加密")
+                                                    TagBadge(s.cpBadgeEncrypted)
                                                 }
                                             }
                                         }
                                         Text(
-                                            "存储路径：${share.volPath}",
+                                            "${s.cpShareVolPath}: ${share.volPath}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -319,7 +326,7 @@ fun ControlPanelScreen(
 
                 ControlPanelTab.USERS -> {
                     if (users.isEmpty() && !isLoading) {
-                        Text("暂无用户", modifier = Modifier.align(Alignment.Center))
+                        Text(s.cpEmptyUsers, modifier = Modifier.align(Alignment.Center))
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -336,7 +343,7 @@ fun ControlPanelScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
                                             Text(user.name, style = MaterialTheme.typography.titleSmall)
-                                            TagBadge(if (user.expired == "normal") "正常" else user.expired)
+                                            TagBadge(if (user.expired == "normal") s.commonNormal else user.expired)
                                         }
                                         if (user.email.isNotBlank()) {
                                             Text(user.email, style = MaterialTheme.typography.bodySmall)
@@ -366,10 +373,10 @@ fun ControlPanelScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column {
-                                    Text("启用 SSH 服务", style = MaterialTheme.typography.titleSmall)
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(s.cpEnableSsh, style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "允许通过终端 SSH 访问群晖命令行",
+                                        s.cpEnableSshDesc,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -383,7 +390,7 @@ fun ControlPanelScreen(
                             OutlinedTextField(
                                 value = sshPortText,
                                 onValueChange = { sshPortText = it.filter(Char::isDigit).take(5) },
-                                label = { Text("SSH 端口") },
+                                label = { Text(s.cpSshPort) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.fillMaxWidth(),
@@ -394,15 +401,15 @@ fun ControlPanelScreen(
                                 onClick = {
                                     val port = sshPortText.toIntOrNull()
                                     if (port == null || port !in 1..65535) {
-                                        errorText = "请输入有效的端口号 (1 - 65535)"
+                                        errorText = s.cpInvalidPort
                                         return@Button
                                     }
                                     scope.launch {
                                         isSavingSsh = true
                                         try {
                                             when (val res = repository.setSshSettings(sshEnabled, port)) {
-                                                is DsmResult.Success -> statusMessage = "SSH 设置已保存"
-                                                is DsmResult.Failure -> errorText = "保存失败：${res.error.toLocalizedMessage()}"
+                                                is DsmResult.Success -> statusMessage = s.cpSshSaved
+                                                is DsmResult.Failure -> errorText = s.cpSshSaveFailed(s.errorMessage(res.error))
                                             }
                                         } finally {
                                             isSavingSsh = false
@@ -411,7 +418,7 @@ fun ControlPanelScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (isSavingSsh) "保存中..." else "保存 SSH 配置")
+                                Text(if (isSavingSsh) s.commonSaving else s.cpSaveSsh)
                             }
                         }
                     }

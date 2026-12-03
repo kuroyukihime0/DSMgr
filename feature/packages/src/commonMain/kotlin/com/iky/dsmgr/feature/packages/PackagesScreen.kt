@@ -34,15 +34,16 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.InstalledPackage
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class PackageFilter(val label: String) {
-    ALL("全部"),
-    RUNNING("运行中"),
-    STOPPED("已停用"),
+private enum class PackageFilter {
+    ALL,
+    RUNNING,
+    STOPPED,
 }
 
 @Composable
@@ -50,6 +51,7 @@ fun PackagesScreen(
     modifier: Modifier = Modifier,
     packageRepository: PackageRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var packages by remember { mutableStateOf<List<InstalledPackage>>(emptyList()) }
@@ -67,7 +69,7 @@ fun PackagesScreen(
                     packages = result.data
                     errorText = null
                 }
-                is DsmResult.Failure -> errorText = "加载套件失败：${result.error.toLocalizedMessage()}"
+                is DsmResult.Failure -> errorText = s.pkgLoadFailed(s.errorMessage(result.error))
             }
         } finally {
             isLoading = false
@@ -103,9 +105,9 @@ fun PackagesScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("套件中心", style = MaterialTheme.typography.headlineSmall)
+                Text(s.pkgTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "已安装 ${packages.size} 个套件（${packages.count { it.isRunning }} 个运行中）",
+                    s.pkgSubtitle(packages.size, packages.count { it.isRunning }),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -117,17 +119,22 @@ fun PackagesScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新套件")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PackageFilter.entries.forEach { option ->
+                val label = when (option) {
+                    PackageFilter.ALL -> s.commonAll
+                    PackageFilter.RUNNING -> s.commonRunning
+                    PackageFilter.STOPPED -> s.commonStopped
+                }
                 FilterChip(
                     selected = filter == option,
                     onClick = { filter = option },
-                    label = { Text(option.label) },
+                    label = { Text(label) },
                 )
             }
         }
@@ -135,7 +142,7 @@ fun PackagesScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("搜索已安装套件...") },
+            placeholder = { Text(s.pkgSearchPlaceholder) },
             leadingIcon = { Icon(DsmgrIcons.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -163,7 +170,7 @@ fun PackagesScreen(
 
                 filtered.isEmpty() -> {
                     Text(
-                        text = "暂无匹配套件",
+                        text = s.pkgEmpty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
@@ -178,6 +185,7 @@ fun PackagesScreen(
                         items(filtered, key = { it.id }) { pkg ->
                             PackageCard(
                                 pkg = pkg,
+                                s = s,
                                 isBusy = pkg.id in busyPackageIds,
                                 onToggle = {
                                     if (pkg.id in busyPackageIds) return@PackageCard
@@ -191,7 +199,7 @@ fun PackagesScreen(
                                             }
                                             when (res) {
                                                 is DsmResult.Success -> reload()
-                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
+                                                is DsmResult.Failure -> errorText = s.pkgOpFailed(s.errorMessage(res.error))
                                             }
                                         } finally {
                                             busyPackageIds = busyPackageIds - pkg.id
@@ -210,6 +218,7 @@ fun PackagesScreen(
 @Composable
 private fun PackageCard(
     pkg: InstalledPackage,
+    s: DsmgrStrings,
     isBusy: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -237,7 +246,7 @@ private fun PackageCard(
                         },
                     ) {
                         Text(
-                            text = if (pkg.isRunning) "运行中" else "已停用",
+                            text = if (pkg.isRunning) s.commonRunning else s.commonStopped,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (pkg.isRunning) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
@@ -249,7 +258,7 @@ private fun PackageCard(
                     }
                 }
                 Text(
-                    text = "版本：${pkg.version}",
+                    text = "${s.pkgVersion}: ${pkg.version}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -268,7 +277,7 @@ private fun PackageCard(
                 IconButton(onClick = onToggle) {
                     Icon(
                         imageVector = if (pkg.isRunning) DsmgrIcons.Stop else DsmgrIcons.Play,
-                        contentDescription = if (pkg.isRunning) "停用" else "启动",
+                        contentDescription = if (pkg.isRunning) s.pkgStop else s.pkgStart,
                     )
                 }
             }

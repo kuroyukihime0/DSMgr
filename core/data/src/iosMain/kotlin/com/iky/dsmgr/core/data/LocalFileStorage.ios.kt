@@ -10,6 +10,7 @@ import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
 import platform.Foundation.create
+import platform.Foundation.fileHandleForWritingAtPath
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.Default
 
@@ -39,16 +40,18 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
             val data = buffer.usePinned { pinned ->
                 NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
             }
-            handle.writeData(data)
+            if (!handle.writeData(data, error = null)) {
+                error("Failed to write chunk to file: $filePath")
+            }
         }
 
         override fun commit(): String {
-            handle.closeFile()
+            handle.closeAndReturnError(null)
             return filePath
         }
 
         override fun abort() {
-            runCatching { handle.closeFile() }
+            runCatching { handle.closeAndReturnError(null) }
             runCatching { fileManager.removeItemAtPath(filePath, error = null) }
         }
     }

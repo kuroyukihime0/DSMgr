@@ -38,18 +38,19 @@ import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class DownloadFilter(val label: String) {
-    ALL("全部"),
-    ACTIVE("下载中"),
-    PAUSED("已暂停"),
-    FINISHED("已完成"),
+private enum class DownloadFilter {
+    ALL,
+    ACTIVE,
+    PAUSED,
+    FINISHED,
 }
 
 @Composable
@@ -57,6 +58,7 @@ fun DownloadStationScreen(
     modifier: Modifier = Modifier,
     repository: DownloadStationRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
@@ -78,8 +80,8 @@ fun DownloadStationScreen(
                 }
                 is DsmResult.Failure -> {
                     errorText = when (result.error) {
-                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Download Station 套件"
-                        else -> "加载下载任务失败：${result.error.toLocalizedMessage()}"
+                        is DsmError.ApiUnsupported -> s.dlUnsupported
+                        else -> s.dlLoadFailed(s.errorMessage(result.error))
                     }
                 }
             }
@@ -114,16 +116,16 @@ fun DownloadStationScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("下载中心", style = MaterialTheme.typography.headlineSmall)
+                Text(s.dlTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Download Station (${tasks.size} 个任务)",
+                    s.dlSubtitle(tasks.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { showCreateDialog = true }) {
-                    Icon(DsmgrIcons.Add, contentDescription = "新增下载任务")
+                    Icon(DsmgrIcons.Add, contentDescription = s.dlCreateTitle)
                 }
                 IconButton(
                     onClick = { scope.launch { reload() } },
@@ -132,7 +134,7 @@ fun DownloadStationScreen(
                     if (isLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(DsmgrIcons.Refresh, contentDescription = "刷新任务")
+                        Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                     }
                 }
             }
@@ -140,10 +142,16 @@ fun DownloadStationScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DownloadFilter.entries.forEach { option ->
+                val label = when (option) {
+                    DownloadFilter.ALL -> s.commonAll
+                    DownloadFilter.ACTIVE -> s.dlFilterActive
+                    DownloadFilter.PAUSED -> s.dlFilterPaused
+                    DownloadFilter.FINISHED -> s.dlFilterFinished
+                }
                 FilterChip(
                     selected = filter == option,
                     onClick = { filter = option },
-                    label = { Text(option.label) },
+                    label = { Text(label) },
                 )
             }
         }
@@ -170,7 +178,7 @@ fun DownloadStationScreen(
 
                 filtered.isEmpty() -> {
                     Text(
-                        text = "暂无下载任务",
+                        text = s.dlEmpty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
@@ -185,6 +193,7 @@ fun DownloadStationScreen(
                         items(filtered, key = { it.id }) { task ->
                             DownloadTaskCard(
                                 task = task,
+                                s = s,
                                 isBusy = task.id in busyTaskIds,
                                 onPauseResume = {
                                     if (task.id in busyTaskIds) return@DownloadTaskCard
@@ -198,7 +207,7 @@ fun DownloadStationScreen(
                                             }
                                             when (res) {
                                                 is DsmResult.Success -> reload()
-                                                is DsmResult.Failure -> errorText = "操作失败：${res.error.toLocalizedMessage()}"
+                                                is DsmResult.Failure -> errorText = s.dlOpFailed(s.errorMessage(res.error))
                                             }
                                         } finally {
                                             busyTaskIds = busyTaskIds - task.id
@@ -216,13 +225,14 @@ fun DownloadStationScreen(
 
     if (showCreateDialog) {
         CreateDownloadDialog(
+            s = s,
             onDismiss = { showCreateDialog = false },
             onCreate = { uri, dest ->
                 showCreateDialog = false
                 scope.launch {
                     when (val res = repository.createTask(uri, dest)) {
                         is DsmResult.Success -> reload()
-                        is DsmResult.Failure -> errorText = "创建任务失败：${res.error.toLocalizedMessage()}"
+                        is DsmResult.Failure -> errorText = s.dlCreateFailed(s.errorMessage(res.error))
                     }
                 }
             },
@@ -232,8 +242,8 @@ fun DownloadStationScreen(
     deletingTask?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingTask = null },
-            title = { Text("删除下载任务") },
-            text = { Text("确定要从 Download Station 删除「${target.title}」吗？") },
+            title = { Text(s.dlDeleteTitle) },
+            text = { Text(s.dlDeleteConfirm(target.title)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -241,16 +251,16 @@ fun DownloadStationScreen(
                         scope.launch {
                             when (val res = repository.delete(target.id)) {
                                 is DsmResult.Success -> reload()
-                                is DsmResult.Failure -> errorText = "删除失败：${res.error.toLocalizedMessage()}"
+                                is DsmResult.Failure -> errorText = s.dlDeleteFailed(s.errorMessage(res.error))
                             }
                         }
                     },
                 ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
+                    Text(s.commonDelete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingTask = null }) { Text("取消") }
+                TextButton(onClick = { deletingTask = null }) { Text(s.commonCancel) }
             },
         )
     }
@@ -259,6 +269,7 @@ fun DownloadStationScreen(
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTask,
+    s: DsmgrStrings,
     isBusy: Boolean,
     onPauseResume: () -> Unit,
     onDelete: () -> Unit,
@@ -283,7 +294,7 @@ private fun DownloadTaskCard(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
-                        text = task.status.ifBlank { "unknown" },
+                        text = task.status.ifBlank { s.commonUnknown },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -324,12 +335,12 @@ private fun DownloadTaskCard(
                             IconButton(onClick = onPauseResume) {
                                 Icon(
                                     imageVector = if (task.isPaused) DsmgrIcons.Play else DsmgrIcons.Pause,
-                                    contentDescription = if (task.isPaused) "恢复" else "暂停",
+                                    contentDescription = if (task.isPaused) s.dlResume else s.dlPause,
                                 )
                             }
                         }
                         IconButton(onClick = onDelete) {
-                            Icon(DsmgrIcons.Delete, contentDescription = "删除")
+                            Icon(DsmgrIcons.Delete, contentDescription = s.commonDelete)
                         }
                     }
                 }
@@ -340,6 +351,7 @@ private fun DownloadTaskCard(
 
 @Composable
 private fun CreateDownloadDialog(
+    s: DsmgrStrings,
     onDismiss: () -> Unit,
     onCreate: (uri: String, destination: String?) -> Unit,
 ) {
@@ -348,13 +360,13 @@ private fun CreateDownloadDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("新增下载任务") },
+        title = { Text(s.dlCreateTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = uri,
                     onValueChange = { uri = it },
-                    label = { Text("下载链接") },
+                    label = { Text(s.dlLinkLabel) },
                     placeholder = { Text("magnet:? / http:// / https://") },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth(),
@@ -362,8 +374,8 @@ private fun CreateDownloadDialog(
                 OutlinedTextField(
                     value = destination,
                     onValueChange = { destination = it },
-                    label = { Text("保存目录（可选）") },
-                    placeholder = { Text("留空使用默认下载目录") },
+                    label = { Text(s.dlDestLabel) },
+                    placeholder = { Text(s.dlDestPlaceholder) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -374,11 +386,11 @@ private fun CreateDownloadDialog(
                 onClick = { onCreate(uri.trim(), destination.trim().ifBlank { null }) },
                 enabled = uri.isNotBlank(),
             ) {
-                Text("添加")
+                Text(s.commonAdd)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(s.commonCancel) }
         },
     )
 }

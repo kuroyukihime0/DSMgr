@@ -44,18 +44,19 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
-import com.iky.dsmgr.core.model.toLocalizedMessage
 import com.iky.dsmgr.core.ui.components.ChartSeries
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
+import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-private enum class DashboardTab(val label: String) {
-    OVERVIEW("系统概览"),
-    MONITOR("实时图表与进程"),
+private enum class DashboardTab {
+    OVERVIEW,
+    MONITOR,
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -65,6 +66,7 @@ fun DashboardScreen(
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
+    val s = strings
     val session by authRepository.activeSession.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -94,7 +96,7 @@ fun DashboardScreen(
                     }
                 }
                 is DsmResult.Failure -> {
-                    errorText = "刷新失败：${result.error.toLocalizedMessage()}"
+                    errorText = s.dashRefreshFailed(s.errorMessage(result.error))
                 }
             }
             if (includeProcesses) {
@@ -128,9 +130,9 @@ fun DashboardScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("控制台", style = MaterialTheme.typography.headlineSmall)
+                Text(s.dashTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "每 3 秒实时采样",
+                    text = s.dashPollingSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -142,17 +144,18 @@ fun DashboardScreen(
                 if (isRefreshing) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "立即刷新")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
 
         PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
             DashboardTab.entries.forEach { tab ->
+                val label = if (tab == DashboardTab.OVERVIEW) s.dashTabOverview else s.dashTabMonitor
                 Tab(
                     selected = selectedTab == tab,
                     onClick = { selectedTab = tab },
-                    text = { Text(tab.label) },
+                    text = { Text(label) },
                 )
             }
         }
@@ -190,14 +193,14 @@ fun DashboardScreen(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = "${active.profile.displayEndpoint}  |  用户：${active.profile.username}",
+                                text = "${active.profile.displayEndpoint}  |  ${s.commonUser}: ${active.profile.username}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             activeSystem?.let { info ->
-                                val tempText = info.temperature?.let { "${it}°C" } ?: "未知"
+                                val tempText = info.temperature?.let { "${it}°C" } ?: s.commonUnknown
                                 Text(
-                                    text = "内存：${info.ramMb} MB  |  温度：$tempText  |  运行时间：${formatUptime(info.uptimeSeconds)}",
+                                    text = s.dashSystemSummary(info.ramMb, tempText, formatUptime(info.uptimeSeconds, s)),
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -206,17 +209,17 @@ fun DashboardScreen(
                 }
 
                 snapshot?.utilization?.let { util ->
-                    UtilizationCard(util)
+                    UtilizationCard(util, s)
                 }
 
                 val volumes = snapshot?.volumes.orEmpty()
                 if (volumes.isNotEmpty()) {
-                    StorageCard(volumes)
+                    StorageCard(volumes, s)
                 }
 
                 val connections = snapshot?.connections.orEmpty()
                 if (connections.isNotEmpty()) {
-                    ConnectionsCard(connections)
+                    ConnectionsCard(connections, s)
                 }
 
                 session?.capabilities?.let { caps ->
@@ -230,7 +233,7 @@ fun DashboardScreen(
                         if (caps.hasPhotos) add("Synology Photos")
                     }
                     if (detectedFeatures.isNotEmpty()) {
-                        Text("已探测到的套件能力", style = MaterialTheme.typography.titleSmall)
+                        Text(s.dashDetectedCapabilities, style = MaterialTheme.typography.titleSmall)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -253,7 +256,7 @@ fun DashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("CPU 与内存实时趋势", style = MaterialTheme.typography.titleMedium)
+                            Text(s.dashCpuMemTrend, style = MaterialTheme.typography.titleMedium)
                             val cpuNow = snapshot?.utilization?.cpuTotalPercent ?: 0
                             val memNow = snapshot?.utilization?.memoryUsagePercent ?: 0
                             Text(
@@ -282,7 +285,7 @@ fun DashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("网络实时吞吐", style = MaterialTheme.typography.titleMedium)
+                            Text(s.dashNetworkThroughput, style = MaterialTheme.typography.titleMedium)
                             val rxNow = snapshot?.utilization?.networkRxBytesPerSec ?: 0L
                             val txNow = snapshot?.utilization?.networkTxBytesPerSec ?: 0L
                             Text(
@@ -306,10 +309,10 @@ fun DashboardScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("任务管理器 (Top 15 进程)", style = MaterialTheme.typography.titleMedium)
+                        Text(s.dashTaskManagerTitle, style = MaterialTheme.typography.titleMedium)
                         if (processes.isEmpty()) {
                             Text(
-                                "正在采集进程信息...",
+                                s.dashLoadingProcesses,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -324,7 +327,7 @@ fun DashboardScreen(
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(proc.command, style = MaterialTheme.typography.bodyMedium)
                                         Text(
-                                            "PID ${proc.pid} · 状态 ${proc.status}",
+                                            s.dashProcessMeta(proc.pid, proc.status),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -344,7 +347,7 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun UtilizationCard(util: SystemUtilization) {
+private fun UtilizationCard(util: SystemUtilization, s: DsmgrStrings) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -355,17 +358,17 @@ private fun UtilizationCard(util: SystemUtilization) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(DsmgrIcons.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("资源监控", style = MaterialTheme.typography.titleMedium)
+                Text(s.dashResourceMonitor, style = MaterialTheme.typography.titleMedium)
             }
 
             MetricProgressRow(
-                label = "CPU 占用",
-                detail = "${util.cpuTotalPercent}%（用户 ${util.cpuUserPercent}% / 系统 ${util.cpuSystemPercent}%）",
+                label = s.dashCpuUsage,
+                detail = s.dashCpuDetail(util.cpuTotalPercent, util.cpuUserPercent, util.cpuSystemPercent),
                 progress = util.cpuTotalPercent / 100f,
             )
 
             MetricProgressRow(
-                label = "内存占用",
+                label = s.dashMemoryUsage,
                 detail = "${util.memoryUsagePercent}%",
                 progress = util.memoryUsagePercent / 100f,
             )
@@ -375,11 +378,11 @@ private fun UtilizationCard(util: SystemUtilization) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    "下载速率：${formatRate(util.networkRxBytesPerSec)}",
+                    "${s.dashDownloadRate}: ${formatRate(util.networkRxBytesPerSec)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
-                    "上传速率：${formatRate(util.networkTxBytesPerSec)}",
+                    "${s.dashUploadRate}: ${formatRate(util.networkTxBytesPerSec)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -388,7 +391,7 @@ private fun UtilizationCard(util: SystemUtilization) {
 }
 
 @Composable
-private fun StorageCard(volumes: List<StorageVolumeInfo>) {
+private fun StorageCard(volumes: List<StorageVolumeInfo>, s: DsmgrStrings) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -399,7 +402,7 @@ private fun StorageCard(volumes: List<StorageVolumeInfo>) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(DsmgrIcons.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("存储空间", style = MaterialTheme.typography.titleMedium)
+                Text(s.dashStorageSpace, style = MaterialTheme.typography.titleMedium)
             }
 
             volumes.forEachIndexed { index, volume ->
@@ -416,7 +419,7 @@ private fun StorageCard(volumes: List<StorageVolumeInfo>) {
 }
 
 @Composable
-private fun ConnectionsCard(connections: List<ConnectedUser>) {
+private fun ConnectionsCard(connections: List<ConnectedUser>, s: DsmgrStrings) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -427,7 +430,7 @@ private fun ConnectionsCard(connections: List<ConnectedUser>) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(DsmgrIcons.People, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("当前连接用户 (${connections.size})", style = MaterialTheme.typography.titleMedium)
+                Text(s.dashActiveConnections(connections.size), style = MaterialTheme.typography.titleMedium)
             }
 
             connections.take(8).forEachIndexed { index, user ->
@@ -473,15 +476,15 @@ private fun MetricProgressRow(
     }
 }
 
-private fun formatUptime(seconds: Long): String {
-    if (seconds <= 0) return "未知"
+private fun formatUptime(seconds: Long, s: DsmgrStrings): String {
+    if (seconds <= 0) return s.commonUnknown
     val days = seconds / 86_400
     val hours = (seconds % 86_400) / 3_600
     val minutes = (seconds % 3_600) / 60
     return when {
-        days > 0 -> "${days}天 ${hours}小时"
-        hours > 0 -> "${hours}小时 ${minutes}分钟"
-        else -> "${minutes}分钟"
+        days > 0 -> s.dashUptimeDaysHours(days, hours)
+        hours > 0 -> s.dashUptimeHoursMins(hours, minutes)
+        else -> s.dashUptimeMins(minutes)
     }
 }
 

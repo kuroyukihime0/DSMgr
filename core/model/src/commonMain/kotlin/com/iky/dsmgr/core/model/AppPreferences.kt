@@ -9,6 +9,39 @@ enum class AppThemeMode(val label: String) {
     DARK("暗色"),
 }
 
+@Serializable
+enum class AppLanguage(val nativeLabel: String) {
+    SYSTEM("System"),
+    ZH_HANS("简体中文"),
+    ZH_HANT("繁體中文"),
+    EN("English"),
+    ES("Español"),
+    DE("Deutsch"),
+}
+
+fun resolveLanguageTag(rawTag: String?): AppLanguage {
+    val tag = rawTag?.trim()?.replace('_', '-')?.lowercase().orEmpty()
+    if (tag.isEmpty()) return AppLanguage.EN
+    return when {
+        tag.startsWith("zh") -> {
+            if (
+                tag.contains("hant") ||
+                tag.contains("-tw") ||
+                tag.contains("-hk") ||
+                tag.contains("-mo")
+            ) {
+                AppLanguage.ZH_HANT
+            } else {
+                AppLanguage.ZH_HANS
+            }
+        }
+        tag.startsWith("es") -> AppLanguage.ES
+        tag.startsWith("de") -> AppLanguage.DE
+        tag.startsWith("en") -> AppLanguage.EN
+        else -> AppLanguage.EN
+    }
+}
+
 enum class TransferDirection {
     DOWNLOAD,
     UPLOAD,

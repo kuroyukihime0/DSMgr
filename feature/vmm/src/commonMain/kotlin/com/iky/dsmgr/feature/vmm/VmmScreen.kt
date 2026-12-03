@@ -36,7 +36,7 @@ import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.VmmGuest
-import com.iky.dsmgr.core.model.toLocalizedMessage
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -46,6 +46,7 @@ fun VmmScreen(
     modifier: Modifier = Modifier,
     vmmRepository: VmmRepository = koinInject(),
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
 
     var guests by remember { mutableStateOf<List<VmmGuest>>(emptyList()) }
@@ -64,8 +65,8 @@ fun VmmScreen(
                 }
                 is DsmResult.Failure -> {
                     errorText = when (result.error) {
-                        is DsmError.ApiUnsupported -> "目标 NAS 未安装或未启用 Virtual Machine Manager 套件"
-                        else -> "加载虚拟机列表失败：${result.error.toLocalizedMessage()}"
+                        is DsmError.ApiUnsupported -> s.vmmUnsupported
+                        else -> s.vmmLoadFailed(s.errorMessage(result.error))
                     }
                 }
             }
@@ -81,7 +82,7 @@ fun VmmScreen(
             try {
                 when (val res = action()) {
                     is DsmResult.Success -> reload()
-                    is DsmResult.Failure -> errorText = "${label}「${guest.name}」失败：${res.error.toLocalizedMessage()}"
+                    is DsmResult.Failure -> errorText = s.vmmActionFailed(label, guest.name, s.errorMessage(res.error))
                 }
             } finally {
                 busyGuestIds = busyGuestIds - guest.id
@@ -103,9 +104,9 @@ fun VmmScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("虚拟机管理 (VMM)", style = MaterialTheme.typography.headlineSmall)
+                Text(s.vmmTitle, style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "${guests.count { it.isRunning }}/${guests.size} 运行中",
+                    s.vmmSubtitle(guests.count { it.isRunning }, guests.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -117,7 +118,7 @@ fun VmmScreen(
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = "刷新")
+                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
                 }
             }
         }
@@ -144,7 +145,7 @@ fun VmmScreen(
 
                 guests.isEmpty() -> {
                     Text(
-                        text = "暂无虚拟机",
+                        text = s.vmmEmpty,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),
@@ -177,7 +178,7 @@ fun VmmScreen(
                                             },
                                         ) {
                                             Text(
-                                                text = if (guest.isRunning) "运行中" else guest.status,
+                                                text = if (guest.isRunning) s.commonRunning else guest.status,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                             )
@@ -185,7 +186,7 @@ fun VmmScreen(
                                     }
 
                                     Text(
-                                        text = "配置：${guest.vcpuCount} vCPU  |  ${guest.vramMb} MB 内存",
+                                        text = s.vmmSpec(guest.vcpuCount, guest.vramMb),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -198,15 +199,15 @@ fun VmmScreen(
                                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                         } else if (guest.isRunning) {
                                             OutlinedButton(
-                                                onClick = { runGuestAction(guest, "关机") { vmmRepository.shutdown(guest.id) } },
-                                            ) { Text("关机") }
+                                                onClick = { runGuestAction(guest, s.vmmShutdown) { vmmRepository.shutdown(guest.id) } },
+                                            ) { Text(s.vmmShutdown) }
                                             OutlinedButton(
                                                 onClick = { forceOffTarget = guest },
-                                            ) { Text("强制断电") }
+                                            ) { Text(s.vmmForceOff) }
                                         } else {
                                             OutlinedButton(
-                                                onClick = { runGuestAction(guest, "开机") { vmmRepository.powerOn(guest.id) } },
-                                            ) { Text("开机") }
+                                                onClick = { runGuestAction(guest, s.vmmPowerOn) { vmmRepository.powerOn(guest.id) } },
+                                            ) { Text(s.vmmPowerOn) }
                                         }
                                     }
                                 }
@@ -221,20 +222,20 @@ fun VmmScreen(
     forceOffTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { forceOffTarget = null },
-            title = { Text("确认强制断电") },
-            text = { Text("确定要对虚拟机「${target.name}」执行强制断电吗？未保存的数据可能丢失。") },
+            title = { Text(s.vmmForceOffTitle) },
+            text = { Text(s.vmmForceOffConfirm(target.name)) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         forceOffTarget = null
-                        runGuestAction(target, "强制断电") { vmmRepository.forcePowerOff(target.id) }
+                        runGuestAction(target, s.vmmForceOff) { vmmRepository.forcePowerOff(target.id) }
                     },
                 ) {
-                    Text("确认断电", color = MaterialTheme.colorScheme.error)
+                    Text(s.vmmConfirmForceOff, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { forceOffTarget = null }) { Text("取消") }
+                TextButton(onClick = { forceOffTarget = null }) { Text(s.commonCancel) }
             },
         )
     }
