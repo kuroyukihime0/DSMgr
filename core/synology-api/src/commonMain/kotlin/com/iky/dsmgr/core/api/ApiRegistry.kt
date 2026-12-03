@@ -41,6 +41,11 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val SystemProcess = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.System.Process"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val StorageOverview = object : SynoApiSpec {
         override val apiName = "SYNO.Storage.CGI.Storage"
         override val minSupportedVersion = 1
