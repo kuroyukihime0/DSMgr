@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -173,6 +174,7 @@ class DownloadStationApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "Download Station request failed: $apiName", t))
     }
 }

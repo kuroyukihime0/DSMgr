@@ -94,7 +94,11 @@ object SynoErrorMapper {
         return when (code) {
             102, 103, 104 -> DsmError.ApiUnsupported(apiName)
             105, 106, 107, 119 -> DsmError.SessionExpired(code)
-            403 -> DsmError.TwoFactorRequired(parseTwoFactorType(payload.errors))
+            403 -> if (apiName == CoreApiSpecs.Auth.apiName) {
+                DsmError.TwoFactorRequired(parseTwoFactorType(payload.errors))
+            } else {
+                DsmError.PermissionDenied(code)
+            }
             400, 401, 402, 404, 407, 408, 409, 410 -> DsmError.PermissionDenied(code)
             else -> DsmError.ServerError(code, payload.errors?.toString())
         }

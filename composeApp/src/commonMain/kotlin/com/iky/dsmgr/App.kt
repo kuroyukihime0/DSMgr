@@ -41,8 +41,18 @@ import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import com.iky.dsmgr.feature.storage.StorageScreen
 import com.iky.dsmgr.feature.vmm.VmmScreen
-import org.koin.compose.KoinApplication
+import org.koin.compose.KoinContext
 import org.koin.compose.koinInject
+import org.koin.core.context.GlobalContext
+import org.koin.core.context.startKoin
+
+fun initDsmgrKoin() {
+    if (GlobalContext.getOrNull() == null) {
+        startKoin {
+            modules(coreDataModule)
+        }
+    }
+}
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     Dashboard("控制台", DsmgrIcons.Dashboard),
@@ -59,9 +69,8 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun DsmgrApp() {
-    KoinApplication(application = {
-        modules(coreDataModule)
-    }) {
+    initDsmgrKoin()
+    KoinContext {
         ThemedRoot()
     }
 }

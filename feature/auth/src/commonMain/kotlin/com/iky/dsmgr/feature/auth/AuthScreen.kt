@@ -89,7 +89,13 @@ fun AuthScreen(
             when (result) {
                 is DsmResult.Success -> Unit
                 is DsmResult.Failure -> {
-                    host = profile.host
+                    if (!profile.quickConnectId.isNullOrBlank()) {
+                        useQuickConnect = true
+                        quickConnectId = profile.quickConnectId.orEmpty()
+                    } else {
+                        useQuickConnect = false
+                        host = profile.host
+                    }
                     portText = profile.port.toString()
                     useHttps = profile.useHttps
                     trustSelfSigned = profile.sslPolicy == SslPolicy.TRUST_ALL
@@ -215,7 +221,7 @@ fun AuthScreen(
                                             style = MaterialTheme.typography.bodyLarge,
                                         )
                                         Text(
-                                            text = "${profile.baseUrl} · ${profile.username}",
+                                            text = "${profile.displayEndpoint} · ${profile.username}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

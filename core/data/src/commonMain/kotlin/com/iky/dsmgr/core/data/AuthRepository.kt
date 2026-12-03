@@ -11,9 +11,15 @@ import com.iky.dsmgr.core.network.createPlatformHttpClient
 import com.iky.dsmgr.core.security.NasProfileStore
 import com.iky.dsmgr.core.security.SavedCredentials
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface AuthRepository {
     val activeSession: StateFlow<AuthSession?>
@@ -35,21 +41,32 @@ class DefaultAuthRepository(
     private val _savedProfiles = MutableStateFlow(profileStore.loadProfiles())
     override val savedProfiles: StateFlow<List<NasProfile>> = _savedProfiles.asStateFlow()
 
+    private val sessionMutex = Mutex()
     private var currentHttpClient: HttpClient? = null
 
     override var activeClient: SynologyApiClient? = null
         private set
 
     override suspend fun login(request: LoginRequest): DsmResult<AuthSession> {
-        val resolvedBaseUrl = if (!request.quickConnectId.isNullOrBlank()) {
+        val cleanQuickConnectId = request.quickConnectId?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedBaseUrl = if (cleanQuickConnectId != null) {
             val probeClient = createPlatformHttpClient(sslPolicy = request.sslPolicy)
             try {
-                when (val qcRes = QuickConnectResolver(probeClient).resolve(request.quickConnectId.orEmpty(), request.useHttps)) {
+                when (val qcRes = QuickConnectResolver(probeClient).resolve(cleanQuickConnectId, request.useHttps)) {
                     is DsmResult.Failure -> return qcRes
                     is DsmResult.Success -> {
-                        qcRes.data.candidateBaseUrls.firstOrNull { candidate ->
-                            SynologyApiClient(candidate, probeClient).fetchApiInfo() is DsmResult.Success
-                        } ?: qcRes.data.candidateBaseUrls.first()
+                        val candidates = qcRes.data.candidateBaseUrls
+                        val reachable = coroutineScope {
+                            candidates.map { candidate ->
+                                async {
+                                    val ok = withTimeoutOrNull(4_000L) {
+                                        SynologyApiClient(candidate, probeClient).fetchApiInfo() is DsmResult.Success
+                                    } == true
+                                    candidate to ok
+                                }
+                            }.awaitAll()
+                        }
+                        reachable.firstOrNull { it.second }?.first ?: candidates.first()
                     }
                 }
             } finally {
@@ -59,12 +76,12 @@ class DefaultAuthRepository(
             request.baseUrl
         }
 
-        val profileHost = if (!request.quickConnectId.isNullOrBlank()) {
-            request.quickConnectId.orEmpty().trim()
+        val profileHost = cleanQuickConnectId ?: request.host.trim()
+        val profileId = if (cleanQuickConnectId != null) {
+            buildProfileId("qc:$cleanQuickConnectId", request.port, request.username)
         } else {
-            request.host.trim()
+            buildProfileId(profileHost, request.port, request.username)
         }
-        val profileId = buildProfileId(profileHost, request.port, request.username)
         val cachedCreds = profileStore.loadCredentials(profileId)
         val effectiveDeviceId = request.deviceId ?: cachedCreds?.deviceId
 
@@ -103,29 +120,17 @@ class DefaultAuthRepository(
             is DsmResult.Failure -> null
         }
 
-        currentHttpClient?.close()
-        currentHttpClient = httpClient
-        activeClient = client
-
         val profile = NasProfile(
             id = profileId,
-            name = systemInfo?.model ?: request.host.trim(),
-            host = request.host.trim(),
+            name = systemInfo?.model ?: profileHost,
+            host = profileHost,
             port = request.port,
             useHttps = request.useHttps,
             sslPolicy = request.sslPolicy,
             username = request.username.trim(),
             dsmVersion = systemInfo?.versionString,
             model = systemInfo?.model,
-        )
-
-        _savedProfiles.value = profileStore.saveProfile(profile)
-        profileStore.saveCredentials(
-            profileId = profileId,
-            credentials = SavedCredentials(
-                password = request.password,
-                deviceId = loginOutcome.deviceId ?: effectiveDeviceId,
-            ),
+            quickConnectId = cleanQuickConnectId,
         )
 
         val session = AuthSession(
@@ -136,7 +141,21 @@ class DefaultAuthRepository(
             systemInfo = systemInfo,
             capabilities = client.capabilities,
         )
-        _activeSession.value = session
+
+        sessionMutex.withLock {
+            currentHttpClient?.close()
+            currentHttpClient = httpClient
+            activeClient = client
+            _savedProfiles.value = profileStore.saveProfile(profile)
+            profileStore.saveCredentials(
+                profileId = profileId,
+                credentials = SavedCredentials(
+                    password = request.password,
+                    deviceId = loginOutcome.deviceId ?: effectiveDeviceId,
+                ),
+            )
+            _activeSession.value = session
+        }
         return DsmResult.Success(session)
     }
 
@@ -160,6 +179,7 @@ class DefaultAuthRepository(
                 otpCode = otpCode,
                 deviceId = creds.deviceId,
                 rememberDevice = true,
+                quickConnectId = profile.quickConnectId,
             ),
         )
     }
@@ -169,11 +189,13 @@ class DefaultAuthRepository(
     }
 
     override suspend fun logout() {
-        runCatching { activeClient?.logout() }
-        currentHttpClient?.close()
-        currentHttpClient = null
-        activeClient = null
-        _activeSession.value = null
+        sessionMutex.withLock {
+            runCatching { activeClient?.logout() }
+            currentHttpClient?.close()
+            currentHttpClient = null
+            activeClient = null
+            _activeSession.value = null
+        }
     }
 
     private fun buildProfileId(host: String, port: Int, username: String): String =

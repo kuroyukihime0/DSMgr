@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -51,6 +52,7 @@ class ResourceMonitorApi(
                 DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             DsmResult.Failure(DsmError.Network(t.message ?: "Failed to list processes", t))
         }
     }

@@ -166,4 +166,14 @@ class SynologyApiClientTest {
         assertTrue(compoundSuccess.data[0].success)
         assertEquals(105, compoundSuccess.data[1].error?.code)
     }
+
+    @Test
+    fun mapsCode403AsPermissionDeniedForNonAuthApis() {
+        val authErr = SynoErrorMapper.map(CoreApiSpecs.Auth.apiName, SynoErrorPayload(403))
+        assertIs<DsmError.TwoFactorRequired>(authErr)
+
+        val fileErr = SynoErrorMapper.map(CoreApiSpecs.FileStationList.apiName, SynoErrorPayload(403))
+        val denied = assertIs<DsmError.PermissionDenied>(fileErr)
+        assertEquals(403, denied.code)
+    }
 }

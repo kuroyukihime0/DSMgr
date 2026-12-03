@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -36,15 +37,18 @@ class LogCenterApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreSyslogLog.apiName))
 
         return try {
+            val params = buildMap {
+                put("offset", "0")
+                put("limit", limit.toString())
+                if (endpoint.apiName == CoreApiSpecs.CoreSyslogLog.apiName) {
+                    put("target", "LOCAL")
+                    put("logtype", "system")
+                }
+            }
             val raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = "list",
-                extraParams = mapOf(
-                    "offset" to "0",
-                    "limit" to limit.toString(),
-                    "target" to "LOCAL",
-                    "logtype" to "system",
-                ),
+                extraParams = params,
             )
             val envelope = DsmJson.decodeFromString(
                 SynoEnvelope.serializer(LogListDataDto.serializer()),
@@ -66,6 +70,7 @@ class LogCenterApi(
                 DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             DsmResult.Failure(DsmError.Network(t.message ?: "Log Center request failed", t))
         }
     }

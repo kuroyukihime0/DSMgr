@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
 import com.iky.dsmgr.core.model.SshSettings
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -28,6 +29,13 @@ private data class TaskListDataDto(
 )
 
 @Serializable
+private data class ShareAdditionalDto(
+    @SerialName("enable_recycle_bin")
+    val enableRecycleBin: Boolean? = null,
+    val encryption: Int? = null,
+)
+
+@Serializable
 private data class ShareItemDto(
     val name: String = "",
     @SerialName("vol_path")
@@ -36,6 +44,7 @@ private data class ShareItemDto(
     @SerialName("enable_recycle_bin")
     val enableRecycleBin: Boolean = false,
     val encryption: Int = 0,
+    val additional: ShareAdditionalDto? = null,
 )
 
 @Serializable
@@ -153,12 +162,14 @@ class ControlPanelApi(
             if (envelope.success && envelope.data != null) {
                 DsmResult.Success(
                     envelope.data.shares.map {
+                        val recycleBin = it.additional?.enableRecycleBin ?: it.enableRecycleBin
+                        val encryptionState = it.additional?.encryption ?: it.encryption
                         SharedFolderInfo(
                             name = it.name,
                             volPath = it.volPath,
                             description = it.desc,
-                            enableRecycleBin = it.enableRecycleBin,
-                            isEncrypted = it.encryption > 0,
+                            enableRecycleBin = recycleBin,
+                            isEncrypted = encryptionState > 0,
                         )
                     },
                 )
@@ -230,7 +241,11 @@ class ControlPanelApi(
         }
     }
 
-    suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit> {
+    suspend fun setSshSettings(
+        enabled: Boolean,
+        port: Int,
+        enableTelnet: Boolean = false,
+    ): DsmResult<Unit> {
         val endpoint = client.registry.resolve(CoreApiSpecs.CoreTerminal)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CoreTerminal.apiName))
 
@@ -239,6 +254,7 @@ class ControlPanelApi(
                 endpoint = endpoint,
                 method = "set",
                 extraParams = mapOf(
+                    "enable_telnet" to enableTelnet.toString(),
                     "enable_ssh" to enabled.toString(),
                     "ssh_port" to port.toString(),
                 ),
@@ -265,6 +281,7 @@ class ControlPanelApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "Control Panel request failed: $apiName", t))
     }
 }
