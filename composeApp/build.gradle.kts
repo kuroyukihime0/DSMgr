@@ -71,8 +71,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 7
-        versionName = "0.3.4"
+        versionCode = 8
+        versionName = "0.4.0"
     }
 
     packaging {
@@ -113,7 +113,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.3.4"
+            packageVersion = "1.4.0"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(
@@ -127,6 +127,13 @@ compose.desktop {
 
             macOS {
                 bundleID = "com.iky.dsmgr"
+                iconFile.set(project.file("src/desktopMain/resources/icon.icns"))
+            }
+            windows {
+                iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/desktopMain/resources/icon.png"))
             }
         }
     }

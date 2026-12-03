@@ -321,6 +321,16 @@ interface DsmgrStrings {
     val updateInstallerLaunched: String
     val updateInstallFailed: (String) -> String
 
+    val tabOps: String
+    val opsHubSubtitle: String
+    val opsGroupCompute: String
+    val opsGroupStorage: String
+    val opsGroupSystem: String
+    val opsSwitchTool: String
+    val opsQuickLaunch: String
+    val opsToolDockerDesc: String
+    val opsToolDownloadsDesc: String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

@@ -300,4 +300,14 @@ object StringsDe : DsmgrStrings {
     override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "Wird heruntergeladen ($pct%)..." else "Wird heruntergeladen..." }
     override val updateInstallerLaunched = "Download abgeschlossen. Installer gestartet."
     override val updateInstallFailed: (String) -> String = { "Update fehlgeschlagen: $it" }
+
+    override val tabOps = "Ops-Hub"
+    override val opsHubSubtitle = "Compute, Speicher & Systembetrieb"
+    override val opsGroupCompute = "Compute & Virtualisierung"
+    override val opsGroupStorage = "Speicher & Downloads"
+    override val opsGroupSystem = "System & Pakete"
+    override val opsSwitchTool = "Tool wechseln"
+    override val opsQuickLaunch = "Schnellzugriff"
+    override val opsToolDockerDesc = "Container & Images verwalten"
+    override val opsToolDownloadsDesc = "BT / HTTP-Aufgaben & Warteschlange"
 }

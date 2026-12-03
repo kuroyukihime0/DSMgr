@@ -300,4 +300,14 @@ object StringsEn : DsmgrStrings {
     override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "Downloading update ($pct%)..." else "Downloading update..." }
     override val updateInstallerLaunched = "Download complete. System installer launched."
     override val updateInstallFailed: (String) -> String = { "Update failed: $it" }
+
+    override val tabOps = "Ops Hub"
+    override val opsHubSubtitle = "Compute, storage & system operations"
+    override val opsGroupCompute = "Compute & Virtualization"
+    override val opsGroupStorage = "Storage & Transfers"
+    override val opsGroupSystem = "System & Packages"
+    override val opsSwitchTool = "Switch tool"
+    override val opsQuickLaunch = "Quick Ops Tools"
+    override val opsToolDockerDesc = "Manage containers, images & runtime"
+    override val opsToolDownloadsDesc = "BT / HTTP tasks & download queue"
 }

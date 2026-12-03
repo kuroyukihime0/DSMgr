@@ -300,4 +300,14 @@ object StringsZhHans : DsmgrStrings {
     override val updateDownloading: (Int?) -> String = { pct -> if (pct != null) "正在下载安装包 ($pct%)..." else "正在下载安装包..." }
     override val updateInstallerLaunched = "安装包下载完成，已拉起系统安装程序"
     override val updateInstallFailed: (String) -> String = { "更新失败：$it" }
+
+    override val tabOps = "运维台"
+    override val opsHubSubtitle = "计算、存储与系统运维中心"
+    override val opsGroupCompute = "计算与虚拟化"
+    override val opsGroupStorage = "存储与传输"
+    override val opsGroupSystem = "系统与套件"
+    override val opsSwitchTool = "切换工具"
+    override val opsQuickLaunch = "运维快捷入口"
+    override val opsToolDockerDesc = "管理容器、镜像与运行状态"
+    override val opsToolDownloadsDesc = "BT / HTTP 任务与下载队列"
 }

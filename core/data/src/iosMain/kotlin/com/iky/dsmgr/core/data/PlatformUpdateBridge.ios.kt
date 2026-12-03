@@ -13,7 +13,7 @@ actual fun currentPlatform(): AppPlatform = AppPlatform.IOS
 actual fun currentAppVersion(): String =
     (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
         ?.takeIf { it.isNotBlank() }
-        ?: "0.3.4"
+        ?: "0.4.0"
 
 actual fun currentEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E40AF"/>
+      <stop offset="52%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="28%" cy="18%" r="65%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45"/>
+      <stop offset="60%" stop-color="#3B82F6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bladeLight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2ECFF"/>
+    </linearGradient>
+    <linearGradient id="bladeMid" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F8FAFF"/>
+      <stop offset="100%" stop-color="#D7E5FF"/>
+    </linearGradient>
+    <linearGradient id="bladeBottom" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EEF4FF"/>
+      <stop offset="100%" stop-color="#C7DBFF"/>
+    </linearGradient>
+    <linearGradient id="accentLed" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="cyanLed" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed background for iOS AppIcon -->
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#topGlow)"/>
+
+  <!-- Subtle shadows -->
+  <rect x="200" y="234" width="624" height="154" rx="46" fill="#0F172A" fill-opacity="0.18"/>
+  <rect x="200" y="446" width="624" height="154" rx="46" fill="#0F172A" fill-opacity="0.18"/>
+  <rect x="200" y="658" width="624" height="154" rx="46" fill="#0F172A" fill-opacity="0.18"/>
+
+  <!-- Top NAS Drive Blade -->
+  <rect x="200" y="218" width="624" height="150" rx="46" fill="url(#bladeLight)"/>
+  <rect x="264" y="274" width="224" height="38" rx="19" fill="#1D4ED8" fill-opacity="0.18"/>
+  <circle cx="726" cy="293" r="25" fill="url(#accentLed)"/>
+  <circle cx="650" cy="293" r="15" fill="#1D4ED8" fill-opacity="0.24"/>
+
+  <!-- Middle NAS Drive Blade -->
+  <rect x="200" y="430" width="624" height="150" rx="46" fill="url(#bladeMid)"/>
+  <rect x="264" y="486" width="286" height="38" rx="19" fill="#1D4ED8" fill-opacity="0.18"/>
+  <circle cx="726" cy="505" r="25" fill="url(#cyanLed)"/>
+  <circle cx="650" cy="505" r="15" fill="#1D4ED8" fill-opacity="0.24"/>
+
+  <!-- Bottom NAS Drive Blade -->
+  <rect x="200" y="642" width="624" height="150" rx="46" fill="url(#bladeBottom)"/>
+  <rect x="264" y="698" width="178" height="38" rx="19" fill="#1D4ED8" fill-opacity="0.18"/>
+  <rect x="660" y="698" width="92" height="38" rx="19" fill="#1D4ED8" fill-opacity="0.88"/>
+</svg>
