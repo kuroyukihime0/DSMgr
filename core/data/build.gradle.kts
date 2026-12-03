@@ -23,7 +23,8 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.core.model)
-            implementation(projects.core.synologyApi)
+            api(projects.core.synologyApi)
+            implementation(projects.core.network)
             implementation(libs.koin.core)
             implementation(libs.kotlinx.coroutines.core)
         }

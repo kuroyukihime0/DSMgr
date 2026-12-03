@@ -1,0 +1,260 @@
+package com.iky.dsmgr.core.api
+
+import com.iky.dsmgr.core.model.ApiDescriptor
+import com.iky.dsmgr.core.model.DsmCapabilities
+import com.iky.dsmgr.core.model.DsmError
+import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.DsmSystemInfo
+import com.iky.dsmgr.core.network.DsmJson
+import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.parameters
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonArray
+
+data class LoginOutcome(
+    val sid: String,
+    val synoToken: String,
+    val deviceId: String?,
+)
+
+class SynologyApiClient(
+    private val baseUrl: String,
+    private val httpClient: HttpClient,
+    initialRegistry: ApiRegistry = ApiRegistry(),
+) {
+    private val normalizedBaseUrl: String = baseUrl.trimEnd('/')
+
+    var registry: ApiRegistry = initialRegistry
+        private set
+
+    var sid: String? = null
+        private set
+
+    var synoToken: String? = null
+        private set
+
+    var deviceId: String? = null
+        private set
+
+    val capabilities: DsmCapabilities
+        get() = registry.detectCapabilities()
+
+    suspend fun fetchApiInfo(): DsmResult<ApiRegistry> {
+        return safeRequest(CoreApiSpecs.ApiInfo.apiName) {
+            val responseText = httpClient.get("$normalizedBaseUrl/webapi/entry.cgi") {
+                parameter("api", CoreApiSpecs.ApiInfo.apiName)
+                parameter("version", "1")
+                parameter("method", "query")
+                parameter("query", "all")
+            }.bodyAsText()
+
+            val envelope = decodeEnvelope(
+                responseText,
+                MapSerializer(String.serializer(), ApiInfoEntryDto.serializer()),
+            )
+            if (envelope.success && envelope.data != null) {
+                val descriptors = envelope.data.mapValues { (name, dto) ->
+                    ApiDescriptor(
+                        name = name,
+                        path = dto.path,
+                        minVersion = dto.minVersion,
+                        maxVersion = dto.maxVersion,
+                        requestFormat = dto.requestFormat,
+                    )
+                }
+                registry = ApiRegistry(descriptors)
+                DsmResult.Success(registry)
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.ApiInfo.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun login(
+        account: String,
+        password: String,
+        otpCode: String? = null,
+        existingDeviceId: String? = null,
+        rememberDevice: Boolean = true,
+        deviceName: String = "DSMgr",
+    ): DsmResult<LoginOutcome> {
+        val endpoint = registry.resolve(CoreApiSpecs.Auth)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.Auth.apiName))
+
+        return safeRequest(CoreApiSpecs.Auth.apiName) {
+            val formParams = parameters {
+                append("api", endpoint.apiName)
+                append("version", endpoint.version.toString())
+                append("method", "login")
+                append("account", account)
+                append("passwd", password)
+                append("format", "cookie")
+                append("enable_syno_token", "yes")
+                if (rememberDevice) {
+                    append("enable_device_token", "yes")
+                    append("device_name", deviceName)
+                }
+                if (!otpCode.isNullOrBlank()) {
+                    append("otp_code", otpCode.trim())
+                }
+                val did = existingDeviceId ?: deviceId
+                if (!did.isNullOrBlank()) {
+                    append("device_id", did)
+                }
+            }
+
+            val responseText = httpClient.submitForm(
+                url = "$normalizedBaseUrl/webapi/${endpoint.path}",
+                formParameters = formParams,
+            ).bodyAsText()
+
+            val envelope = decodeEnvelope(responseText, AuthLoginDataDto.serializer())
+            if (envelope.success && envelope.data != null) {
+                sid = envelope.data.sid
+                synoToken = envelope.data.synoToken
+                if (!envelope.data.did.isNullOrBlank()) {
+                    deviceId = envelope.data.did
+                }
+                DsmResult.Success(
+                    LoginOutcome(
+                        sid = envelope.data.sid,
+                        synoToken = envelope.data.synoToken,
+                        deviceId = deviceId,
+                    ),
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.Auth.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun logout(): DsmResult<Unit> {
+        val endpoint = registry.resolve(CoreApiSpecs.Auth)
+            ?: return DsmResult.Success(Unit)
+
+        val result = safeRequest(CoreApiSpecs.Auth.apiName) {
+            postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "logout",
+            )
+            DsmResult.Success(Unit)
+        }
+        sid = null
+        synoToken = null
+        return result
+    }
+
+    suspend fun fetchDsmInfo(): DsmResult<DsmSystemInfo> {
+        val endpoint = registry.resolve(CoreApiSpecs.DsmInfo)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DsmInfo.apiName))
+
+        return safeRequest(CoreApiSpecs.DsmInfo.apiName) {
+            val responseText = postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "getinfo",
+            )
+            val envelope = decodeEnvelope(responseText, DsmInfoDataDto.serializer())
+            if (envelope.success && envelope.data != null) {
+                val dto = envelope.data
+                DsmResult.Success(
+                    DsmSystemInfo(
+                        model = dto.model,
+                        versionString = dto.versionString,
+                        ramMb = dto.ram,
+                        temperature = dto.temperature,
+                        temperatureWarn = dto.temperatureWarn,
+                        uptimeSeconds = dto.uptime,
+                    ),
+                )
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DsmInfo.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun executeCompound(
+        requests: List<CompoundSubRequest>,
+        mode: String = "parallel",
+        stopWhenError: Boolean = false,
+    ): DsmResult<List<CompoundItemResultDto>> {
+        val endpoint = registry.resolve(CoreApiSpecs.EntryRequest)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.EntryRequest.apiName))
+
+        val compoundPayload = DsmJson.encodeToString(
+            JsonArray.serializer(),
+            JsonArray(requests.map { it.toJsonObject() }),
+        )
+
+        return safeRequest(CoreApiSpecs.EntryRequest.apiName) {
+            val responseText = postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "request",
+                extraParams = mapOf(
+                    "compound" to compoundPayload,
+                    "mode" to mode,
+                    "stop_when_error" to stopWhenError.toString(),
+                ),
+            )
+            val envelope = decodeEnvelope(responseText, CompoundResponseDataDto.serializer())
+            if (envelope.success && envelope.data != null) {
+                DsmResult.Success(envelope.data.result)
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.EntryRequest.apiName, envelope.error))
+            }
+        }
+    }
+
+    suspend fun postAuthenticatedForm(
+        endpoint: ResolvedEndpoint,
+        method: String,
+        extraParams: Map<String, String> = emptyMap(),
+    ): String {
+        val formParams = parameters {
+            append("api", endpoint.apiName)
+            append("version", endpoint.version.toString())
+            append("method", method)
+            extraParams.forEach { (key, value) -> append(key, value) }
+        }
+        return httpClient.submitForm(
+            url = "$normalizedBaseUrl/webapi/${endpoint.path}",
+            formParameters = formParams,
+        ) {
+            synoToken?.takeIf { it.isNotBlank() }?.let { token ->
+                header("X-SYNO-TOKEN", token)
+            }
+            buildCookieHeader()?.let { cookie ->
+                header(HttpHeaders.Cookie, cookie)
+            }
+        }.bodyAsText()
+    }
+
+    private fun buildCookieHeader(): String? {
+        val parts = buildList {
+            sid?.takeIf { it.isNotBlank() }?.let { add("id=$it") }
+            deviceId?.takeIf { it.isNotBlank() }?.let { add("did=$it") }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    }
+
+    private fun <T> decodeEnvelope(
+        rawJson: String,
+        dataSerializer: KSerializer<T>,
+    ): SynoEnvelope<T> = DsmJson.decodeFromString(SynoEnvelope.serializer(dataSerializer), rawJson)
+
+    private suspend inline fun <T> safeRequest(
+        apiName: String,
+        block: () -> DsmResult<T>,
+    ): DsmResult<T> = try {
+        block()
+    } catch (t: Throwable) {
+        DsmResult.Failure(DsmError.Network(message = t.message ?: "Request failed: $apiName", cause = t))
+    }
+}

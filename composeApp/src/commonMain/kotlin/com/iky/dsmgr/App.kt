@@ -17,6 +17,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.feature.auth.AuthScreen
@@ -31,6 +33,7 @@ import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.files.FilesScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import org.koin.compose.KoinApplication
+import org.koin.compose.koinInject
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     Dashboard("控制台", Icons.Default.Dashboard),
@@ -44,13 +47,18 @@ fun DsmgrApp() {
         modules(coreDataModule)
     }) {
         DsmgrTheme {
-            var isConnected by remember { mutableStateOf(false) }
-            if (!isConnected) {
-                AuthScreen(onConnected = { isConnected = true })
-            } else {
-                AdaptiveMainShell()
-            }
+            RootRouter()
         }
+    }
+}
+
+@Composable
+private fun RootRouter(authRepository: AuthRepository = koinInject()) {
+    val activeSession by authRepository.activeSession.collectAsState()
+    if (activeSession == null) {
+        AuthScreen()
+    } else {
+        AdaptiveMainShell()
     }
 }
 
