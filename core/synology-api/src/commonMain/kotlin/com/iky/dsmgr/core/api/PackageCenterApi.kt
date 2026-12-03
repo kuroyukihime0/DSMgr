@@ -21,6 +21,7 @@ private data class PackageAdditionalDto(
 private data class PackageItemDto(
     val id: String = "",
     val name: String = "",
+    val dname: String = "",
     val version: String = "",
     val additional: PackageAdditionalDto? = null,
 )
@@ -38,21 +39,34 @@ class PackageCenterApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.CorePackage.apiName))
 
         return safeCall(CoreApiSpecs.CorePackage.apiName) {
-            val raw = client.postAuthenticatedForm(
+            var raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = "list",
                 extraParams = mapOf(
-                    "additional" to """["status","description","dname"]""",
+                    "additional" to """["status","description"]""",
                 ),
             )
-            val envelope = DsmJson.decodeFromString(
+            var envelope = DsmJson.decodeFromString(
                 SynoEnvelope.serializer(PackageListDataDto.serializer()),
                 raw,
             )
+            // Fallback for DSM builds that reject specific `additional` fields with code 120
+            if (!envelope.success && envelope.error?.code == 120) {
+                raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "list",
+                )
+                envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(PackageListDataDto.serializer()),
+                    raw,
+                )
+            }
             if (envelope.success && envelope.data != null) {
                 val mapped = envelope.data.packages.map { dto ->
                     val status = dto.additional?.status.orEmpty().ifBlank { "unknown" }
-                    val displayName = dto.additional?.displayName.orEmpty().ifBlank { dto.name.ifBlank { dto.id } }
+                    val displayName = dto.dname
+                        .ifBlank { dto.additional?.displayName.orEmpty() }
+                        .ifBlank { dto.name.ifBlank { dto.id } }
                     InstalledPackage(
                         id = dto.id,
                         name = displayName,

@@ -76,47 +76,70 @@ private data class TerminalDataDto(
 class ControlPanelApi(
     private val client: SynologyApiClient,
 ) {
-    suspend fun listTasks(): DsmResult<List<ScheduledTask>> {
-        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
-            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+    private fun resolveTaskSchedulerEndpoint(): ResolvedEndpoint =
+        client.registry.resolve(CoreApiSpecs.TaskScheduler)
+            ?: client.registry.resolve(CoreApiSpecs.TaskSchedulerRoot)
+            ?: ResolvedEndpoint(
+                apiName = CoreApiSpecs.TaskScheduler.apiName,
+                path = "entry.cgi",
+                version = 2,
+            )
 
-        return safeCall(endpoint.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = "list",
-                extraParams = mapOf(
-                    "offset" to "0",
-                    "limit" to "200",
-                    "sort_by" to "next_trigger_time",
-                    "sort_direction" to "ASC",
-                ),
-            )
-            val envelope = DsmJson.decodeFromString(
-                SynoEnvelope.serializer(TaskListDataDto.serializer()),
-                raw,
-            )
-            if (envelope.success && envelope.data != null) {
-                DsmResult.Success(
-                    envelope.data.tasks.map {
-                        ScheduledTask(
-                            id = it.id,
-                            name = it.name,
-                            owner = it.owner,
-                            type = it.type,
-                            enabled = it.enable,
-                            nextTriggerTime = it.nextTriggerTime,
-                        )
-                    },
+    suspend fun listTasks(): DsmResult<List<ScheduledTask>> {
+        val primary = resolveTaskSchedulerEndpoint()
+        val candidates = buildList {
+            add(primary)
+            if (primary.apiName != CoreApiSpecs.TaskSchedulerRoot.apiName) {
+                add(
+                    client.registry.resolve(CoreApiSpecs.TaskSchedulerRoot)
+                        ?: ResolvedEndpoint(CoreApiSpecs.TaskSchedulerRoot.apiName, "entry.cgi", 2),
                 )
-            } else {
-                DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
             }
+        }
+
+        return safeCall(primary.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "list",
+                    extraParams = mapOf(
+                        "offset" to "0",
+                        "limit" to "200",
+                        "sort_by" to "next_trigger_time",
+                        "sort_direction" to "ASC",
+                    ),
+                )
+                val envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(TaskListDataDto.serializer()),
+                    raw,
+                )
+                if (envelope.success && envelope.data != null) {
+                    return@safeCall DsmResult.Success(
+                        envelope.data.tasks.map {
+                            ScheduledTask(
+                                id = it.id,
+                                name = it.name,
+                                owner = it.owner,
+                                type = it.type,
+                                enabled = it.enable,
+                                nextTriggerTime = it.nextTriggerTime,
+                            )
+                        },
+                    )
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 102 && code != 103 && code != 104) {
+                    break
+                }
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(primary.apiName))
         }
     }
 
     suspend fun runTask(taskId: Int): DsmResult<Unit> {
-        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
-            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+        val endpoint = resolveTaskSchedulerEndpoint()
 
         return safeCall(endpoint.apiName) {
             val raw = client.postAuthenticatedForm(
@@ -129,8 +152,7 @@ class ControlPanelApi(
     }
 
     suspend fun setTaskEnabled(taskId: Int, enabled: Boolean): DsmResult<Unit> {
-        val endpoint = client.registry.resolve(CoreApiSpecs.TaskScheduler)
-            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
+        val endpoint = resolveTaskSchedulerEndpoint()
 
         return safeCall(endpoint.apiName) {
             val raw = client.postAuthenticatedForm(

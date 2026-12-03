@@ -12,9 +12,11 @@ interface PreferencesRepository {
     val themeMode: StateFlow<AppThemeMode>
     val language: StateFlow<AppLanguage>
     val autoCheckUpdates: StateFlow<Boolean>
+    val defaultProfileId: StateFlow<String?>
     fun setThemeMode(mode: AppThemeMode)
     fun setLanguage(language: AppLanguage)
     fun setAutoCheckUpdates(enabled: Boolean)
+    fun setDefaultProfileId(profileId: String?)
     fun getLastUpdateCheckEpochMs(): Long
     fun setLastUpdateCheckEpochMs(epochMs: Long)
     fun getIgnoredUpdateVersion(): String?
@@ -35,6 +37,9 @@ class DefaultPreferencesRepository(
     private val _autoCheckUpdates = MutableStateFlow(loadAutoCheckUpdates())
     override val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
 
+    private val _defaultProfileId = MutableStateFlow(loadDefaultProfileId())
+    override val defaultProfileId: StateFlow<String?> = _defaultProfileId.asStateFlow()
+
     override fun setThemeMode(mode: AppThemeMode) {
         store.putString(KEY_THEME_MODE, mode.name)
         _themeMode.value = mode
@@ -48,6 +53,16 @@ class DefaultPreferencesRepository(
     override fun setAutoCheckUpdates(enabled: Boolean) {
         store.putString(KEY_AUTO_CHECK_UPDATES, enabled.toString())
         _autoCheckUpdates.value = enabled
+    }
+
+    override fun setDefaultProfileId(profileId: String?) {
+        if (profileId.isNullOrBlank()) {
+            store.remove(KEY_DEFAULT_PROFILE_ID)
+            _defaultProfileId.value = null
+        } else {
+            store.putString(KEY_DEFAULT_PROFILE_ID, profileId)
+            _defaultProfileId.value = profileId
+        }
     }
 
     override fun getLastUpdateCheckEpochMs(): Long =
@@ -92,10 +107,14 @@ class DefaultPreferencesRepository(
     private fun loadAutoCheckUpdates(): Boolean =
         store.getString(KEY_AUTO_CHECK_UPDATES)?.toBooleanStrictOrNull() ?: true
 
+    private fun loadDefaultProfileId(): String? =
+        store.getString(KEY_DEFAULT_PROFILE_ID)?.takeIf { it.isNotBlank() }
+
     companion object {
         private const val KEY_THEME_MODE = "app_theme_mode_v1"
         private const val KEY_LANGUAGE = "app_language_v1"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_v1"
+        private const val KEY_DEFAULT_PROFILE_ID = "default_profile_id_v1"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
         private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version_v1"
         private const val KEY_UPDATE_ETAG = "update_etag_v1"

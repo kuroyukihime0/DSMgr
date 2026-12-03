@@ -310,4 +310,29 @@ object StringsEn : DsmgrStrings {
     override val opsQuickLaunch = "Quick Ops Tools"
     override val opsToolDockerDesc = "Manage containers, images & runtime"
     override val opsToolDownloadsDesc = "BT / HTTP tasks & download queue"
+
+    override val authDefaultBadge = "Default"
+    override val authSetDefault = "Set as default"
+    override val authUnsetDefault = "Remove default"
+    override val authAutoConnecting: (String) -> String = { "Connecting to default node $it..." }
+
+    override val dockerTabContainers = "Containers"
+    override val dockerTabProjects = "Compose"
+    override val dockerTabImages = "Images"
+    override val dockerSearchPlaceholder = "Search containers, projects or images"
+    override val dockerActionForceStop = "Force Stop"
+    override val dockerActionDelete = "Delete"
+    override val dockerDeleteConfirm: (String) -> String = { "Delete \"$it\"? This action cannot be undone." }
+    override val dockerProjectBuildStart = "Build & Start"
+    override val dockerProjectClean = "Clean"
+    override val dockerProjectEditYaml = "Edit YAML"
+    override val dockerProjectCreate = "New Compose Project"
+    override val dockerProjectNameLabel = "Project Name"
+    override val dockerProjectPathLabel = "Shared Folder Path (e.g. /docker/myapp)"
+    override val dockerProjectYamlLabel = "docker-compose.yml"
+    override val dockerProjectsEmpty = "No Compose projects found"
+    override val dockerImagesEmpty = "No local images found"
+    override val dockerImagePull = "Pull Image"
+    override val dockerImagePullHint = "Image name (e.g. nginx:latest)"
+    override val dockerDetailTitle: (String) -> String = { "Container Details: $it" }
 }

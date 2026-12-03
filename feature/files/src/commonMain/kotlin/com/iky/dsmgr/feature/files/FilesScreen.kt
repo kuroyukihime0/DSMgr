@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -29,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,12 +58,14 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 @Composable
 fun FilesScreen(
     modifier: Modifier = Modifier,
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     fileStationRepository: FileStationRepository = koinInject(),
     transferRepository: TransferRepository = koinInject(),
 ) {
@@ -154,6 +158,12 @@ fun FilesScreen(
     }
 
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
+    val palette = dsmgrColors
+    var showHeaderMenu by remember { mutableStateOf(false) }
+
+    backHandler(currentPath != null) {
+        currentPath = parentPathOf(currentPath)
+    }
 
     DsmgrPageShell(
         title = s.filesTitle,
@@ -165,30 +175,86 @@ fun FilesScreen(
         },
         modifier = modifier,
         actions = {
-            if (currentPath != null) {
-                IconButton(onClick = { showCreateFolderDialog = true }) {
-                    Icon(DsmgrIcons.CreateNewFolder, contentDescription = s.filesCreateFolder)
-                }
-                IconButton(onClick = { showUploadTextDialog = true }) {
-                    Icon(DsmgrIcons.Add, contentDescription = s.filesUploadText)
-                }
-            }
-            IconButton(
-                onClick = {
-                    showSharingDialog = true
-                    scope.launch { loadSharingLinks() }
-                },
-            ) {
-                Icon(DsmgrIcons.People, contentDescription = s.filesSharingManage)
-            }
-            IconButton(onClick = { showTransfersDialog = true }) {
-                Icon(DsmgrIcons.Download, contentDescription = s.filesTransferQueue(transferTasks.size))
-            }
-            IconButton(
+            Surface(
                 onClick = { scope.launch { reload() } },
                 enabled = !isLoading,
+                shape = CircleShape,
+                color = palette.headerButtonBg,
+                modifier = Modifier.size(40.dp),
             ) {
-                Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.headerTitle,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.headerTitle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            Box {
+                Surface(
+                    onClick = { showHeaderMenu = true },
+                    shape = CircleShape,
+                    color = palette.headerButtonBg,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = DsmgrIcons.MoreVert,
+                            contentDescription = null,
+                            tint = palette.headerTitle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = showHeaderMenu,
+                    onDismissRequest = { showHeaderMenu = false },
+                ) {
+                    if (currentPath != null) {
+                        DropdownMenuItem(
+                            text = { Text(s.filesCreateFolder) },
+                            leadingIcon = { Icon(DsmgrIcons.CreateNewFolder, contentDescription = null) },
+                            onClick = {
+                                showHeaderMenu = false
+                                showCreateFolderDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.filesUploadText) },
+                            leadingIcon = { Icon(DsmgrIcons.Add, contentDescription = null) },
+                            onClick = {
+                                showHeaderMenu = false
+                                showUploadTextDialog = true
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(s.filesSharingManage) },
+                        leadingIcon = { Icon(DsmgrIcons.People, contentDescription = null) },
+                        onClick = {
+                            showHeaderMenu = false
+                            showSharingDialog = true
+                            scope.launch { loadSharingLinks() }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(s.filesTransferQueue(transferTasks.size)) },
+                        leadingIcon = { Icon(DsmgrIcons.Download, contentDescription = null) },
+                        onClick = {
+                            showHeaderMenu = false
+                            showTransfersDialog = true
+                        },
+                    )
+                }
             }
         },
     ) {

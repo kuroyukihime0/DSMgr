@@ -310,4 +310,29 @@ object StringsZhHans : DsmgrStrings {
     override val opsQuickLaunch = "运维快捷入口"
     override val opsToolDockerDesc = "管理容器、镜像与运行状态"
     override val opsToolDownloadsDesc = "BT / HTTP 任务与下载队列"
+
+    override val authDefaultBadge = "默认"
+    override val authSetDefault = "设为默认节点"
+    override val authUnsetDefault = "取消默认节点"
+    override val authAutoConnecting: (String) -> String = { "正在连接默认节点 $it..." }
+
+    override val dockerTabContainers = "容器"
+    override val dockerTabProjects = "Compose"
+    override val dockerTabImages = "镜像"
+    override val dockerSearchPlaceholder = "搜索容器、项目或镜像"
+    override val dockerActionForceStop = "强制停止"
+    override val dockerActionDelete = "删除"
+    override val dockerDeleteConfirm: (String) -> String = { "确定要删除「$it」吗？此操作不可撤销。" }
+    override val dockerProjectBuildStart = "构建并启动"
+    override val dockerProjectClean = "清理"
+    override val dockerProjectEditYaml = "编辑 YAML"
+    override val dockerProjectCreate = "新建 Compose 项目"
+    override val dockerProjectNameLabel = "项目名称"
+    override val dockerProjectPathLabel = "共享目录路径（如 /docker/myapp）"
+    override val dockerProjectYamlLabel = "docker-compose.yml 内容"
+    override val dockerProjectsEmpty = "暂无 Compose 项目"
+    override val dockerImagesEmpty = "暂无本地镜像"
+    override val dockerImagePull = "拉取镜像"
+    override val dockerImagePullHint = "镜像名称（如 nginx:latest）"
+    override val dockerDetailTitle: (String) -> String = { "容器详情：$it" }
 }

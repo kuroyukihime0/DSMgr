@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
+import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
@@ -78,13 +80,18 @@ private enum class ConnectionMode {
 @Composable
 fun AuthScreen(
     modifier: Modifier = Modifier,
+    autoConnectDefault: Boolean = false,
+    onAutoConnectAttempted: () -> Unit = {},
     authRepository: AuthRepository = koinInject(),
+    preferencesRepository: PreferencesRepository = koinInject(),
 ) {
     val s = strings
     val palette = dsmgrColors
     val scope = rememberCoroutineScope()
     val savedProfiles by authRepository.savedProfiles.collectAsState()
+    val defaultProfileId by preferencesRepository.defaultProfileId.collectAsState()
     val sessionExpiredMessage by authRepository.sessionExpiredMessage.collectAsState()
+    var autoConnectingName by remember { mutableStateOf<String?>(null) }
 
     var useQuickConnect by remember { mutableStateOf(false) }
     var quickConnectId by remember { mutableStateOf("") }
@@ -110,6 +117,7 @@ fun AuthScreen(
         scope.launch {
             val result = authRepository.loginWithSavedProfile(profile.id)
             isLoading = false
+            autoConnectingName = null
             when (result) {
                 is DsmResult.Success -> Unit
                 is DsmResult.Failure -> {
@@ -130,6 +138,18 @@ fun AuthScreen(
                     }
                     errorMessage = s.errorMessage(result.error)
                 }
+            }
+        }
+    }
+
+    LaunchedEffect(autoConnectDefault, defaultProfileId) {
+        if (autoConnectDefault && !isLoading) {
+            val targetId = defaultProfileId
+            val target = if (targetId != null) savedProfiles.firstOrNull { it.id == targetId } else null
+            onAutoConnectAttempted()
+            if (target != null) {
+                autoConnectingName = target.name
+                connectSavedProfile(target)
             }
         }
     }
@@ -279,11 +299,31 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (autoConnectingName != null && isLoading) {
+                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = s.authAutoConnecting(autoConnectingName.orEmpty()),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+
                     if (savedProfiles.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DsmgrSectionLabel(s.authSavedNodes)
                             DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                 savedProfiles.forEachIndexed { idx, profile ->
+                                    val isDefault = profile.id == defaultProfileId
                                     if (idx > 0) {
                                         HorizontalDivider(
                                             modifier = Modifier.padding(start = 70.dp, end = 16.dp),
@@ -303,13 +343,15 @@ fun AuthScreen(
                                             modifier = Modifier
                                                 .size(42.dp)
                                                 .clip(CircleShape)
-                                                .background(palette.iconBadgeBg),
+                                                .background(
+                                                    if (isDefault) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                                                ),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
                                                 imageVector = DsmgrIcons.Storage,
                                                 contentDescription = null,
-                                                tint = palette.iconBadgeTint,
+                                                tint = if (isDefault) MaterialTheme.colorScheme.primary else palette.iconBadgeTint,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
@@ -333,6 +375,19 @@ fun AuthScreen(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (isDefault) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                                    ) {
+                                                        Text(
+                                                            text = s.authDefaultBadge,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                             Text(
                                                 text = "${profile.displayEndpoint} · ${profile.username}",
@@ -350,7 +405,23 @@ fun AuthScreen(
                                             }
                                         }
                                         IconButton(
-                                            onClick = { authRepository.deleteSavedProfile(profile.id) },
+                                            onClick = {
+                                                preferencesRepository.setDefaultProfileId(if (isDefault) null else profile.id)
+                                            },
+                                            enabled = !isLoading,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isDefault) DsmgrIcons.Star else DsmgrIcons.StarOutline,
+                                                contentDescription = if (isDefault) s.authUnsetDefault else s.authSetDefault,
+                                                tint = if (isDefault) palette.statusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (isDefault) preferencesRepository.setDefaultProfileId(null)
+                                                authRepository.deleteSavedProfile(profile.id)
+                                            },
                                             enabled = !isLoading,
                                         ) {
                                             Icon(
