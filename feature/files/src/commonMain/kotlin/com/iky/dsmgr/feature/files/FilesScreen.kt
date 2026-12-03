@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,9 +51,11 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
+import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -150,55 +153,49 @@ fun FilesScreen(
         buildBreadcrumbs(currentPath, s.filesRootBreadcrumb)
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (currentPath != null) {
-                    IconButton(onClick = { currentPath = parentPathOf(currentPath) }) {
-                        Icon(DsmgrIcons.ArrowBack, contentDescription = s.filesBackParent)
-                    }
-                }
-                Text(s.filesTitle, style = MaterialTheme.typography.headlineSmall)
-            }
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (currentPath != null) {
-                    IconButton(onClick = { showCreateFolderDialog = true }) {
-                        Icon(DsmgrIcons.CreateNewFolder, contentDescription = s.filesCreateFolder)
-                    }
-                    IconButton(onClick = { showUploadTextDialog = true }) {
-                        Icon(DsmgrIcons.Add, contentDescription = s.filesUploadText)
-                    }
+    DsmgrPageShell(
+        title = s.filesTitle,
+        subtitle = currentPath ?: s.filesRootBreadcrumb,
+        onBack = if (currentPath != null) {
+            { currentPath = parentPathOf(currentPath) }
+        } else {
+            null
+        },
+        modifier = modifier,
+        actions = {
+            if (currentPath != null) {
+                IconButton(onClick = { showCreateFolderDialog = true }) {
+                    Icon(DsmgrIcons.CreateNewFolder, contentDescription = s.filesCreateFolder)
                 }
-                IconButton(
-                    onClick = {
-                        showSharingDialog = true
-                        scope.launch { loadSharingLinks() }
-                    },
-                ) {
-                    Icon(DsmgrIcons.People, contentDescription = s.filesSharingManage)
-                }
-                IconButton(onClick = { showTransfersDialog = true }) {
-                    Icon(DsmgrIcons.Download, contentDescription = s.filesTransferQueue(transferTasks.size))
-                }
-                IconButton(
-                    onClick = { scope.launch { reload() } },
-                    enabled = !isLoading,
-                ) {
-                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                IconButton(onClick = { showUploadTextDialog = true }) {
+                    Icon(DsmgrIcons.Add, contentDescription = s.filesUploadText)
                 }
             }
-        }
+            IconButton(
+                onClick = {
+                    showSharingDialog = true
+                    scope.launch { loadSharingLinks() }
+                },
+            ) {
+                Icon(DsmgrIcons.People, contentDescription = s.filesSharingManage)
+            }
+            IconButton(onClick = { showTransfersDialog = true }) {
+                Icon(DsmgrIcons.Download, contentDescription = s.filesTransferQueue(transferTasks.size))
+            }
+            IconButton(
+                onClick = { scope.launch { reload() } },
+                enabled = !isLoading,
+            ) {
+                Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
         Row(
             modifier = Modifier
@@ -263,7 +260,10 @@ fun FilesScreen(
                 }
 
                 else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = bottomDockPadding),
+                    ) {
                         items(filteredEntries, key = { it.path }) { entry ->
                             FileEntryRow(
                                 entry = entry,
@@ -305,6 +305,7 @@ fun FilesScreen(
                     }
                 }
             }
+        }
         }
     }
 

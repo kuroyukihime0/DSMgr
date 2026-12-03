@@ -1,15 +1,22 @@
 package com.iky.dsmgr.feature.dashboard
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -19,11 +26,8 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +39,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
@@ -45,14 +52,31 @@ import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
 import com.iky.dsmgr.core.ui.components.ChartSeries
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
+import com.iky.dsmgr.core.ui.components.DsmgrPageShell
+import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
+import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+enum class DashboardQuickTool {
+    DOCKER,
+    DOWNLOADS,
+    STORAGE,
+    PACKAGES,
+    VMM,
+    LOGS,
+    CONTROL_PANEL,
+}
 
 private enum class DashboardTab {
     OVERVIEW,
@@ -63,6 +87,7 @@ private enum class DashboardTab {
 @Composable
 fun DashboardScreen(
     modifier: Modifier = Modifier,
+    onOpenQuickTool: ((DashboardQuickTool) -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
@@ -117,96 +142,177 @@ fun DashboardScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(s.dashTitle, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    text = s.dashPollingSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(
+    val palette = dsmgrColors
+    val bottomDockPadding = LocalFloatingBarBottomPadding.current
+
+    DsmgrPageShell(
+        title = s.dashTitle,
+        subtitle = session?.profile?.displayEndpoint ?: s.dashPollingSubtitle,
+        modifier = modifier,
+        actions = {
+            Surface(
                 onClick = { scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) } },
                 enabled = !isRefreshing,
+                shape = CircleShape,
+                color = palette.headerButtonBg,
+                modifier = Modifier.size(40.dp),
             ) {
-                if (isRefreshing) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(DsmgrIcons.Refresh, contentDescription = s.commonRefresh)
+                Box(contentAlignment = Alignment.Center) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.headerTitle,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = DsmgrIcons.Refresh,
+                            contentDescription = s.commonRefresh,
+                            tint = palette.headerTitle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
-        }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            DsmgrSegmentedControl(
+                options = DashboardTab.entries,
+                selected = selectedTab,
+                onSelect = { selectedTab = it },
+                label = { tab ->
+                    if (tab == DashboardTab.OVERVIEW) s.dashTabOverview else s.dashTabMonitor
+                },
+            )
 
-        PrimaryTabRow(selectedTabIndex = selectedTab.ordinal) {
-            DashboardTab.entries.forEach { tab ->
-                val label = if (tab == DashboardTab.OVERVIEW) s.dashTabOverview else s.dashTabMonitor
-                Tab(
-                    selected = selectedTab == tab,
-                    onClick = { selectedTab = tab },
-                    text = { Text(label) },
-                )
+            if (errorText != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
             }
-        }
 
-        if (errorText != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = errorText.orEmpty(),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        when (selectedTab) {
-            DashboardTab.OVERVIEW -> {
-                val activeSystem = snapshot?.systemInfo ?: session?.systemInfo
-                session?.let { active ->
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = activeSystem?.model ?: active.profile.name,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = activeSystem?.versionString?.ifBlank { "DSM 7.x" } ?: "DSM 7.x",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "${active.profile.displayEndpoint}  |  ${s.commonUser}: ${active.profile.username}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            activeSystem?.let { info ->
-                                val tempText = info.temperature?.let { "${it}°C" } ?: s.commonUnknown
+            when (selectedTab) {
+                DashboardTab.OVERVIEW -> {
+                    val activeSystem = snapshot?.systemInfo ?: session?.systemInfo
+                    session?.let { active ->
+                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.statusSuccess),
+                                    )
+                                    Text(
+                                        text = activeSystem?.model ?: active.profile.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                    ) {
+                                        Text(
+                                            text = activeSystem?.versionString?.ifBlank { "DSM 7.x" } ?: "DSM 7.x",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = s.dashSystemSummary(info.ramMb, tempText, formatUptime(info.uptimeSeconds, s)),
+                                    text = "${active.profile.displayEndpoint}  ·  ${s.commonUser}: ${active.profile.username}",
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                activeSystem?.let { info ->
+                                    val tempText = info.temperature?.let { "${it}°C" } ?: s.commonUnknown
+                                    Text(
+                                        text = s.dashSystemSummary(info.ramMb, tempText, formatUptime(info.uptimeSeconds, s)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Ops Tools horizontal strip — direct 1-tap access without hiding in "More"
+                    if (onOpenQuickTool != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DsmgrSectionLabel(s.opsQuickLaunch)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Container,
+                                    label = s.tabDocker,
+                                    tint = Color(0xFF0284C7),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.DOCKER) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Download,
+                                    label = s.tabDownloads,
+                                    tint = Color(0xFF16A34A),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.DOWNLOADS) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Storage,
+                                    label = s.tabStorage,
+                                    tint = Color(0xFFD97706),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.STORAGE) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Apps,
+                                    label = s.tabPackages,
+                                    tint = Color(0xFFDB2777),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.PACKAGES) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Memory,
+                                    label = s.tabVmm,
+                                    tint = Color(0xFF7C3AED),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.VMM) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Terminal,
+                                    label = s.tabLogs,
+                                    tint = palette.iconBadgeTint,
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.LOGS) },
+                                )
+                                QuickToolPill(
+                                    icon = DsmgrIcons.Tune,
+                                    label = s.tabControlPanel,
+                                    tint = Color(0xFF2563EB),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.CONTROL_PANEL) },
                                 )
                             }
                         }
                     }
-                }
 
                 snapshot?.utilization?.let { util ->
                     UtilizationCard(util, s)
@@ -342,6 +448,44 @@ fun DashboardScreen(
                     }
                 }
             }
+            }
+            Spacer(modifier = Modifier.height(bottomDockPadding))
+        }
+    }
+}
+
+@Composable
+private fun QuickToolPill(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    DsmgrCard(onClick = onClick) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
@@ -469,8 +613,8 @@ private fun MetricProgressRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LinearProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
+        DsmgrGradientProgressBar(
+            progress = progress.coerceIn(0f, 1f),
             modifier = Modifier.fillMaxWidth(),
         )
     }

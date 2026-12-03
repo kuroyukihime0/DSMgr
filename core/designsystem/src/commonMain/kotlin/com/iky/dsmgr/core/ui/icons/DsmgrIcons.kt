@@ -370,6 +370,73 @@ object DsmgrIcons {
         }
     }
 
+    val ChevronRight: ImageVector by lazy {
+        icon("ChevronRight") {
+            moveTo(10f, 6f); lineTo(8.59f, 7.41f); lineTo(13.17f, 12f); lineToRelative(-4.58f, 4.59f)
+            lineTo(10f, 18f); lineToRelative(6f, -6f); close()
+        }
+    }
+
+    val SwapHoriz: ImageVector by lazy {
+        icon("SwapHoriz") {
+            moveTo(6.99f, 11f); lineTo(3f, 15f); lineToRelative(3.99f, 4f); verticalLineToRelative(-3f)
+            horizontalLineTo(14f); verticalLineToRelative(-2f); horizontalLineTo(6.99f); verticalLineToRelative(-3f); close()
+            moveTo(21f, 9f); lineToRelative(-3.99f, -4f); verticalLineToRelative(3f); horizontalLineTo(10f)
+            verticalLineToRelative(2f); horizontalLineToRelative(7.01f); verticalLineToRelative(3f); lineTo(21f, 9f); close()
+        }
+    }
+
+    val DarkMode: ImageVector by lazy {
+        icon("DarkMode") {
+            moveTo(12f, 3f); curveToRelative(-4.97f, 0f, -9f, 4.03f, -9f, 9f); reflectiveCurveToRelative(4.03f, 9f, 9f, 9f)
+            reflectiveCurveToRelative(9f, -4.03f, 9f, -9f); curveToRelative(0f, -0.46f, -0.04f, -0.92f, -0.1f, -1.36f)
+            curveToRelative(-0.98f, 1.37f, -2.58f, 2.26f, -4.4f, 2.26f); curveToRelative(-2.98f, 0f, -5.4f, -2.42f, -5.4f, -5.4f)
+            curveToRelative(0f, -1.81f, 0.89f, -3.42f, 2.26f, -4.4f); curveTo(12.92f, 3.04f, 12.46f, 3f, 12f, 3f); close()
+        }
+    }
+
+    val LightMode: ImageVector by lazy {
+        icon("LightMode") {
+            moveTo(12f, 7f); curveToRelative(-2.76f, 0f, -5f, 2.24f, -5f, 5f); reflectiveCurveToRelative(2.24f, 5f, 5f, 5f)
+            reflectiveCurveToRelative(5f, -2.24f, 5f, -5f); reflectiveCurveToRelative(-2.24f, -5f, -5f, -5f); close()
+            moveTo(2f, 13f); horizontalLineToRelative(2f); verticalLineToRelative(-2f); horizontalLineTo(2f); close()
+            moveTo(20f, 13f); horizontalLineToRelative(2f); verticalLineToRelative(-2f); horizontalLineToRelative(-2f); close()
+            moveTo(11f, 2f); verticalLineToRelative(2f); horizontalLineToRelative(2f); verticalLineTo(2f); close()
+            moveTo(11f, 20f); verticalLineToRelative(2f); horizontalLineToRelative(2f); verticalLineToRelative(-2f); close()
+            moveTo(5.99f, 4.58f); lineToRelative(-1.41f, 1.41f); lineToRelative(1.41f, 1.41f); lineToRelative(1.41f, -1.41f); close()
+            moveTo(18.01f, 16.59f); lineToRelative(-1.41f, 1.41f); lineToRelative(1.41f, 1.41f); lineToRelative(1.41f, -1.41f); close()
+            moveTo(18.01f, 7.4f); lineToRelative(1.41f, -1.41f); lineToRelative(-1.41f, -1.41f); lineToRelative(-1.41f, 1.41f); close()
+            moveTo(5.99f, 19.41f); lineToRelative(1.41f, -1.41f); lineToRelative(-1.41f, -1.41f); lineToRelative(-1.41f, 1.41f); close()
+        }
+    }
+
+    val Contrast: ImageVector by lazy {
+        icon("Contrast") {
+            moveTo(12f, 2f); curveTo(6.48f, 2f, 2f, 6.48f, 2f, 12f); reflectiveCurveToRelative(4.48f, 10f, 10f, 10f)
+            reflectiveCurveToRelative(10f, -4.48f, 10f, -10f); reflectiveCurveTo(17.52f, 2f, 12f, 2f); close()
+            moveTo(12f, 20f); verticalLineTo(4f); curveToRelative(4.41f, 0f, 8f, 3.59f, 8f, 8f)
+            reflectiveCurveToRelative(-3.59f, 8f, -8f, 8f); close()
+        }
+    }
+
+    val Bolt: ImageVector by lazy {
+        icon("Bolt") {
+            moveTo(11f, 21f); horizontalLineToRelative(-1f); lineToRelative(1f, -7f); horizontalLineTo(7.5f)
+            curveToRelative(-0.58f, 0f, -0.57f, -0.32f, -0.38f, -0.66f); lineTo(12.97f, 3f); horizontalLineToRelative(1f)
+            lineToRelative(-1f, 7f); horizontalLineToRelative(3.51f); curveToRelative(0.49f, 0f, 0.56f, 0.33f, 0.47f, 0.51f)
+            lineTo(11f, 21f); close()
+        }
+    }
+
+    val Security: ImageVector by lazy {
+        icon("Security") {
+            moveTo(12f, 1f); lineTo(3f, 5f); verticalLineToRelative(6f); curveToRelative(0f, 5.55f, 3.84f, 10.74f, 9f, 12f)
+            curveToRelative(5.16f, -1.26f, 9f, -6.45f, 9f, -12f); verticalLineTo(5f); lineTo(12f, 1f); close()
+            moveTo(12f, 11.99f); horizontalLineToRelative(7f); curveToRelative(-0.53f, 4.12f, -3.28f, 7.79f, -7f, 8.94f)
+            verticalLineTo(12f); horizontalLineTo(5f); verticalLineTo(6.3f); lineToRelative(7f, -3.11f); verticalLineToRelative(8.8f); close()
+        }
+    }
+
     private fun icon(
         name: String,
         block: PathBuilder.() -> Unit,

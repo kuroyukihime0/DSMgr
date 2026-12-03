@@ -1,30 +1,42 @@
 package com.iky.dsmgr
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +49,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
@@ -46,14 +62,20 @@ import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.UpdateInstallState
+import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrListRow
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.LocalStrings
 import com.iky.dsmgr.core.ui.i18n.resolveStrings
 import com.iky.dsmgr.core.ui.i18n.strings
+import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
+import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
+import com.iky.dsmgr.feature.dashboard.DashboardQuickTool
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
 import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
@@ -77,9 +99,10 @@ fun initDsmgrKoin() {
     }
 }
 
-private enum class MainTab(val icon: ImageVector) {
+internal enum class MainTab(val icon: ImageVector) {
     Dashboard(DsmgrIcons.Dashboard),
     Files(DsmgrIcons.Folder),
+    OpsHub(DsmgrIcons.Apps),
     Docker(DsmgrIcons.Container),
     Downloads(DsmgrIcons.Download),
     Storage(DsmgrIcons.Storage),
@@ -92,6 +115,7 @@ private enum class MainTab(val icon: ImageVector) {
     fun label(s: DsmgrStrings): String = when (this) {
         Dashboard -> s.tabDashboard
         Files -> s.tabFiles
+        OpsHub -> s.tabOps
         Docker -> s.tabDocker
         Downloads -> s.tabDownloads
         Storage -> s.tabStorage
@@ -101,7 +125,48 @@ private enum class MainTab(val icon: ImageVector) {
         ControlPanel -> s.tabControlPanel
         Settings -> s.tabSettings
     }
+
+    fun subtitle(s: DsmgrStrings): String = when (this) {
+        Docker -> s.opsToolDockerDesc
+        Downloads -> s.opsToolDownloadsDesc
+        Storage -> s.settingsToolStorageDesc
+        Packages -> s.settingsToolPkgDesc
+        Vmm -> s.settingsToolVmmDesc
+        Logs -> s.settingsToolLogsDesc
+        ControlPanel -> s.settingsToolCpDesc
+        else -> ""
+    }
 }
+
+private val MobileRootTabs = listOf(
+    MainTab.Dashboard,
+    MainTab.Files,
+    MainTab.OpsHub,
+    MainTab.Settings,
+)
+
+private val DesktopRailTabs = listOf(
+    MainTab.Dashboard,
+    MainTab.Files,
+    MainTab.Docker,
+    MainTab.Downloads,
+    MainTab.Storage,
+    MainTab.Packages,
+    MainTab.Vmm,
+    MainTab.Logs,
+    MainTab.ControlPanel,
+    MainTab.Settings,
+)
+
+private val OpsToolTabs = listOf(
+    MainTab.Docker,
+    MainTab.Downloads,
+    MainTab.Storage,
+    MainTab.Packages,
+    MainTab.Vmm,
+    MainTab.Logs,
+    MainTab.ControlPanel,
+)
 
 @Composable
 fun DsmgrApp() {
@@ -296,86 +361,304 @@ private fun RootRouter(authRepository: AuthRepository = koinInject()) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdaptiveMainShell() {
     val s = strings
+    val palette = dsmgrColors
     var selectedTabName by rememberSaveable { mutableStateOf(MainTab.Dashboard.name) }
-    val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
-    val selectTab: (MainTab) -> Unit = { selectedTabName = it.name }
+    var lastRootTabName by rememberSaveable { mutableStateOf(MainTab.OpsHub.name) }
+    var showToolSwitcher by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
+    val lastRootTab = runCatching { MainTab.valueOf(lastRootTabName) }.getOrDefault(MainTab.OpsHub)
+
+    val selectTab: (MainTab) -> Unit = { target ->
+        if (target in MobileRootTabs) {
+            lastRootTabName = target.name
+        } else if (selectedTab in MobileRootTabs) {
+            lastRootTabName = selectedTab.name
+        }
+        selectedTabName = target.name
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.sheetCanvas),
+    ) {
+        val useRail = maxWidth >= 680.dp
 
         if (useRail) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                NavigationRail(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    MainTab.entries.forEach { tab ->
-                        val tabLabel = tab.label(s)
-                        NavigationRailItem(
-                            selected = selectedTab == tab,
-                            onClick = { selectTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                            label = { Text(tabLabel) },
+            val effectiveDesktopTab = if (selectedTab == MainTab.OpsHub) MainTab.Docker else selectedTab
+            CompositionLocalProvider(LocalFloatingBarBottomPadding provides 0.dp) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = palette.cardSurface,
+                        header = {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+                            ) {
+                                DsmgrBrandMark(size = 40.dp)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        DesktopRailTabs.forEach { tab ->
+                            val tabLabel = tab.label(s)
+                            NavigationRailItem(
+                                selected = effectiveDesktopTab == tab,
+                                onClick = { selectTab(tab) },
+                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                label = {
+                                    Text(
+                                        text = tabLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    VerticalDivider(thickness = 1.dp, color = palette.cardBorder)
+                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        TabContent(
+                            tab = effectiveDesktopTab,
+                            onSelectTab = selectTab,
                         )
                     }
                 }
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    TabContent(
-                        tab = selectedTab,
-                        onSelectTab = selectTab,
-                    )
-                }
             }
         } else {
-            val mobileTabs = listOf(
-                MainTab.Dashboard,
-                MainTab.Files,
-                MainTab.Docker,
-                MainTab.Downloads,
-                MainTab.Settings,
-            )
-            val isSecondaryTool = selectedTab !in mobileTabs
-            PlatformBackHandler(enabled = isSecondaryTool) {
-                selectTab(MainTab.Settings)
+            val isOpsTool = selectedTab in OpsToolTabs
+            PlatformBackHandler(enabled = isOpsTool) {
+                selectTab(lastRootTab)
             }
-            Scaffold(
-                bottomBar = {
-                    NavigationBar {
-                        mobileTabs.forEach { tab ->
-                            val tabLabel = tab.label(s)
-                            NavigationBarItem(
-                                selected = selectedTab == tab || (isSecondaryTool && tab == MainTab.Settings),
-                                onClick = { selectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
-                                label = { Text(tabLabel) },
+
+            CompositionLocalProvider(
+                LocalFloatingBarBottomPadding provides if (isOpsTool) 20.dp else 96.dp,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (isOpsTool) {
+                            OpsToolTopBar(
+                                title = selectedTab.label(s),
+                                switchLabel = s.opsSwitchTool,
+                                onBack = { selectTab(lastRootTab) },
+                                onOpenSwitcher = { showToolSwitcher = true },
                             )
-                        }
-                    }
-                },
-            ) { innerPadding ->
-                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    if (isSecondaryTool) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            IconButton(onClick = { selectTab(MainTab.Settings) }) {
-                                Icon(DsmgrIcons.ArrowBack, contentDescription = s.commonBackToMore)
+                            Surface(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                                color = palette.sheetCanvas,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+                                    TabContent(
+                                        tab = selectedTab,
+                                        onSelectTab = selectTab,
+                                    )
+                                }
                             }
-                            Text(
-                                text = "${s.commonBackToMore} · ${selectedTab.label(s)}",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                TabContent(
+                                    tab = selectedTab,
+                                    onSelectTab = selectTab,
+                                )
+                            }
                         }
-                        HorizontalDivider()
                     }
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        TabContent(
-                            tab = selectedTab,
-                            onSelectTab = selectTab,
+
+                    // Floating Pill Bottom Dock on top-level tabs
+                    if (!isOpsTool) {
+                        FloatingBottomDock(
+                            tabs = MobileRootTabs,
+                            selectedTab = selectedTab,
+                            onSelect = selectTab,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+
+            if (showToolSwitcher) {
+                ModalBottomSheet(
+                    onDismissRequest = { showToolSwitcher = false },
+                    containerColor = palette.sheetCanvas,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = s.opsSwitchTool,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.headerTitle,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                            OpsToolTabs.forEachIndexed { idx, tool ->
+                                val isCurrent = tool == selectedTab
+                                DsmgrListRow(
+                                    icon = tool.icon,
+                                    title = tool.label(s),
+                                    subtitle = tool.subtitle(s),
+                                    iconTint = if (isCurrent) MaterialTheme.colorScheme.primary else palette.iconBadgeTint,
+                                    iconBg = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                                    showDivider = idx > 0,
+                                    onClick = {
+                                        showToolSwitcher = false
+                                        selectedTabName = tool.name
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpsToolTopBar(
+    title: String,
+    switchLabel: String,
+    onBack: () -> Unit,
+    onOpenSwitcher: () -> Unit,
+) {
+    val palette = dsmgrColors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.headerTint)
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            onClick = onBack,
+            shape = CircleShape,
+            color = palette.headerButtonBg,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = DsmgrIcons.ArrowBack,
+                    contentDescription = null,
+                    tint = palette.headerTitle,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = palette.headerTitle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Surface(
+            onClick = onOpenSwitcher,
+            shape = CircleShape,
+            color = palette.headerButtonBg,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = DsmgrIcons.SwapHoriz,
+                    contentDescription = switchLabel,
+                    tint = palette.headerTitle,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = switchLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.headerTitle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomDock(
+    tabs: List<MainTab>,
+    selectedTab: MainTab,
+    onSelect: (MainTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val s = strings
+    val palette = dsmgrColors
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(66.dp),
+        shape = RoundedCornerShape(33.dp),
+        color = palette.dockSurface,
+        shadowElevation = 12.dp,
+        border = BorderStroke(1.dp, palette.dockBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEach { tab ->
+                val isSelected = tab == selectedTab
+                val pillBg by animateColorAsState(
+                    if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                )
+                val contentColor by animateColorAsState(
+                    if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val tabLabel = tab.label(s)
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(pillBg)
+                        .clickable { onSelect(tab) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tabLabel,
+                            tint = contentColor,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        Text(
+                            text = tabLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -390,8 +673,22 @@ private fun TabContent(
     onSelectTab: (MainTab) -> Unit,
 ) {
     when (tab) {
-        MainTab.Dashboard -> DashboardScreen()
+        MainTab.Dashboard -> DashboardScreen(
+            onOpenQuickTool = { tool ->
+                val target = when (tool) {
+                    DashboardQuickTool.DOCKER -> MainTab.Docker
+                    DashboardQuickTool.DOWNLOADS -> MainTab.Downloads
+                    DashboardQuickTool.STORAGE -> MainTab.Storage
+                    DashboardQuickTool.PACKAGES -> MainTab.Packages
+                    DashboardQuickTool.VMM -> MainTab.Vmm
+                    DashboardQuickTool.LOGS -> MainTab.Logs
+                    DashboardQuickTool.CONTROL_PANEL -> MainTab.ControlPanel
+                }
+                onSelectTab(target)
+            },
+        )
         MainTab.Files -> FilesScreen()
+        MainTab.OpsHub -> OpsHubScreen(onOpenTool = onSelectTab)
         MainTab.Docker -> DockerScreen()
         MainTab.Downloads -> DownloadStationScreen()
         MainTab.Storage -> StorageScreen()
@@ -399,12 +696,6 @@ private fun TabContent(
         MainTab.Vmm -> VmmScreen()
         MainTab.Logs -> LogsScreen()
         MainTab.ControlPanel -> ControlPanelScreen()
-        MainTab.Settings -> SettingsScreen(
-            onOpenPackages = { onSelectTab(MainTab.Packages) },
-            onOpenStorage = { onSelectTab(MainTab.Storage) },
-            onOpenVmm = { onSelectTab(MainTab.Vmm) },
-            onOpenLogs = { onSelectTab(MainTab.Logs) },
-            onOpenControlPanel = { onSelectTab(MainTab.ControlPanel) },
-        )
+        MainTab.Settings -> SettingsScreen()
     }
 }
