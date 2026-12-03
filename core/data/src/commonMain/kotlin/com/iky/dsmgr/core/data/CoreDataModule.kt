@@ -11,4 +11,5 @@ val coreDataModule = module {
     single<ContainerRepository> { DefaultContainerRepository(get()) }
     single<PackageRepository> { DefaultPackageRepository(get()) }
     single<DownloadStationRepository> { DefaultDownloadStationRepository(get()) }
+    single<StorageRepository> { DefaultStorageRepository(get()) }
 }

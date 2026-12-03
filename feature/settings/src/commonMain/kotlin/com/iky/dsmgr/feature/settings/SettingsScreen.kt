@@ -38,6 +38,7 @@ private enum class PowerAction(val title: String, val confirmMessage: String) {
 fun SettingsScreen(
     modifier: Modifier = Modifier,
     onOpenPackages: (() -> Unit)? = null,
+    onOpenStorage: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
@@ -85,6 +86,27 @@ fun SettingsScreen(
                         )
                     }
                     OutlinedButton(onClick = onOpenPackages) {
+                        Text("打开")
+                    }
+                }
+            }
+        }
+
+        if (onOpenStorage != null) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("存储空间管理员", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "查看存储卷、存储池与硬盘 S.M.A.R.T. 状态",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenStorage) {
                         Text("打开")
                     }
                 }
