@@ -162,4 +162,20 @@ class FileStationApiTest {
 
         assertIs<DsmResult.Success<Unit>>(api.uploadBytes("/docker", "test.txt", "hello".encodeToByteArray()))
     }
+
+    @Test
+    fun downloadBytesRejectsDsmJsonErrorBody() = runTest {
+        val engine = MockEngine {
+            respond(
+                """{"success":false,"error":{"code":119}}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val result = assertIs<DsmResult.Failure>(api.downloadBytes("/docker/secret.txt"))
+        val err = assertIs<com.iky.dsmgr.core.model.DsmError.SessionExpired>(result.error)
+        assertEquals(119, err.code)
+    }
 }

@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -43,5 +44,24 @@ class QuickConnectResolverTest {
         assertTrue(result.candidateBaseUrls.contains("https://myhome.synology.me:5001"))
         assertTrue(result.candidateBaseUrls.contains("https://203.0.113.10:5001"))
         assertTrue(result.candidateBaseUrls.contains("https://mynas.cn2.quickconnect.to"))
+    }
+
+    @Test
+    fun usesHttpPortalIdWhenPreferHttpsIsFalse() = runTest {
+        var capturedBody = ""
+        val engine = MockEngine { request ->
+            capturedBody = assertIs<TextContent>(request.body).text
+            respond(
+                """{"errno": 0, "service": {"port": 5000}, "server": {"interface": [{"ip": "192.168.1.50"}]}}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val resolver = QuickConnectResolver(HttpClient(engine))
+        val result = assertIs<DsmResult.Success<QuickConnectResolution>>(resolver.resolve("mynas", preferHttps = false)).data
+
+        assertTrue(capturedBody.contains(""""id":"dsm_portal""""))
+        assertEquals("http://192.168.1.50:5000", result.candidateBaseUrls.first())
     }
 }

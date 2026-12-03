@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -282,7 +283,7 @@ class FileStationApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
 
         return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
-            val bytes = client.getAuthenticatedBytes(
+            client.getAuthenticatedBytes(
                 endpoint = endpoint,
                 method = "download",
                 extraParams = mapOf(
@@ -290,7 +291,6 @@ class FileStationApi(
                     "mode" to "download",
                 ),
             )
-            DsmResult.Success(bytes)
         }
     }
 
@@ -365,6 +365,7 @@ class FileStationApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "FileStation request failed: $apiName", t))
     }
 }

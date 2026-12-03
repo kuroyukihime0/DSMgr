@@ -21,9 +21,13 @@ data class NasProfile(
     val username: String,
     val dsmVersion: String? = null,
     val model: String? = null,
+    val quickConnectId: String? = null,
 ) {
     val baseUrl: String
         get() = "${if (useHttps) "https" else "http"}://$host:$port"
+
+    val displayEndpoint: String
+        get() = quickConnectId?.takeIf { it.isNotBlank() }?.let { "QuickConnect: $it" } ?: baseUrl
 }
 
 @Serializable

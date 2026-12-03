@@ -9,6 +9,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -42,7 +43,7 @@ class QuickConnectResolver(
             put("command", "get_server_info")
             put("stop_when_error", false)
             put("stop_when_success", false)
-            put("id", "dsm_portal_https")
+            put("id", if (preferHttps) "dsm_portal_https" else "dsm_portal")
             put("serverID", cleanId)
             put("is_gofile", false)
         }
@@ -66,6 +67,7 @@ class QuickConnectResolver(
                 DsmResult.Success(QuickConnectResolution(cleanId, candidates))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             DsmResult.Failure(DsmError.Network(t.message ?: "QuickConnect 解析异常", t))
         }
     }

@@ -5,6 +5,7 @@ import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -64,8 +65,10 @@ class ContainerManagerApi(
             if (envelope.success && envelope.data != null) {
                 val mapped = envelope.data.containers.map { dto ->
                     val statusText = dto.status.ifBlank { dto.state.ifBlank { "unknown" } }
-                    val running = statusText.equals("running", ignoreCase = true) ||
-                        statusText.startsWith("up", ignoreCase = true)
+                    val running = dto.status.equals("running", ignoreCase = true) ||
+                        dto.status.startsWith("up", ignoreCase = true) ||
+                        dto.state.equals("running", ignoreCase = true) ||
+                        dto.state.startsWith("up", ignoreCase = true)
                     DockerContainer(
                         name = dto.name.removePrefix("/"),
                         image = dto.image,
@@ -152,6 +155,7 @@ class ContainerManagerApi(
     ): DsmResult<T> = try {
         block()
     } catch (t: Throwable) {
+        if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "Container Manager request failed: $apiName", t))
     }
 }

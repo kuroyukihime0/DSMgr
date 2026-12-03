@@ -9,6 +9,7 @@ import com.iky.dsmgr.core.model.StoragePoolInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
 import com.iky.dsmgr.core.network.DsmJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -80,6 +81,7 @@ class DashboardApi(
                 DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.SystemPower.apiName, envelope.error))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             DsmResult.Failure(DsmError.Network(t.message ?: "Power action failed", t))
         }
     }

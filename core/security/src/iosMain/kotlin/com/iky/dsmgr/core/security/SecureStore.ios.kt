@@ -11,6 +11,8 @@ import platform.CoreFoundation.CFMutableDictionaryRef
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
@@ -21,7 +23,11 @@ import platform.Foundation.dataUsingEncoding
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
+import platform.Security.SecItemUpdate
+import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessible
+import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
@@ -54,17 +60,29 @@ private class IosKeychainKeyValueStore : KeyValueStore {
     }
 
     override fun putString(key: String, value: String) {
-        remove(key)
         val nsString = NSString.create(string = value)
         val data = nsString.dataUsingEncoding(NSUTF8StringEncoding) ?: return
         val serviceRef = CFBridgingRetain(SERVICE_NAME)
         val accountRef = CFBridgingRetain(key)
         val dataRef = CFBridgingRetain(data)
         val query = createBaseQuery(serviceRef, accountRef)
-        CFDictionarySetValue(query, kSecValueData, dataRef)
+        val updateAttrs = CFDictionaryCreateMutable(
+            null,
+            2,
+            kCFTypeDictionaryKeyCallBacks.ptr,
+            kCFTypeDictionaryValueCallBacks.ptr,
+        )!!
+        CFDictionarySetValue(updateAttrs, kSecValueData, dataRef)
+        CFDictionarySetValue(updateAttrs, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         try {
-            SecItemAdd(query, null)
+            val updateStatus = SecItemUpdate(query, updateAttrs)
+            if (updateStatus == errSecItemNotFound) {
+                CFDictionarySetValue(query, kSecValueData, dataRef)
+                CFDictionarySetValue(query, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                SecItemAdd(query, null)
+            }
         } finally {
+            CFRelease(updateAttrs)
             CFRelease(query)
             CFBridgingRelease(serviceRef)
             CFBridgingRelease(accountRef)
@@ -89,7 +107,12 @@ private class IosKeychainKeyValueStore : KeyValueStore {
         serviceRef: kotlinx.cinterop.COpaquePointer?,
         accountRef: kotlinx.cinterop.COpaquePointer?,
     ): CFMutableDictionaryRef {
-        val dict = CFDictionaryCreateMutable(null, 5, null, null)!!
+        val dict = CFDictionaryCreateMutable(
+            null,
+            5,
+            kCFTypeDictionaryKeyCallBacks.ptr,
+            kCFTypeDictionaryValueCallBacks.ptr,
+        )!!
         CFDictionarySetValue(dict, kSecClass, kSecClassGenericPassword)
         CFDictionarySetValue(dict, kSecAttrService, serviceRef)
         CFDictionarySetValue(dict, kSecAttrAccount, accountRef)

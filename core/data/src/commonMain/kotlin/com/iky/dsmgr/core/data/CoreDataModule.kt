@@ -1,13 +1,16 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.ApiRegistry
+import com.iky.dsmgr.core.security.KeyValueStore
 import com.iky.dsmgr.core.security.NasProfileStore
+import com.iky.dsmgr.core.security.createSecureKeyValueStore
 import org.koin.dsl.module
 
 val coreDataModule = module {
     single { ApiRegistry() }
-    single { NasProfileStore() }
-    single<PreferencesRepository> { DefaultPreferencesRepository() }
+    single<KeyValueStore> { createSecureKeyValueStore() }
+    single { NasProfileStore(get()) }
+    single<PreferencesRepository> { DefaultPreferencesRepository(get()) }
     single<AuthRepository> { DefaultAuthRepository(get()) }
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
     single<FileStationRepository> { DefaultFileStationRepository(get()) }
