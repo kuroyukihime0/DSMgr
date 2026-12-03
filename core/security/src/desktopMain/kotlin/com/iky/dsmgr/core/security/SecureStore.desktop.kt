@@ -1,0 +1,94 @@
+package com.iky.dsmgr.core.security
+
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+private class DesktopAesKeyValueStore : KeyValueStore {
+    private val dir = File(System.getProperty("user.home"), ".dsmgr").apply {
+        if (!exists()) mkdirs()
+        setReadable(false, false)
+        setWritable(false, false)
+        setExecutable(false, false)
+        setReadable(true, true)
+        setWritable(true, true)
+        setExecutable(true, true)
+    }
+    private val keyFile = File(dir, "vault.key")
+    private val dataFile = File(dir, "vault.dat")
+    private val json = Json { ignoreUnknownKeys = true }
+    private val mapSerializer = MapSerializer(String.serializer(), String.serializer())
+    private val lock = Any()
+
+    override fun getString(key: String): String? = synchronized(lock) {
+        readMap()[key]
+    }
+
+    override fun putString(key: String, value: String) = synchronized(lock) {
+        val current = readMap().toMutableMap()
+        current[key] = value
+        writeMap(current)
+    }
+
+    override fun remove(key: String) = synchronized(lock) {
+        val current = readMap().toMutableMap()
+        if (current.remove(key) != null) {
+            writeMap(current)
+        }
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        if (keyFile.exists()) {
+            val raw = Base64.getDecoder().decode(keyFile.readText().trim())
+            return SecretKeySpec(raw, "AES")
+        }
+        val keyGen = KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }
+        val key = keyGen.generateKey()
+        keyFile.writeText(Base64.getEncoder().encodeToString(key.encoded))
+        restrictFilePermissions(keyFile)
+        return key
+    }
+
+    private fun readMap(): Map<String, String> {
+        if (!dataFile.exists()) return emptyMap()
+        return runCatching {
+            val combined = Base64.getDecoder().decode(dataFile.readText().trim())
+            val iv = combined.copyOfRange(0, 12)
+            val cipherBytes = combined.copyOfRange(12, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            val plain = String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            json.decodeFromString(mapSerializer, plain)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeMap(map: Map<String, String>) {
+        val plain = json.encodeToString(mapSerializer, map).toByteArray(Charsets.UTF_8)
+        val iv = ByteArray(12).apply { SecureRandom().nextBytes(this) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        val cipherBytes = cipher.doFinal(plain)
+        val combined = ByteArray(iv.size + cipherBytes.size)
+        iv.copyInto(combined, destinationOffset = 0)
+        cipherBytes.copyInto(combined, destinationOffset = iv.size)
+        dataFile.writeText(Base64.getEncoder().encodeToString(combined))
+        restrictFilePermissions(dataFile)
+    }
+
+    private fun restrictFilePermissions(file: File) {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(true, true)
+    }
+}
+
+actual fun createSecureKeyValueStore(): KeyValueStore = DesktopAesKeyValueStore()
