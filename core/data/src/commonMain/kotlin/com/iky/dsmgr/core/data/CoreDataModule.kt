@@ -8,4 +8,5 @@ val coreDataModule = module {
     single<AuthRepository> { DefaultAuthRepository() }
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
     single<FileStationRepository> { DefaultFileStationRepository(get()) }
+    single<ContainerRepository> { DefaultContainerRepository(get()) }
 }
