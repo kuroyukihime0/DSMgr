@@ -1,0 +1,125 @@
+name: Release CD
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble Android Release APK
+        run: ./gradlew :composeApp:assembleRelease --no-daemon
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: composeApp/build/outputs/apk/release/*.apk
+
+  build-desktop:
+    name: Package Desktop (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-15
+            task: :composeApp:packageDmg
+            artifact_path: composeApp/build/compose/binaries/main/dmg/*.dmg
+          - platform: windows
+            os: windows-latest
+            task: :composeApp:packageMsi
+            artifact_path: composeApp/build/compose/binaries/main/msi/*.msi
+          - platform: linux
+            os: ubuntu-latest
+            task: :composeApp:packageDeb
+            artifact_path: composeApp/build/compose/binaries/main/deb/*.deb
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Package ${{ matrix.platform }} installer
+        run: ./gradlew ${{ matrix.task }} --no-daemon
+
+      - name: Upload Desktop installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          path: ${{ matrix.artifact_path }}
+
+  build-ios-framework:
+    name: Build iOS Release Framework
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Link iOS Arm64 Release Framework
+        run: ./gradlew :composeApp:linkReleaseFrameworkIosArm64 --no-daemon
+
+      - name: Archive ComposeApp.framework
+        run: |
+          cd composeApp/build/bin/iosArm64/releaseFramework
+          zip -r ComposeApp-iosArm64.framework.zip ComposeApp.framework
+
+      - name: Upload iOS Framework
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-framework
+          path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp-iosArm64.framework.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-android, build-desktop, build-ios-framework]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
