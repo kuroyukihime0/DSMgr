@@ -23,6 +23,7 @@ captures/
 proguard/
 
 # iOS / Xcode
+iosApp/DSMgr.xcodeproj/
 *.xcodeproj/project.xcworkspace/
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
