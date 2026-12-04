@@ -216,7 +216,7 @@ class SynologyApiClient(
         )
         for ((spec, method) in candidates) {
             val endpoint = registry.resolve(spec) ?: continue
-            val name = runCatching {
+            val name = try {
                 val raw = postAuthenticatedForm(endpoint = endpoint, method = method)
                 val envelope = decodeEnvelope(raw, kotlinx.serialization.json.JsonElement.serializer())
                 if (envelope.success && envelope.data is kotlinx.serialization.json.JsonObject) {
@@ -227,7 +227,11 @@ class SynologyApiClient(
                 } else {
                     null
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             if (!name.isNullOrBlank()) return name
         }
         return null

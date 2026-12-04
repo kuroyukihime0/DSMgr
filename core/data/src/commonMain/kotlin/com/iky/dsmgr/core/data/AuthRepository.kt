@@ -302,7 +302,7 @@ internal suspend inline fun <T> AuthRepository.withActiveClient(
 ): DsmResult<T> {
     val client = activeClient ?: return DsmResult.Failure(DsmError.SessionExpired(119))
     val result = block(client)
-    if (result is DsmResult.Failure && result.error is DsmError.SessionExpired) {
+    if (result is DsmResult.Failure && result.error is DsmError.SessionExpired && activeClient === client) {
         handleSessionExpired()
     }
     return result

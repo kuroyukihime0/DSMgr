@@ -122,7 +122,12 @@ fun PhotosScreen(
         viewingItemIndex != null || folderStack.isNotEmpty() || selectedAlbum != null,
     ) {
         when {
-            viewingItemIndex != null && !isDownloadingOriginal -> viewingItemIndex = null
+            viewingItemIndex != null -> {
+                if (!isDownloadingOriginal) {
+                    viewingItemIndex = null
+                    viewerFeedback = null
+                }
+            }
             folderStack.isNotEmpty() -> folderStack = folderStack.dropLast(1)
             selectedAlbum != null -> selectedAlbum = null
         }

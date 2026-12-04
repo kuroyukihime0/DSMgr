@@ -274,7 +274,7 @@ fun DashboardScreen(
                                         onClick = { revealEndpoint = !revealEndpoint },
                                         shape = CircleShape,
                                         color = Color.Transparent,
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(36.dp),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
@@ -285,7 +285,7 @@ fun DashboardScreen(
                                                 },
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }

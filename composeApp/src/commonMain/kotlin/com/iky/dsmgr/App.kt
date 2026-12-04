@@ -380,13 +380,13 @@ private fun RootRouter(authRepository: AuthRepository = koinInject()) {
         )
     } else {
         LaunchedEffect(Unit) { allowAutoConnect = false }
-        AdaptiveMainShell()
+        AdaptiveMainShell(sessionKey = activeSession?.profile?.id.orEmpty())
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AdaptiveMainShell() {
+private fun AdaptiveMainShell(sessionKey: String) {
     val s = strings
     val palette = dsmgrColors
     var selectedTabName by rememberSaveable { mutableStateOf(MainTab.Dashboard.name) }
@@ -396,6 +396,19 @@ private fun AdaptiveMainShell() {
     val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
     val lastRootTab = runCatching { MainTab.valueOf(lastRootTabName) }.getOrDefault(MainTab.OpsHub)
     val tabStateHolder = rememberSaveableStateHolder()
+
+    var previousSessionKey by remember { mutableStateOf(sessionKey) }
+    LaunchedEffect(sessionKey) {
+        if (previousSessionKey != sessionKey) {
+            MainTab.entries.filter { it != MainTab.Settings }.forEach { tab ->
+                tabStateHolder.removeState("${previousSessionKey}_${tab.name}")
+            }
+            previousSessionKey = sessionKey
+        }
+    }
+
+    fun tabStateKey(tab: MainTab): String =
+        if (tab == MainTab.Settings) tab.name else "${sessionKey}_${tab.name}"
 
     val selectTab: (MainTab) -> Unit = { target ->
         if (target in MobileRootTabs) {
@@ -452,7 +465,7 @@ private fun AdaptiveMainShell() {
                     }
                     VerticalDivider(thickness = 1.dp, color = palette.cardBorder)
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        tabStateHolder.SaveableStateProvider(effectiveDesktopTab.name) {
+                        tabStateHolder.SaveableStateProvider(tabStateKey(effectiveDesktopTab)) {
                             TabContent(
                                 tab = effectiveDesktopTab,
                                 onSelectTab = selectTab,
@@ -486,7 +499,7 @@ private fun AdaptiveMainShell() {
                                 color = palette.sheetCanvas,
                             ) {
                                 Box(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-                                    tabStateHolder.SaveableStateProvider(selectedTab.name) {
+                                    tabStateHolder.SaveableStateProvider(tabStateKey(selectedTab)) {
                                         TabContent(
                                             tab = selectedTab,
                                             onSelectTab = selectTab,
@@ -496,7 +509,7 @@ private fun AdaptiveMainShell() {
                             }
                         } else {
                             Box(modifier = Modifier.fillMaxSize()) {
-                                tabStateHolder.SaveableStateProvider(selectedTab.name) {
+                                tabStateHolder.SaveableStateProvider(tabStateKey(selectedTab)) {
                                     TabContent(
                                         tab = selectedTab,
                                         onSelectTab = selectTab,

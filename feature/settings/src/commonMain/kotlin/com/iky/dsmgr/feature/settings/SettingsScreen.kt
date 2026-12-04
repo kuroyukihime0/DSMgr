@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
@@ -179,7 +181,7 @@ fun SettingsScreen(
                                         onClick = { revealEndpoints = !revealEndpoints },
                                         shape = CircleShape,
                                         color = androidx.compose.ui.graphics.Color.Transparent,
-                                        modifier = Modifier.size(26.dp),
+                                        modifier = Modifier.size(36.dp),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
@@ -190,7 +192,7 @@ fun SettingsScreen(
                                                 },
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
@@ -547,13 +549,23 @@ fun SettingsScreen(
             onDismissRequest = { if (switchingProfileId == null) otpTargetProfile = null },
             title = { Text(target.name) },
             text = {
-                OutlinedTextField(
-                    value = otpInput,
-                    onValueChange = { otpInput = it },
-                    label = { Text(s.authOtpLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = otpInput,
+                        onValueChange = { otpInput = it.filter(Char::isDigit).take(6) },
+                        label = { Text(s.authOtpLabel) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!switchErrorText.isNullOrBlank()) {
+                        Text(
+                            text = switchErrorText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
@@ -566,7 +578,10 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(
                     enabled = switchingProfileId == null,
-                    onClick = { otpTargetProfile = null },
+                    onClick = {
+                        otpTargetProfile = null
+                        switchErrorText = null
+                    },
                 ) {
                     Text(s.commonCancel)
                 }
