@@ -419,7 +419,7 @@ object StringsDe : DsmgrStrings {
     override val agentShortLabel = "KI-Ops"
     override val agentTitle = "KI-NAS-Assistent"
     override val agentWelcomeTitle = "DSMgr KI-Ops-Assistent"
-    override val agentWelcomeSubtitle = "34 integrierte NAS-Tools: System & Festplatten-SMART, Wartezeit, Docker/Compose, Container-Shell, Dateien, Pakete, Protokolle, Aufgaben, VMM & Downloads"
+    override val agentWelcomeSubtitle = "41 integrierte NAS-Tools: System/Prozesse & Festplatten-SMART, Wartezeit, Docker/Compose, Container-Shell, Dateien, Synology Photos, Pakete, Protokolle, Aufgaben, VMM & Downloads"
     override val agentOpsCardSubtitle = "NAS prüfen, Container-Logs analysieren, Compose bereitstellen und kontrolliert Shell-Befehle ausführen"
     override val agentNotConfiguredHint = "Nicht konfiguriert · Modell rechts einstellen"
     override val agentConfigureBtn = "KI-Modell konfigurieren (DeepSeek / OpenAI / Gemini / Ollama)"

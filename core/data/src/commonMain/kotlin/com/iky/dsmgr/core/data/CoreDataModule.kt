@@ -35,12 +35,14 @@ val coreDataModule = module {
                 dashboardRepository = get(),
                 containerRepository = get(),
                 fileStationRepository = get(),
+                transferRepository = get(),
                 storageRepository = get(),
                 packageRepository = get(),
                 logCenterRepository = get(),
                 controlPanelRepository = get(),
                 vmmRepository = get(),
                 downloadStationRepository = get(),
+                photosRepository = get(),
             ),
         )
     }
