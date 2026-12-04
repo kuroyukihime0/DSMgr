@@ -49,7 +49,7 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION=$(grep -E 'versionName[[:space:]]*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            VERSION=$(grep -E '^dsmgr\.versionName=' gradle.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')
           fi
           VERSION="${VERSION:-dev}"
           mkdir -p build/release-apk
@@ -148,7 +148,7 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION=$(grep -E 'versionName[[:space:]]*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            VERSION=$(grep -E '^dsmgr\.versionName=' gradle.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')
           fi
           VERSION="${VERSION:-dev}"
           mkdir -p build/ipa/Payload

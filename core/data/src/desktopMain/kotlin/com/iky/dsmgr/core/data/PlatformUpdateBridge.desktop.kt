@@ -17,7 +17,7 @@ actual fun currentPlatform(): AppPlatform {
 actual fun currentAppVersion(): String {
     System.getProperty("dsmgr.app.version")?.takeIf { it.isNotBlank() }?.let { return it }
     System.getProperty("jpackage.app-version")?.takeIf { it.isNotBlank() }?.let { return it }
-    return "1.0.0"
+    return DsmgrBuildInfo.VERSION_NAME
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()

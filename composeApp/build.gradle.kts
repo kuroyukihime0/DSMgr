@@ -152,3 +152,35 @@ compose.desktop {
         }
     }
 }
+
+val syncIosVersion = tasks.register("syncIosVersion") {
+    val versionName = providers.gradleProperty("dsmgr.versionName").get()
+    val versionCode = providers.gradleProperty("dsmgr.versionCode").get()
+    val plistFile = rootProject.file("iosApp/iosApp/Info.plist")
+    inputs.property("versionName", versionName)
+    inputs.property("versionCode", versionCode)
+    outputs.file(plistFile)
+    doLast {
+        if (!plistFile.exists()) return@doLast
+        val original = plistFile.readText()
+        val updated = original
+            .replace(
+                Regex("(<key>CFBundleShortVersionString</key>\\s*<string>)[^<]*(</string>)"),
+                "$1$versionName$2",
+            )
+            .replace(
+                Regex("(<key>CFBundleVersion</key>\\s*<string>)[^<]*(</string>)"),
+                "$1$versionCode$2",
+            )
+        if (updated != original) {
+            plistFile.writeText(updated)
+        }
+    }
+}
+
+tasks.matching {
+    (it.name.startsWith("link") && it.name.contains("FrameworkIos")) ||
+        it.name == "embedAndSignAppleFrameworkForXcode"
+}.configureEach {
+    dependsOn(syncIosVersion)
+}
