@@ -241,6 +241,46 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 2
     }
+    val PhotosRecentlyAdded = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.RecentlyAdded"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosPerson = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Person"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosConcept = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Concept"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosGeocoding = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Geocoding"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosGeneralTag = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.GeneralTag"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosSimilarItem = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.SimilarItem"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosTeamSimilarItem = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Browse.SimilarItem"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosFavorite = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Favorite"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
 }
 
 class ApiRegistry(

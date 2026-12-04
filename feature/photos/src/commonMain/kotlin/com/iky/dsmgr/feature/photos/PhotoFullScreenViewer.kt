@@ -2,6 +2,10 @@ package com.iky.dsmgr.feature.photos
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -9,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -16,30 +21,40 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +82,9 @@ import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoItem
+import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -91,10 +108,12 @@ fun PhotoFullScreenPreview(
         photosRepository = photosRepository,
         imageLoader = imageLoader,
         isDownloading = false,
+        isDeleting = false,
         feedbackMessage = null,
         feedbackIsError = false,
         onClearFeedback = {},
         onDownload = {},
+        onDelete = {},
         onDismiss = onDismiss,
     )
 }
@@ -107,10 +126,12 @@ internal fun PhotoFullScreenViewer(
     photosRepository: PhotosRepository,
     imageLoader: ImageLoader,
     isDownloading: Boolean,
+    isDeleting: Boolean,
     feedbackMessage: String?,
     feedbackIsError: Boolean,
     onClearFeedback: () -> Unit,
     onDownload: (PhotoItem) -> Unit,
+    onDelete: (PhotoItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -121,10 +142,15 @@ internal fun PhotoFullScreenViewer(
 
     var showChrome by remember { mutableStateOf(true) }
     var currentPageZoomed by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var pendingDeleteItem by remember { mutableStateOf<PhotoItem?>(null) }
+    var infoTargetItem by remember { mutableStateOf<PhotoItem?>(null) }
+    var detailInfo by remember { mutableStateOf<PhotoDetailInfo?>(null) }
+    var isLoadingDetail by remember { mutableStateOf(false) }
 
-    // Follow app light/dark theme when chrome is visible; fade to pure black when immersive chrome is hidden
+    // Always follow app light/dark theme (including immersive mode when chrome is hidden)
     val isAppDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val useDarkSurface = isAppDark || !showChrome
+    val useDarkSurface = isAppDark
     val canvasColor by animateColorAsState(
         targetValue = if (useDarkSurface) Color.Black else Color.White,
         label = "viewerCanvas",
@@ -156,6 +182,7 @@ internal fun PhotoFullScreenViewer(
     LaunchedEffect(pagerState.currentPage) {
         currentPageZoomed = false
         originalLoadError = null
+        showMoreMenu = false
         // Cancel any in-flight original load from the previous page so swiping away saves bandwidth.
         val activeKey = items.getOrNull(pagerState.currentPage)?.let { "${it.space}_${it.id}" }
         if (loadingOriginalKey != null && loadingOriginalKey != activeKey) {
@@ -167,7 +194,31 @@ internal fun PhotoFullScreenViewer(
         onClearFeedback()
     }
 
-    val currentItem = items.getOrNull(pagerState.currentPage) ?: items[safeInitial]
+    LaunchedEffect(infoTargetItem?.id, infoTargetItem?.space) {
+        val target = infoTargetItem ?: return@LaunchedEffect
+        detailInfo = PhotoDetailInfo(
+            id = target.id,
+            filename = target.filename,
+            type = target.type,
+            space = target.space,
+            fileSizeBytes = target.fileSizeBytes,
+            timeEpochSec = target.timeEpochSec,
+            width = target.width,
+            height = target.height,
+        )
+        isLoadingDetail = true
+        try {
+            when (val res = photosRepository.getItemDetail(target)) {
+                is DsmResult.Success -> detailInfo = res.data
+                is DsmResult.Failure -> Unit
+            }
+        } finally {
+            isLoadingDetail = false
+        }
+    }
+
+    val safeCurrentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val currentItem = items[safeCurrentPage]
     val currentKey = "${currentItem.space}_${currentItem.id}"
     val isOriginalLoaded = originalBytesMap.containsKey(currentKey)
     val isLoadingOriginal = loadingOriginalKey == currentKey
@@ -227,7 +278,7 @@ internal fun PhotoFullScreenViewer(
                 userScrollEnabled = !currentPageZoomed,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
-                val photo = items[page]
+                val photo = items.getOrNull(page) ?: return@HorizontalPager
                 val pageKey = "${photo.space}_${photo.id}"
                 ZoomablePhotoPage(
                     item = photo,
@@ -258,15 +309,25 @@ internal fun PhotoFullScreenViewer(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    scrimColor.copy(alpha = if (isAppDark) 0.78f else 0.94f),
-                                    scrimColor.copy(alpha = if (isAppDark) 0.36f else 0.72f),
-                                    Color.Transparent,
-                                ),
+                                colorStops = if (isAppDark) {
+                                    arrayOf(
+                                        0.00f to scrimColor.copy(alpha = 0.72f),
+                                        0.50f to scrimColor.copy(alpha = 0.46f),
+                                        0.80f to scrimColor.copy(alpha = 0.16f),
+                                        1.00f to scrimColor.copy(alpha = 0.00f),
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to scrimColor.copy(alpha = 0.92f),
+                                        0.50f to scrimColor.copy(alpha = 0.72f),
+                                        0.80f to scrimColor.copy(alpha = 0.26f),
+                                        1.00f to scrimColor.copy(alpha = 0.00f),
+                                    )
+                                },
                             ),
                         )
                         .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 22.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -274,8 +335,8 @@ internal fun PhotoFullScreenViewer(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Surface(
-                            onClick = { if (!isDownloading) onDismiss() },
-                            enabled = !isDownloading,
+                            onClick = { if (!isDownloading && !isDeleting) onDismiss() },
+                            enabled = !isDownloading && !isDeleting,
                             shape = CircleShape,
                             color = buttonBg,
                             modifier = Modifier.size(38.dp),
@@ -302,15 +363,15 @@ internal fun PhotoFullScreenViewer(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${pagerState.currentPage + 1} / ${items.size}",
+                                text = "${safeCurrentPage + 1} / ${items.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = chromeSubInk,
                             )
                         }
 
                         Surface(
-                            onClick = { if (!isDownloading) onDownload(currentItem) },
-                            enabled = !isDownloading,
+                            onClick = { if (!isDownloading && !isDeleting) onDownload(currentItem) },
+                            enabled = !isDownloading && !isDeleting,
                             shape = CircleShape,
                             color = buttonBg,
                             modifier = Modifier.size(38.dp),
@@ -332,6 +393,73 @@ internal fun PhotoFullScreenViewer(
                                 }
                             }
                         }
+
+                        Box {
+                            Surface(
+                                onClick = { if (!isDownloading && !isDeleting) showMoreMenu = true },
+                                enabled = !isDownloading && !isDeleting,
+                                shape = CircleShape,
+                                color = buttonBg,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isDeleting) {
+                                        CircularProgressIndicator(
+                                            color = accentColor,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = DsmgrIcons.MoreVert,
+                                            contentDescription = s.photosMoreActions,
+                                            tint = chromeInk,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(s.photosActionInfo) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = DsmgrIcons.Info,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        infoTargetItem = currentItem
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = s.photosActionDelete,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = DsmgrIcons.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        pendingDeleteItem = currentItem
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -348,15 +476,25 @@ internal fun PhotoFullScreenViewer(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    scrimColor.copy(alpha = if (isAppDark) 0.42f else 0.78f),
-                                    scrimColor.copy(alpha = if (isAppDark) 0.84f else 0.96f),
-                                ),
+                                colorStops = if (isAppDark) {
+                                    arrayOf(
+                                        0.00f to scrimColor.copy(alpha = 0.00f),
+                                        0.24f to scrimColor.copy(alpha = 0.18f),
+                                        0.58f to scrimColor.copy(alpha = 0.52f),
+                                        1.00f to scrimColor.copy(alpha = 0.80f),
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to scrimColor.copy(alpha = 0.00f),
+                                        0.24f to scrimColor.copy(alpha = 0.28f),
+                                        0.58f to scrimColor.copy(alpha = 0.76f),
+                                        1.00f to scrimColor.copy(alpha = 0.94f),
+                                    )
+                                },
                             ),
                         )
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val activeBannerText = originalLoadError ?: feedbackMessage
@@ -563,6 +701,149 @@ internal fun PhotoFullScreenViewer(
                     )
                 }
             }
+
+            pendingDeleteItem?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { if (!isDeleting) pendingDeleteItem = null },
+                    title = { Text(s.photosDeleteConfirmTitle) },
+                    text = { Text(s.photosDeleteConfirmBody(target.filename)) },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !isDeleting,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            onClick = {
+                                pendingDeleteItem = null
+                                val targetKey = "${target.space}_${target.id}"
+                                if (loadingOriginalKey == targetKey) {
+                                    loadingOriginalJob?.cancel()
+                                    loadingOriginalJob = null
+                                    loadingOriginalKey = null
+                                    loadingOriginalProgressFlow.value = 0f
+                                }
+                                originalLoadError = null
+                                originalBytesMap.remove(targetKey)
+                                onDelete(target)
+                            },
+                        ) {
+                            Text(s.photosActionDelete)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            enabled = !isDeleting,
+                            onClick = { pendingDeleteItem = null },
+                        ) {
+                            Text(s.commonCancel)
+                        }
+                    },
+                )
+            }
+
+            infoTargetItem?.let {
+                val info = detailInfo
+                AlertDialog(
+                    onDismissRequest = { infoTargetItem = null },
+                    title = { Text(s.photosInfoTitle) },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 420.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (isLoadingDetail) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                            if (info != null) {
+                                PhotoDetailInfoRow(s.photosInfoFilename, info.filename)
+                                PhotoDetailInfoRow(
+                                    s.photosInfoSpace,
+                                    if (info.space == PhotoSpace.SHARED) s.photosTabShared else s.photosTabPersonal,
+                                )
+                                if (info.timeEpochSec > 0L) {
+                                    PhotoDetailInfoRow(s.photosInfoTakenTime, formatPhotoTimestamp(info.timeEpochSec))
+                                }
+                                if (info.width > 0 && info.height > 0) {
+                                    PhotoDetailInfoRow(s.photosInfoResolution, "${info.width} × ${info.height}")
+                                }
+                                if (info.fileSizeBytes > 0L) {
+                                    PhotoDetailInfoRow(s.photosInfoFileSize, formatPhotoFileSize(info.fileSizeBytes))
+                                }
+
+                                val durationMs = info.durationMs
+                                val codecParts = listOf(info.videoCodec, info.audioCodec)
+                                    .filter { it.isNotBlank() }
+                                    .map { it.uppercase() }
+                                if ((durationMs != null && durationMs > 0L) || codecParts.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    if (durationMs != null && durationMs > 0L) {
+                                        PhotoDetailInfoRow(s.photosInfoDuration, formatPhotoDuration(durationMs))
+                                    }
+                                    if (codecParts.isNotEmpty()) {
+                                        PhotoDetailInfoRow(s.photosInfoCodec, codecParts.joinToString(" / "))
+                                    }
+                                }
+
+                                val exposureParts = buildList {
+                                    if (info.focalLength.isNotBlank()) add(info.focalLength)
+                                    if (info.aperture.isNotBlank()) add(info.aperture)
+                                    if (info.exposureTime.isNotBlank()) add(info.exposureTime)
+                                    if (info.iso.isNotBlank()) {
+                                        val isoText = if (info.iso.startsWith("ISO", ignoreCase = true)) info.iso else "ISO ${info.iso}"
+                                        add(isoText)
+                                    }
+                                }
+                                if (info.camera.isNotBlank() || info.lens.isNotBlank() || exposureParts.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    if (info.camera.isNotBlank()) {
+                                        PhotoDetailInfoRow(s.photosInfoCamera, info.camera)
+                                    }
+                                    if (info.lens.isNotBlank()) {
+                                        PhotoDetailInfoRow(s.photosInfoLens, info.lens)
+                                    }
+                                    if (exposureParts.isNotEmpty()) {
+                                        PhotoDetailInfoRow(s.photosInfoExposure, exposureParts.joinToString("  ·  "))
+                                    }
+                                }
+
+                                val hasGps = info.latitude != null && info.longitude != null &&
+                                    (info.latitude != 0.0 || info.longitude != 0.0)
+                                if (info.address.isNotBlank() || hasGps) {
+                                    HorizontalDivider()
+                                    if (info.address.isNotBlank()) {
+                                        PhotoDetailInfoRow(s.photosInfoLocation, info.address)
+                                    }
+                                    if (hasGps) {
+                                        PhotoDetailInfoRow(
+                                            s.photosInfoCoordinates,
+                                            "${formatCoord(info.latitude!!)}, ${formatCoord(info.longitude!!)}",
+                                        )
+                                    }
+                                }
+
+                                if (info.tags.isNotEmpty() || info.description.isNotBlank()) {
+                                    HorizontalDivider()
+                                    if (info.tags.isNotEmpty()) {
+                                        PhotoDetailInfoRow(s.photosInfoTags, info.tags.joinToString(", "))
+                                    }
+                                    if (info.description.isNotBlank()) {
+                                        PhotoDetailInfoRow(s.photosInfoDescription, info.description)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { infoTargetItem = null }) {
+                            Text(s.commonClose)
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -608,14 +889,20 @@ private fun ZoomablePhotoPage(
     onTap: () -> Unit,
     onZoomStateChanged: (Boolean) -> Unit,
 ) {
-    var scale by remember(item.space, item.id) { mutableFloatStateOf(1f) }
-    var offset by remember(item.space, item.id) { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember(item.space, item.id) { Animatable(1f) }
+    val offsetAnim = remember(item.space, item.id) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var zoomAnimJob by remember(item.space, item.id) { mutableStateOf<Job?>(null) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val scale = scaleAnim.value
+    val offset = offsetAnim.value
+
     LaunchedEffect(isActivePage) {
-        if (!isActivePage && scale != 1f) {
-            scale = 1f
-            offset = Offset.Zero
+        if (!isActivePage && scaleAnim.value != 1f) {
+            zoomAnimJob?.cancel()
+            scaleAnim.snapTo(1f)
+            offsetAnim.snapTo(Offset.Zero)
         }
     }
 
@@ -637,12 +924,38 @@ private fun ZoomablePhotoPage(
         if (currentScale <= 1f || containerSize.width == 0 || containerSize.height == 0) {
             return Offset.Zero
         }
-        val maxX = (containerSize.width * (currentScale - 1f)) / 2f
-        val maxY = (containerSize.height * (currentScale - 1f)) / 2f
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        val (fittedW, fittedH) = if (item.width > 0 && item.height > 0) {
+            val imgAspect = item.width.toFloat() / item.height.toFloat()
+            val boxAspect = cw / ch
+            if (imgAspect > boxAspect) {
+                cw to (cw / imgAspect)
+            } else {
+                (ch * imgAspect) to ch
+            }
+        } else {
+            cw to ch
+        }
+        val maxX = ((fittedW * currentScale - cw) / 2f).coerceAtLeast(0f)
+        val maxY = ((fittedH * currentScale - ch) / 2f).coerceAtLeast(0f)
         return Offset(
             x = raw.x.coerceIn(-maxX, maxX),
             y = raw.y.coerceIn(-maxY, maxY),
         )
+    }
+
+    fun animateZoomTo(targetScale: Float, targetOffset: Offset) {
+        zoomAnimJob?.cancel()
+        val clamped = clampOffset(targetOffset, targetScale)
+        zoomAnimJob = scope.launch {
+            val specFloat = tween<Float>(durationMillis = 260, easing = FastOutSlowInEasing)
+            val specOffset = tween<Offset>(durationMillis = 260, easing = FastOutSlowInEasing)
+            val sJob = launch { scaleAnim.animateTo(targetScale, animationSpec = specFloat) }
+            val oJob = launch { offsetAnim.animateTo(clamped, animationSpec = specOffset) }
+            sJob.join()
+            oJob.join()
+        }
     }
 
     Box(
@@ -652,13 +965,18 @@ private fun ZoomablePhotoPage(
             .pointerInput(item.space, item.id) {
                 detectTapGestures(
                     onTap = { onTap() },
-                    onDoubleTap = {
-                        if (scale > 1.05f) {
-                            scale = 1f
-                            offset = Offset.Zero
+                    onDoubleTap = { tapOffset ->
+                        if (scaleAnim.value > 1.05f) {
+                            animateZoomTo(1f, Offset.Zero)
                         } else {
-                            scale = 2.5f
-                            offset = Offset.Zero
+                            val targetScale = 2.5f
+                            val center = Offset(
+                                x = containerSize.width / 2f,
+                                y = containerSize.height / 2f,
+                            )
+                            // Keep the tapped point anchored under the finger while zooming in
+                            val focalOffset = (center - tapOffset) * (targetScale - 1f)
+                            animateZoomTo(targetScale, focalOffset)
                         }
                     },
                 )
@@ -666,24 +984,59 @@ private fun ZoomablePhotoPage(
             .pointerInput(item.space, item.id) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var gestureScale = scaleAnim.value
+                    var gestureOffset = offsetAnim.value
+                    var gestureActive = false
+                    var snapJob: Job? = null
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
-                        if (pointerCount >= 2 || scale > 1.05f) {
-                            val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-                            scale = nextScale
-                            offset = if (nextScale <= 1.05f) {
-                                Offset.Zero
-                            } else {
-                                clampOffset(offset + panChange, nextScale)
+                        if (pointerCount >= 2 || gestureScale > 1.05f) {
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                if (!gestureActive) {
+                                    zoomAnimJob?.cancel()
+                                    gestureScale = scaleAnim.value
+                                    gestureOffset = offsetAnim.value
+                                    gestureActive = true
+                                }
+                                val nextScale = (gestureScale * zoomChange).coerceIn(1f, 8f)
+                                val nextOffset = if (nextScale <= 1.05f) {
+                                    Offset.Zero
+                                } else {
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val center = Offset(
+                                        x = containerSize.width / 2f,
+                                        y = containerSize.height / 2f,
+                                    )
+                                    val ratio = nextScale / gestureScale
+                                    val anchored = if (centroid != Offset.Unspecified && ratio != 1f) {
+                                        (gestureOffset - (centroid - center)) * ratio + (centroid - center) + panChange
+                                    } else {
+                                        gestureOffset + panChange
+                                    }
+                                    clampOffset(anchored, nextScale)
+                                }
+                                gestureScale = nextScale
+                                gestureOffset = nextOffset
+                                val targetScale = gestureScale
+                                val targetOffset = gestureOffset
+                                snapJob?.cancel()
+                                snapJob = scope.launch {
+                                    scaleAnim.snapTo(targetScale)
+                                    offsetAnim.snapTo(targetOffset)
+                                }
                             }
                             event.changes.forEach { change ->
                                 if (change.positionChanged()) change.consume()
                             }
                         }
                     } while (event.changes.any { it.pressed })
+                    if (gestureActive && gestureScale in 1.001f..1.05f) {
+                        snapJob?.cancel()
+                        animateZoomTo(1f, Offset.Zero)
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
@@ -739,6 +1092,25 @@ private fun ZoomablePhotoPage(
     }
 }
 
+@Composable
+private fun PhotoDetailInfoRow(
+    label: String,
+    value: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 private fun formatPhotoFileSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     val mb = bytes / (1024.0 * 1024.0)
@@ -748,4 +1120,42 @@ private fun formatPhotoFileSize(bytes: Long): String {
     }
     val kb = (bytes / 1024.0 * 10).toLong() / 10.0
     return "$kb KB"
+}
+
+private fun formatPhotoDuration(durationMs: Long): String {
+    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val sec = totalSec % 60L
+    fun pad2(v: Long) = v.toString().padStart(2, '0')
+    return if (h > 0L) "${pad2(h)}:${pad2(m)}:${pad2(sec)}" else "${pad2(m)}:${pad2(sec)}"
+}
+
+private fun formatCoord(value: Double): String {
+    val scaled = kotlin.math.round(value * 100_000.0) / 100_000.0
+    return scaled.toString()
+}
+
+private fun formatPhotoTimestamp(epochSec: Long): String {
+    if (epochSec <= 0L) return ""
+    val days = kotlin.math.floor(epochSec.toDouble() / 86400.0).toLong()
+    val remSec = (epochSec - days * 86400L).coerceIn(0L, 86399L)
+    val hour = remSec / 3600L
+    val minute = (remSec % 3600L) / 60L
+    val second = remSec % 60L
+
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm, UTC)
+    val z = days + 719468L
+    val era = (if (z >= 0) z else z - 146096L) / 146097L
+    val doe = z - era * 146097L
+    val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+    val y = yoe + era * 400L
+    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    val mp = (5L * doy + 2L) / 153L
+    val day = doy - (153L * mp + 2L) / 5L + 1L
+    val month = mp + (if (mp < 10L) 3L else -9L)
+    val year = y + (if (month <= 2L) 1L else 0L)
+
+    fun pad2(v: Long) = v.toString().padStart(2, '0')
+    return "$year-${pad2(month)}-${pad2(day)} ${pad2(hour)}:${pad2(minute)}:${pad2(second)} UTC"
 }

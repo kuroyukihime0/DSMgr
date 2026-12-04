@@ -4,9 +4,12 @@ import com.iky.dsmgr.core.api.PhotosApi
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
+import com.iky.dsmgr.core.model.PhotoCategoryItem
+import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
+import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -41,6 +44,21 @@ interface PhotosRepository {
         limit: Int = 100,
     ): DsmResult<List<PhotoFolder>>
 
+    suspend fun resolveRootFolderId(space: PhotoSpace): Long? = null
+
+    suspend fun listSystemAlbumItems(
+        kind: PhotoSystemAlbumKind,
+        categoryId: Long? = null,
+        offset: Int = 0,
+        limit: Int = 60,
+    ): DsmResult<List<PhotoItem>> = DsmResult.Success(emptyList())
+
+    suspend fun listSystemCategories(
+        kind: PhotoSystemAlbumKind,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<List<PhotoCategoryItem>> = DsmResult.Success(emptyList())
+
     suspend fun resolveFolderCover(
         space: PhotoSpace,
         folderId: Long,
@@ -53,12 +71,35 @@ interface PhotosRepository {
         size: String = "m",
     ): DsmResult<ByteArray>
 
+    suspend fun fetchTypedThumbnailBytes(
+        space: PhotoSpace,
+        unitId: Long,
+        cacheKey: String,
+        size: String = "m",
+        thumbnailType: String = "unit",
+    ): DsmResult<ByteArray> = fetchThumbnailBytes(space, unitId, cacheKey, size)
+
     suspend fun fetchOriginalBytes(
         item: PhotoItem,
         onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): DsmResult<ByteArray>
 
     suspend fun downloadOriginal(item: PhotoItem): DsmResult<String>
+
+    suspend fun getItemDetail(item: PhotoItem): DsmResult<PhotoDetailInfo> = DsmResult.Success(
+        PhotoDetailInfo(
+            id = item.id,
+            filename = item.filename,
+            type = item.type,
+            space = item.space,
+            fileSizeBytes = item.fileSizeBytes,
+            timeEpochSec = item.timeEpochSec,
+            width = item.width,
+            height = item.height,
+        ),
+    )
+
+    suspend fun deleteItem(item: PhotoItem): DsmResult<Unit> = DsmResult.Success(Unit)
 }
 
 class DefaultPhotosRepository(
@@ -66,6 +107,7 @@ class DefaultPhotosRepository(
 ) : PhotosRepository {
 
     private val folderCoverCache = MutableStateFlow<Map<String, PhotoCoverRef?>>(emptyMap())
+    private val rootFolderIdCache = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val itemsCache = MutableStateFlow<Map<String, List<PhotoItem>>>(emptyMap())
     private val foldersCache = MutableStateFlow<Map<String, List<PhotoFolder>>>(emptyMap())
     private val albumsCache = MutableStateFlow<Map<String, List<PhotoAlbum>>>(emptyMap())
@@ -107,6 +149,7 @@ class DefaultPhotosRepository(
 
     override fun clearSessionCache() {
         folderCoverCache.value = emptyMap()
+        rootFolderIdCache.value = emptyMap()
         itemsCache.value = emptyMap()
         foldersCache.value = emptyMap()
         albumsCache.value = emptyMap()
@@ -152,6 +195,35 @@ class DefaultPhotosRepository(
         return res
     }
 
+    override suspend fun resolveRootFolderId(space: PhotoSpace): Long? {
+        val ns = currentSessionNamespace() ?: return null
+        val key = "${ns}_${space.name}"
+        rootFolderIdCache.value[key]?.let { return it }
+        val resolved = when (val res = authRepository.withActiveClient { DsmResult.Success(PhotosApi(it).resolveRootFolderId(space)) }) {
+            is DsmResult.Success -> res.data
+            is DsmResult.Failure -> null
+        }
+        if (resolved != null && currentSessionNamespace() == ns) {
+            rootFolderIdCache.update { prev -> prev + (key to resolved) }
+        }
+        return resolved
+    }
+
+    override suspend fun listSystemAlbumItems(
+        kind: PhotoSystemAlbumKind,
+        categoryId: Long?,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<List<PhotoItem>> =
+        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItems(kind, categoryId, offset, limit) }
+
+    override suspend fun listSystemCategories(
+        kind: PhotoSystemAlbumKind,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<List<PhotoCategoryItem>> =
+        authRepository.withActiveClient { PhotosApi(it).listSystemCategories(kind, offset, limit) }
+
     override suspend fun resolveFolderCover(
         space: PhotoSpace,
         folderId: Long,
@@ -183,8 +255,17 @@ class DefaultPhotosRepository(
         cacheKey: String,
         size: String,
     ): DsmResult<ByteArray> =
+        fetchTypedThumbnailBytes(space, unitId, cacheKey, size, thumbnailType = "unit")
+
+    override suspend fun fetchTypedThumbnailBytes(
+        space: PhotoSpace,
+        unitId: Long,
+        cacheKey: String,
+        size: String,
+        thumbnailType: String,
+    ): DsmResult<ByteArray> =
         authRepository.withActiveClient {
-            PhotosApi(it).fetchThumbnailBytes(space, unitId, cacheKey, size)
+            PhotosApi(it).fetchThumbnailBytes(space, unitId, cacheKey, size, thumbnailType)
         }
 
     override suspend fun fetchOriginalBytes(
@@ -323,6 +404,25 @@ class DefaultPhotosRepository(
                 }
             }
         }
+    }
+
+    override suspend fun getItemDetail(item: PhotoItem): DsmResult<PhotoDetailInfo> =
+        authRepository.withActiveClient { PhotosApi(it).getItemDetail(item) }
+
+    override suspend fun deleteItem(item: PhotoItem): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { PhotosApi(it).deleteItem(item) }
+        if (res is DsmResult.Success) {
+            itemsCache.update { prev ->
+                prev.mapValues { (_, list) ->
+                    list.filterNot { it.id == item.id && it.space == item.space }
+                }
+            }
+            folderCoverCache.update { prev ->
+                prev.filterValues { cover -> cover == null || cover.unitId != item.unitId }
+            }
+            albumsCache.value = emptyMap()
+        }
+        return res
     }
 
     companion object {
