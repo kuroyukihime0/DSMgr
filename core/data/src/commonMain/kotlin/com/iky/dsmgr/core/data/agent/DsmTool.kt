@@ -4,8 +4,11 @@ import com.iky.dsmgr.core.model.AgentToolRisk
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
 data class DsmToolResult(
@@ -38,6 +41,13 @@ class DsmToolRegistry(
     tools: List<DsmTool>,
 ) {
     private val byName: Map<String, DsmTool> = tools.associateBy { it.name }
+
+    init {
+        require(byName.size == tools.size) {
+            val duplicates = tools.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+            "Duplicate DSM tool names registered: $duplicates"
+        }
+    }
 
     val allTools: List<DsmTool> = tools
 
@@ -102,4 +112,74 @@ internal fun stringProp(description: String, enumValues: List<String>? = null): 
 internal fun intProp(description: String): JsonObject = buildJsonObject {
     put("type", "integer")
     put("description", description)
+}
+
+internal fun boolProp(description: String): JsonObject = buildJsonObject {
+    put("type", "boolean")
+    put("description", description)
+}
+
+internal fun JsonObject.str(key: String): String =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+
+internal fun JsonObject.intOr(key: String, default: Int): Int =
+    (this[key] as? JsonPrimitive)?.intOrNull ?: default
+
+internal fun JsonObject.intOrNull(key: String): Int? =
+    (this[key] as? JsonPrimitive)?.intOrNull
+
+internal fun JsonObject.boolOrNull(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.booleanOrNull
+
+internal fun truncateOutput(text: String, maxChars: Int = 600_000): String {
+    if (text.length <= maxChars) return text
+    return text.take(maxChars) + "\n... [output hard-capped at $maxChars chars, total ${text.length} chars]"
+}
+
+/**
+ * Validates a Synology NAS absolute path:
+ * - Must start with '/' and contain no NUL, '\\', or '//'
+ * - Must not contain '.' or '..' path segments
+ * - Must have at least [minSegments] non-empty path segments
+ * Returns null if valid, or an error message if invalid.
+ */
+internal fun validateNasAbsolutePath(rawPath: String, minSegments: Int = 1): String? {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty() || !trimmed.startsWith("/")) {
+        return "Path must be an absolute path starting with '/'."
+    }
+    if (trimmed.contains('\u0000') || trimmed.contains('\\') || trimmed.contains("//")) {
+        return "Path contains illegal characters or consecutive slashes: '$rawPath'."
+    }
+    val normalized = trimmed.trimEnd('/')
+    if (normalized.isEmpty()) {
+        return if (minSegments == 0) null else "Refused: path cannot target root '/'."
+    }
+    val segments = normalized.removePrefix("/").split('/')
+    if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+        return "Path contains illegal traversal segment ('.' or '..'): '$rawPath'."
+    }
+    if (segments.size < minSegments) {
+        return if (minSegments >= 2) {
+            "Refused: path must target an item inside a shared folder (e.g. /share/item), not a top-level share."
+        } else {
+            "Path must specify at least $minSegments path segment(s)."
+        }
+    }
+    return null
+}
+
+internal fun formatByteSize(bytes: Long): String {
+    if (bytes < 0L) return "0 B"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    val tb = gb * 1024.0
+    return when {
+        bytes >= tb -> "${((bytes / tb) * 100).toLong() / 100.0} TB"
+        bytes >= gb -> "${((bytes / gb) * 100).toLong() / 100.0} GB"
+        bytes >= mb -> "${((bytes / mb) * 10).toLong() / 10.0} MB"
+        bytes >= kb -> "${((bytes / kb) * 10).toLong() / 10.0} KB"
+        else -> "$bytes B"
+    }
 }

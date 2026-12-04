@@ -443,8 +443,8 @@ fun DockerScreen(
                                         onOpenTerminal = { terminalEntryTarget = container.name },
                                         onAskAi = onAskAi?.let { ask ->
                                             {
-                                                val status = if (container.isRunning) "运行中" else "已停止"
-                                                ask("请帮我诊断容器 ${container.name}（镜像 ${container.image}，状态 $status），查看其最近日志与配置，排查是否有异常并给出建议。")
+                                                val status = if (container.isRunning) s.commonRunning else s.commonStopped
+                                                ask(s.dockerAskAiContainerPrompt(container.name, container.image, status))
                                             }
                                         },
                                         onViewLogs = { scope.launch { loadLogs(container.name) } },
@@ -672,10 +672,10 @@ fun DockerScreen(
                             onClick = {
                                 val snippet = logs.takeLast(30).joinToString("\n") { "[${it.timestamp}] ${it.message}" }.take(2400)
                                 logTarget = null
-                                onAskAi("请帮我分析容器 $target 的最近日志是否有异常或报错，并给出排查和修复建议：\n```\n$snippet\n```")
+                                onAskAi(s.dockerAskAiLogsPrompt(target, snippet))
                             },
                         ) {
-                            Text("AI 诊断")
+                            Text(s.dockerAskAi)
                         }
                     }
                     TextButton(onClick = { logTarget = null }) {
@@ -1102,7 +1102,7 @@ private fun ContainerCard(
                                 }
                                 if (onAskAi != null) {
                                     DropdownMenuItem(
-                                        text = { Text("AI 诊断") },
+                                        text = { Text(s.dockerAskAi) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = DsmgrIcons.Bolt,

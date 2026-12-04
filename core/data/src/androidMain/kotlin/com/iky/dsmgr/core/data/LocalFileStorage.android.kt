@@ -98,3 +98,55 @@ private class DirectFileSink(
         runCatching { target.delete() }
     }
 }
+
+private fun resolveAndroidPrivateFile(relativePath: String): File {
+    val context = AndroidSecurityContext.requireContext()
+    val cleanRel = relativePath.trimStart('/')
+    require(cleanRel.isNotBlank()) { "Invalid private data path: $relativePath" }
+    val baseDir = File(context.filesDir, "dsmgr_data").canonicalFile
+    val target = File(baseDir, cleanRel).canonicalFile
+    require(target.path.startsWith(baseDir.path + File.separator)) {
+        "Invalid private data path: $relativePath"
+    }
+    return target
+}
+
+actual fun readPrivateDataFile(relativePath: String): String? = runCatching {
+    val file = resolveAndroidPrivateFile(relativePath)
+    if (file.isFile) file.readText(Charsets.UTF_8) else null
+}.getOrNull()
+
+actual fun writePrivateDataFile(relativePath: String, content: String) {
+    val file = resolveAndroidPrivateFile(relativePath)
+    val parent = file.parentFile ?: error("Missing parent dir for $relativePath")
+    if (!parent.exists() && !parent.mkdirs()) {
+        error("Failed to create private data directory: ${parent.absolutePath}")
+    }
+    val tmp = File.createTempFile("${file.name}.", ".tmp", parent)
+    try {
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    } catch (t: Throwable) {
+        runCatching { tmp.delete() }
+        throw t
+    }
+}
+
+actual fun deletePrivateDataFile(relativePath: String) {
+    runCatching {
+        val file = resolveAndroidPrivateFile(relativePath)
+        if (file.isFile) file.delete()
+    }
+}
+
+actual fun resolvePrivateDataFilePath(relativePath: String): String {
+    val file = resolveAndroidPrivateFile(relativePath)
+    val parent = file.parentFile ?: error("Missing parent dir for $relativePath")
+    if (!parent.exists() && !parent.mkdirs()) {
+        error("Failed to create private data directory: ${parent.absolutePath}")
+    }
+    return file.absolutePath
+}

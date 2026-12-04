@@ -77,6 +77,29 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 @Composable
+fun PhotoFullScreenPreview(
+    items: List<PhotoItem>,
+    initialIndex: Int = 0,
+    photosRepository: PhotosRepository,
+    onDismiss: () -> Unit = {},
+) {
+    val imageLoader = rememberPhotosImageLoader(photosRepository)
+    PhotoFullScreenViewer(
+        items = items,
+        initialIndex = initialIndex,
+        cacheNamespace = photosRepository.activeCacheNamespace(),
+        photosRepository = photosRepository,
+        imageLoader = imageLoader,
+        isDownloading = false,
+        feedbackMessage = null,
+        feedbackIsError = false,
+        onClearFeedback = {},
+        onDownload = {},
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
 internal fun PhotoFullScreenViewer(
     items: List<PhotoItem>,
     initialIndex: Int,

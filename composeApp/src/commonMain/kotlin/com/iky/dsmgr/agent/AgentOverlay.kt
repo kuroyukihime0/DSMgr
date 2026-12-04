@@ -68,6 +68,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,26 +76,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.agent.DsmAgentService
+import com.iky.dsmgr.core.data.agent.formatAgentTokenCount
+import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionSummary
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.AiProviderConfig
 import com.iky.dsmgr.core.model.BuiltinAiProviderPresets
+import com.iky.dsmgr.core.model.DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS
+import com.iky.dsmgr.core.model.MAX_AGENT_CONTEXT_WINDOW_TOKENS
+import com.iky.dsmgr.core.model.MIN_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
+import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-
-private val QuickPrompts = listOf(
-    "巡检 NAS 资源与存储健康" to "请帮我全面巡检当前 NAS 的 CPU、内存、网络和存储卷健康状态，总结是否有潜在风险。",
-    "排查异常或高占用容器" to "请列出当前所有 Docker 容器，找出已停止或 CPU/内存占用最高的容器并给出建议。",
-    "编写并部署 Compose 服务" to "我想在 /docker 目录下创建一个新的 Docker Compose 项目，请先查看 /docker 目录并询问我想部署什么服务。",
-    "检查容器报错日志" to "请列出运行中的容器，帮我检查关键容器最近是否有报错日志。",
-)
 
 @Composable
 internal fun AgentOverlayScreen(
@@ -104,13 +106,19 @@ internal fun AgentOverlayScreen(
     agentService: DsmAgentService = koinInject(),
     preferencesRepository: PreferencesRepository = koinInject(),
 ) {
+    val s = strings
     val palette = dsmgrColors
     val messages by agentService.messages.collectAsState()
     val isBusy by agentService.isBusy.collectAsState()
+    val sessions by agentService.sessions.collectAsState()
+    val activeSessionId by agentService.activeSessionId.collectAsState()
+    val contextUsage by agentService.contextUsage.collectAsState()
     val aiConfig by preferencesRepository.aiConfig.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var showConfigDialog by remember { mutableStateOf(false) }
+    var showSessionsDialog by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialPrompt) {
         val prompt = initialPrompt?.trim()
@@ -130,7 +138,7 @@ internal fun AgentOverlayScreen(
     PlatformDarkSystemBarsEffect(darkBackground = palette.headerTint.luminance() < 0.5f)
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
+    LaunchedEffect(activeSessionId, messages.size) {
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.size)
         }
@@ -181,7 +189,7 @@ internal fun AgentOverlayScreen(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = DsmgrIcons.ArrowBack,
-                        contentDescription = "关闭",
+                        contentDescription = s.commonClose,
                         tint = palette.headerTitle,
                         modifier = Modifier.size(19.dp),
                     )
@@ -190,18 +198,48 @@ internal fun AgentOverlayScreen(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "AI 运维助手",
+                    text = s.agentTitle,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = palette.headerTitle,
                     maxLines = 1,
                 )
+                val subtitle = if (aiConfig.isConfigured) {
+                    val ctxText = "${formatAgentTokenCount(contextUsage.estimatedTokens)}/${formatAgentTokenCount(contextUsage.contextWindowTokens)}"
+                    "${aiConfig.model} · $ctxText"
+                } else {
+                    s.agentNotConfiguredHint
+                }
                 Text(
-                    text = if (aiConfig.isConfigured) aiConfig.model else "未配置模型 · 点击右侧配置",
+                    text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.headerSubtitle,
+                    color = if (contextUsage.usageFraction >= 0.75f) palette.statusWarning else palette.headerSubtitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            Surface(
+                onClick = { showSessionsDialog = true },
+                shape = CircleShape,
+                color = palette.headerButtonBg,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = DsmgrIcons.Apps,
+                        contentDescription = s.agentSessionsDialogTitle,
+                        tint = palette.headerTitle,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (sessions.size > 1) s.agentSessionsCountBtn(sessions.size) else s.agentSessionsBtn,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.headerTitle,
+                    )
+                }
             }
 
             Surface(
@@ -216,12 +254,12 @@ internal fun AgentOverlayScreen(
                 ) {
                     Icon(
                         imageVector = DsmgrIcons.Tune,
-                        contentDescription = "模型配置",
+                        contentDescription = s.agentConfigDialogTitle,
                         tint = palette.headerTitle,
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = "模型",
+                        text = s.agentModelBtn,
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.headerTitle,
                     )
@@ -230,7 +268,7 @@ internal fun AgentOverlayScreen(
 
             if (messages.isNotEmpty()) {
                 Surface(
-                    onClick = { agentService.clearConversation() },
+                    onClick = { showClearConfirm = true },
                     shape = CircleShape,
                     color = palette.headerButtonBg,
                     modifier = Modifier.size(36.dp),
@@ -238,7 +276,7 @@ internal fun AgentOverlayScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = DsmgrIcons.Delete,
-                            contentDescription = "清空对话",
+                            contentDescription = s.agentClearDesc,
                             tint = palette.headerTitle,
                             modifier = Modifier.size(18.dp),
                         )
@@ -286,11 +324,11 @@ internal fun AgentOverlayScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "DSMgr 智能运维助手",
+                                        text = s.agentWelcomeTitle,
                                         style = MaterialTheme.typography.titleSmall,
                                     )
                                     Text(
-                                        text = "已内置 11 项 NAS 能力：系统巡检、容器管理、Compose 部署、容器 Shell 与文件读取",
+                                        text = s.agentWelcomeSubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -302,20 +340,20 @@ internal fun AgentOverlayScreen(
                                     onClick = { showConfigDialog = true },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("配置 AI 模型接口（支持 DeepSeek / OpenAI / Gemini / Ollama）")
+                                    Text(s.agentConfigureBtn)
                                 }
                             }
                         }
                     }
 
                     Text(
-                        text = "快捷指令",
+                        text = s.agentQuickPromptsTitle,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
 
-                    QuickPrompts.forEach { (title, prompt) ->
+                    s.agentQuickPrompts.forEach { (title, prompt) ->
                         DsmgrCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -362,6 +400,11 @@ internal fun AgentOverlayScreen(
                     }
                 }
             } else {
+                val approveHandler = remember(agentService) {
+                    { callId: String, approved: Boolean ->
+                        agentService.approveToolCall(callId, approved)
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -371,9 +414,7 @@ internal fun AgentOverlayScreen(
                     items(messages, key = { it.id }) { message ->
                         AgentMessageItem(
                             message = message,
-                            onApproveTool = { callId, approved ->
-                                agentService.approveToolCall(callId, approved)
-                            },
+                            onApproveTool = approveHandler,
                         )
                     }
                     item(key = "bottom_spacer") {
@@ -400,7 +441,7 @@ internal fun AgentOverlayScreen(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("输入 NAS 运维需求，如：检查 nginx 日志并排查报错...") },
+                    placeholder = { Text(s.agentInputPlaceholder) },
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -432,7 +473,7 @@ internal fun AgentOverlayScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = DsmgrIcons.Stop,
-                                contentDescription = "停止",
+                                contentDescription = s.agentStopDesc,
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -453,7 +494,7 @@ internal fun AgentOverlayScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = DsmgrIcons.ChevronRight,
-                                contentDescription = "发送",
+                                contentDescription = s.agentSendDesc,
                                 tint = if (inputText.isNotBlank()) {
                                     MaterialTheme.colorScheme.onPrimary
                                 } else {
@@ -468,6 +509,30 @@ internal fun AgentOverlayScreen(
         }
     }
 
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(s.agentClearConfirmTitle) },
+            text = { Text(s.agentClearConfirmBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        agentService.clearConversation()
+                        showClearConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(s.agentClearConfirmAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
+    }
+
     if (showConfigDialog) {
         AiProviderConfigDialog(
             initialConfig = aiConfig,
@@ -479,6 +544,33 @@ internal fun AgentOverlayScreen(
             },
         )
     }
+
+    if (showSessionsDialog) {
+        val realMessageCount = remember(messages) { messages.count { it.role != AgentRole.SYSTEM } }
+        AgentSessionsDialog(
+            sessions = sessions,
+            contextUsage = contextUsage,
+            isBusy = isBusy,
+            canCompact = realMessageCount >= 4 && !isBusy,
+            onSearch = { query -> agentService.searchSessions(query) },
+            onDismiss = { showSessionsDialog = false },
+            onCreateNew = {
+                agentService.createNewSession()
+                showSessionsDialog = false
+            },
+            onSelectSession = { id ->
+                agentService.selectSession(id)
+                showSessionsDialog = false
+            },
+            onDeleteSession = { id ->
+                agentService.deleteSession(id)
+            },
+            onCompact = {
+                agentService.compactConversation()
+                showSessionsDialog = false
+            },
+        )
+    }
 }
 
 @Composable
@@ -486,7 +578,28 @@ private fun AgentMessageItem(
     message: AgentMessage,
     onApproveTool: (callId: String, approved: Boolean) -> Unit,
 ) {
+    val s = strings
     val palette = dsmgrColors
+    if (message.role == AgentRole.SYSTEM) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                border = BorderStroke(0.5.dp, palette.cardBorder),
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        return
+    }
     if (message.role == AgentRole.USER) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -547,9 +660,9 @@ private fun AgentMessageItem(
                     )
                     Text(
                         text = if (message.toolCalls.any { it.status == AgentToolCallStatus.PENDING_APPROVAL }) {
-                            "等待你的确认..."
+                            s.agentWaitingApproval
                         } else {
-                            "正在思考与执行..."
+                            s.agentThinking
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -581,6 +694,7 @@ private fun ToolCallItemCard(
     onApprove: () -> Unit,
     onReject: () -> Unit,
 ) {
+    val s = strings
     val palette = dsmgrColors
     var expanded by remember(record.id) { mutableStateOf(false) }
 
@@ -608,7 +722,7 @@ private fun ToolCallItemCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (isDangerous) "高危操作审批 · ${record.displayTitle}" else "变更确认 · ${record.displayTitle}",
+                        text = if (isDangerous) s.agentRiskDangerousTitle(record.displayTitle) else s.agentRiskMutationTitle(record.displayTitle),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = accent,
                     )
@@ -641,7 +755,7 @@ private fun ToolCallItemCard(
                         onClick = onReject,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("拒绝")
+                        Text(s.agentRejectAction)
                     }
                     Button(
                         onClick = onApprove,
@@ -652,7 +766,7 @@ private fun ToolCallItemCard(
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("允许执行")
+                        Text(s.agentApproveAction)
                     }
                 }
             }
@@ -661,11 +775,11 @@ private fun ToolCallItemCard(
     }
 
     val (dotColor, statusText) = when (record.status) {
-        AgentToolCallStatus.RUNNING -> MaterialTheme.colorScheme.primary to "执行中"
-        AgentToolCallStatus.SUCCEEDED -> palette.statusSuccess to "已完成"
-        AgentToolCallStatus.REJECTED -> palette.statusWarning to "已拒绝"
-        AgentToolCallStatus.FAILED -> MaterialTheme.colorScheme.error to "失败"
-        AgentToolCallStatus.PENDING_APPROVAL -> palette.statusWarning to "待确认"
+        AgentToolCallStatus.RUNNING -> MaterialTheme.colorScheme.primary to s.agentStatusRunning
+        AgentToolCallStatus.SUCCEEDED -> palette.statusSuccess to s.agentStatusSucceeded
+        AgentToolCallStatus.REJECTED -> palette.statusWarning to s.agentStatusRejected
+        AgentToolCallStatus.FAILED -> MaterialTheme.colorScheme.error to s.agentStatusFailed
+        AgentToolCallStatus.PENDING_APPROVAL -> palette.statusWarning to s.agentStatusPending
     }
 
     Surface(
@@ -736,86 +850,6 @@ private fun ToolCallItemCard(
     }
 }
 
-@Composable
-private fun AgentMarkdownContent(raw: String) {
-    val segments = remember(raw) { parseMarkdownSegments(raw) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        segments.forEach { seg ->
-            if (seg.isCodeBlock) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF0F172A),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = seg.content,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = Color(0xFFE2E8F0),
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            } else {
-                seg.content.lines().forEach { line ->
-                    val trimmed = line.trim()
-                    when {
-                        trimmed.isEmpty() -> Unit
-                        trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
-                            val title = trimmed.trimStart('#', ' ').replace("**", "")
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                            Text(
-                                text = "• ${trimmed.drop(2).replace("**", "")}",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        else -> {
-                            Text(
-                                text = trimmed.replace("**", ""),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private data class MarkdownSegment(
-    val content: String,
-    val isCodeBlock: Boolean,
-)
-
-private fun parseMarkdownSegments(raw: String): List<MarkdownSegment> {
-    val result = mutableListOf<MarkdownSegment>()
-    val lines = raw.lines()
-    val buffer = StringBuilder()
-    var inCode = false
-    for (line in lines) {
-        if (line.trimStart().startsWith("```")) {
-            if (buffer.isNotEmpty()) {
-                result.add(MarkdownSegment(buffer.toString().trimEnd(), inCode))
-                buffer.clear()
-            }
-            inCode = !inCode
-        } else {
-            if (buffer.isNotEmpty()) buffer.append('\n')
-            buffer.append(line)
-        }
-    }
-    if (buffer.isNotEmpty()) {
-        result.add(MarkdownSegment(buffer.toString().trimEnd(), inCode))
-    }
-    return result
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiProviderConfigDialog(
@@ -824,23 +858,35 @@ internal fun AiProviderConfigDialog(
     onDismiss: () -> Unit,
     onSave: (AiProviderConfig) -> Unit,
 ) {
+    val s = strings
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(initialConfig.baseUrl) }
     var apiKey by remember { mutableStateOf(initialConfig.apiKey) }
     var model by remember { mutableStateOf(initialConfig.model) }
+    var contextWindowInput by remember {
+        mutableStateOf(initialConfig.effectiveContextWindowTokens.toString())
+    }
     var revealKey by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
+    var testRequestToken by remember { mutableStateOf(0) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val parsedWindow = contextWindowInput.trim().toIntOrNull()
+    val validWindow = parsedWindow != null && parsedWindow in MIN_AGENT_CONTEXT_WINDOW_TOKENS..MAX_AGENT_CONTEXT_WINDOW_TOKENS
 
     val draftConfig = AiProviderConfig(
         baseUrl = baseUrl.trim(),
         apiKey = apiKey.trim(),
         model = model.trim(),
+        contextWindowTokens = parsedWindow?.coerceIn(
+            MIN_AGENT_CONTEXT_WINDOW_TOKENS,
+            MAX_AGENT_CONTEXT_WINDOW_TOKENS,
+        ) ?: DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS,
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("AI 模型配置（OpenAI 兼容）") },
+        title = { Text(s.agentConfigDialogTitle) },
         text = {
             Column(
                 modifier = Modifier
@@ -858,6 +904,8 @@ internal fun AiProviderConfigDialog(
                             onClick = {
                                 baseUrl = preset.baseUrl
                                 model = preset.defaultModel
+                                testRequestToken++
+                                isTesting = false
                                 testResult = null
                             },
                             label = { Text(preset.name) },
@@ -867,7 +915,7 @@ internal fun AiProviderConfigDialog(
 
                 OutlinedTextField(
                     value = baseUrl,
-                    onValueChange = { baseUrl = it; testResult = null },
+                    onValueChange = { baseUrl = it; testRequestToken++; isTesting = false; testResult = null },
                     label = { Text("Base URL") },
                     placeholder = { Text("https://api.deepseek.com/v1") },
                     singleLine = true,
@@ -876,8 +924,8 @@ internal fun AiProviderConfigDialog(
 
                 OutlinedTextField(
                     value = model,
-                    onValueChange = { model = it; testResult = null },
-                    label = { Text("模型名称") },
+                    onValueChange = { model = it; testRequestToken++; isTesting = false; testResult = null },
+                    label = { Text(s.agentConfigModelLabel) },
                     placeholder = { Text("deepseek-chat / gpt-4o-mini") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -885,8 +933,8 @@ internal fun AiProviderConfigDialog(
 
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { apiKey = it; testResult = null },
-                    label = { Text("API Key（本地 Ollama 可留空）") },
+                    onValueChange = { apiKey = it; testRequestToken++; isTesting = false; testResult = null },
+                    label = { Text(s.agentConfigApiKeyLabel) },
                     singleLine = true,
                     visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -900,6 +948,55 @@ internal fun AiProviderConfigDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                OutlinedTextField(
+                    value = contextWindowInput,
+                    onValueChange = { raw ->
+                        contextWindowInput = raw.filter { it.isDigit() }
+                    },
+                    label = { Text(s.agentConfigContextWindowLabel) },
+                    placeholder = { Text("272000") },
+                    singleLine = true,
+                    isError = !validWindow,
+                    supportingText = {
+                        Text(
+                            text = if (validWindow) {
+                                val w = parsedWindow ?: DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS
+                                s.agentConfigContextWindowHint(
+                                    formatAgentTokenCount((w * 0.80).toInt()),
+                                    formatAgentTokenCount((w * 0.50).toInt()),
+                                )
+                            } else {
+                                s.agentConfigContextWindowRangeError(
+                                    MIN_AGENT_CONTEXT_WINDOW_TOKENS,
+                                    MAX_AGENT_CONTEXT_WINDOW_TOKENS,
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        "64k" to 64_000,
+                        "128k" to 128_000,
+                        "200k" to 200_000,
+                        "272k" to 272_000,
+                        "1M" to 1_000_000,
+                    ).forEach { (label, tokens) ->
+                        FilterChip(
+                            selected = parsedWindow == tokens,
+                            onClick = { contextWindowInput = tokens.toString() },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -907,29 +1004,32 @@ internal fun AiProviderConfigDialog(
                     OutlinedButton(
                         enabled = !isTesting && draftConfig.isConfigured,
                         onClick = {
+                            val reqToken = ++testRequestToken
                             isTesting = true
                             testResult = null
                             scope.launch {
                                 val res = agentService.testConnection(draftConfig)
-                                testResult = res.fold(
-                                    onSuccess = { true to "连接成功（模型回复: ${it.take(40)}）" },
-                                    onFailure = { false to "连接失败：${it.message}" },
-                                )
-                                isTesting = false
+                                if (reqToken == testRequestToken) {
+                                    testResult = res.fold(
+                                        onSuccess = { true to s.agentConfigTestOk(it.take(40)) },
+                                        onFailure = { false to s.agentConfigTestFail(it.message.orEmpty()) },
+                                    )
+                                    isTesting = false
+                                }
                             }
                         },
                     ) {
                         if (isTesting) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                         } else {
-                            Text("测试连接")
+                            Text(s.agentConfigTestBtn)
                         }
                     }
                 }
 
                 if (!draftConfig.isConfigured && baseUrl.isNotBlank() && model.isNotBlank() && !draftConfig.isLocalEndpoint) {
                     Text(
-                        text = "云端模型端点需要填写 API Key 后才能保存使用",
+                        text = s.agentConfigCloudKeyHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -946,15 +1046,275 @@ internal fun AiProviderConfigDialog(
         },
         confirmButton = {
             Button(
-                enabled = draftConfig.isConfigured,
+                enabled = draftConfig.isConfigured && validWindow,
                 onClick = { onSave(draftConfig) },
             ) {
-                Text("保存")
+                Text(s.commonConfirm)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("取消")
+                Text(s.commonCancel)
+            }
+        },
+    )
+}
+
+@Composable
+private fun AgentSessionsDialog(
+    sessions: List<AgentSessionSummary>,
+    contextUsage: AgentContextUsage,
+    isBusy: Boolean,
+    canCompact: Boolean,
+    onSearch: suspend (String) -> List<AgentSessionSummary>,
+    onDismiss: () -> Unit,
+    onCreateNew: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    onCompact: () -> Unit,
+) {
+    val s = strings
+    val palette = dsmgrColors
+    var pendingDelete by remember { mutableStateOf<AgentSessionSummary?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<AgentSessionSummary>?>(null) }
+
+    LaunchedEffect(searchQuery, sessions) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            searchResults = null
+        } else {
+            delay(160)
+            searchResults = onSearch(q)
+        }
+    }
+
+    val displayedSessions = searchResults ?: sessions
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(s.agentSessionsDeleteTitle) },
+            text = { Text(s.agentSessionsDeleteBody(target.title.ifBlank { s.agentSessionsUntitled })) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSession(target.id)
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(s.commonDelete)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(s.agentSessionsDialogTitle)
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = onCreateNew,
+                ) {
+                    Icon(
+                        imageVector = DsmgrIcons.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(" ${s.agentSessionsNewBtn}")
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Current context usage summary + manual compaction button
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.6.dp, palette.cardBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = s.agentSessionsContextSummary(
+                                    formatAgentTokenCount(contextUsage.estimatedTokens),
+                                    formatAgentTokenCount(contextUsage.contextWindowTokens),
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (contextUsage.usageFraction >= 0.75f) {
+                                    palette.statusWarning
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            Text(
+                                text = "${(contextUsage.usageFraction * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (contextUsage.compactionCount > 0) {
+                            Text(
+                                text = s.agentSessionsCompactionCount(contextUsage.compactionCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedButton(
+                            enabled = canCompact,
+                            onClick = onCompact,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(s.agentSessionsCompactNowBtn)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(s.agentSessionsSearchPlaceholder) },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = DsmgrIcons.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Close,
+                                    contentDescription = s.agentSessionsClearSearchDesc,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text(
+                    text = if (searchQuery.isBlank()) {
+                        s.agentSessionsListHeader(sessions.size)
+                    } else {
+                        s.agentSessionsSearchHeader(displayedSessions.size)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (displayedSessions.isEmpty()) {
+                    Text(
+                        text = if (searchQuery.isBlank()) s.agentSessionsEmpty else s.agentSessionsSearchEmpty(searchQuery.trim()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(displayedSessions, key = { it.id }) { session ->
+                            Surface(
+                                onClick = { onSelectSession(session.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (session.isActive) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    width = if (session.isActive) 1.dp else 0.6.dp,
+                                    color = if (session.isActive) MaterialTheme.colorScheme.primary else palette.cardBorder,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = session.title.ifBlank { s.agentSessionsUntitled },
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (session.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        session.matchedSnippet?.takeIf { it.isNotBlank() }?.let { snippet ->
+                                            Text(
+                                                text = snippet,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = s.agentSessionsMeta(session.messageCount, formatAgentTokenCount(session.estimatedTokens)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { pendingDelete = session },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = DsmgrIcons.Delete,
+                                            contentDescription = s.agentSessionsDeleteDesc,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.commonClose)
             }
         },
     )

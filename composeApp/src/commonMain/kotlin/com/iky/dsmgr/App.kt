@@ -481,10 +481,10 @@ private fun AdaptiveMainShell(sessionKey: String) {
                         NavigationRailItem(
                             selected = showAgentOverlay,
                             onClick = { openAgent(null) },
-                            icon = { Icon(DsmgrIcons.Bolt, contentDescription = "AI 助手") },
+                            icon = { Icon(DsmgrIcons.Bolt, contentDescription = s.agentShortLabel) },
                             label = {
                                 Text(
-                                    text = "AI 助手",
+                                    text = s.agentShortLabel,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

@@ -377,4 +377,83 @@ object StringsDe : DsmgrStrings {
     override val photosNext = "Weiter"
     override val photosViewOriginal = "Original ansehen"
     override val photosOriginalLoaded = "Original"
+
+    override val agentShortLabel = "KI-Ops"
+    override val agentTitle = "KI-NAS-Assistent"
+    override val agentWelcomeTitle = "DSMgr KI-Ops-Assistent"
+    override val agentWelcomeSubtitle = "33 integrierte NAS-Tools: System & Festplatten-SMART, Docker/Compose, Container-Shell, Dateien, Pakete, Protokolle, Aufgaben, VMM & Downloads"
+    override val agentOpsCardSubtitle = "NAS prüfen, Container-Logs analysieren, Compose bereitstellen und kontrolliert Shell-Befehle ausführen"
+    override val agentNotConfiguredHint = "Nicht konfiguriert · Modell rechts einstellen"
+    override val agentConfigureBtn = "KI-Modell konfigurieren (DeepSeek / OpenAI / Gemini / Ollama)"
+    override val agentQuickPromptsTitle = "Schnellbefehle"
+    override val agentQuickPrompts = listOf(
+        "NAS- & Festplattenzustand prüfen" to "Bitte prüfe CPU, RAM, Netzwerk, Volumes sowie Festplattentemperaturen/SMART meines NAS und fasse Risiken zusammen.",
+        "Auffällige Container finden" to "Liste alle Docker-Container auf, identifiziere gestoppte oder ressourcenintensive Container und gib Empfehlungen.",
+        "Docker-Compose-Projekt erstellen" to "Ich möchte ein neues Docker-Compose-Projekt unter /docker erstellen. Prüfe zuerst /docker und frage mich nach dem Dienst.",
+        "Container-Fehlerlogs prüfen" to "Liste laufende Container auf und prüfe deren aktuelle Logs auf Fehler oder Warnungen.",
+    )
+    override val agentSessionsBtn = "Chats"
+    override val agentSessionsCountBtn: (Int) -> String = { "Chats($it)" }
+    override val agentModelBtn = "Modell"
+    override val agentClearDesc = "Chat leeren"
+    override val agentClearConfirmTitle = "Unterhaltung leeren"
+    override val agentClearConfirmBody = "Alle Nachrichten und den Kontext dieser Sitzung löschen? Dies kann nicht rückgängig gemacht werden."
+    override val agentClearConfirmAction = "Leeren"
+    override val agentInputPlaceholder = "NAS-Aufgabe eingeben, z. B. nginx-Logs auf Fehler prüfen..."
+    override val agentStopDesc = "Stoppen"
+    override val agentSendDesc = "Senden"
+    override val agentWaitingApproval = "Warte auf Bestätigung..."
+    override val agentThinking = "Analysiere und führe Tools aus..."
+    override val agentRiskDangerousTitle: (String) -> String = { "Hochrisiko-Freigabe · $it" }
+    override val agentRiskMutationTitle: (String) -> String = { "Änderung bestätigen · $it" }
+    override val agentApproveAction = "Erlauben"
+    override val agentRejectAction = "Ablehnen"
+    override val agentStatusRunning = "Läuft"
+    override val agentStatusSucceeded = "Fertig"
+    override val agentStatusRejected = "Abgelehnt"
+    override val agentStatusFailed = "Fehlgeschlagen"
+    override val agentStatusPending = "Ausstehend"
+    override val agentConfigDialogTitle = "KI-Modell-Konfiguration (OpenAI-kompatibel)"
+    override val agentConfigModelLabel = "Modellname"
+    override val agentConfigApiKeyLabel = "API-Schlüssel (optional für lokales Ollama)"
+    override val agentConfigContextWindowLabel = "Kontextfenster (Tokens, Standard 272000)"
+    override val agentConfigContextWindowHint: (String, String) -> String = { compactAt, toolMax ->
+        "Auto-Komprimierung ab 80% (~$compactAt); Einzel-Tool-Limit 50% (~$toolMax)"
+    }
+    override val agentConfigContextWindowRangeError: (Int, Int) -> String = { min, max ->
+        "Gültigen Wert eingeben: $min ~ $max"
+    }
+    override val agentConfigTestBtn = "Verbindung testen"
+    override val agentConfigTestOk: (String) -> String = { "Verbunden (Antwort: $it)" }
+    override val agentConfigTestFail: (String) -> String = { "Verbindung fehlgeschlagen: $it" }
+    override val agentConfigCloudKeyHint = "Für Cloud-Endpunkte ist ein API-Schlüssel erforderlich"
+    override val agentSessionsDialogTitle = "Sitzungen & Kontext"
+    override val agentSessionsNewBtn = "Neu"
+    override val agentSessionsContextSummary: (String, String) -> String = { used, total -> "Kontext: $used / $total" }
+    override val agentSessionsCompactionCount: (Int) -> String = { "In dieser Sitzung $it-mal komprimiert" }
+    override val agentSessionsCompactNowBtn = "Kontext jetzt komprimieren"
+    override val agentSessionsSearchPlaceholder = "Sitzungstitel oder Nachrichten durchsuchen..."
+    override val agentSessionsClearSearchDesc = "Suche löschen"
+    override val agentSessionsListHeader: (Int) -> String = { "Lokale SQLite-Sitzungen ($it gesamt)" }
+    override val agentSessionsSearchHeader: (Int) -> String = { "Suchergebnisse: $it Sitzung(en)" }
+    override val agentSessionsEmpty = "Noch keine Sitzungen gespeichert"
+    override val agentSessionsSearchEmpty: (String) -> String = { "Keine Sitzungen für „$it“ gefunden" }
+    override val agentSessionsUntitled = "Neuer Chat"
+    override val agentSessionsMeta: (Int, String) -> String = { count, tokens -> "$count Nachrichten · ~$tokens Tokens" }
+    override val agentSessionsDeleteTitle = "Sitzung löschen"
+    override val agentSessionsDeleteBody: (String) -> String = { "Sitzung „$it“ löschen? Dies kann nicht rückgängig gemacht werden." }
+    override val agentSessionsDeleteDesc = "Sitzung löschen"
+    override val agentMarkdownCopy = "Kopieren"
+    override val agentMarkdownCopied = "Kopiert ✓"
+    override val agentMarkdownExpandRows: (Int, Int, Int) -> String = { step, rem, total ->
+        "$step weitere Zeilen anzeigen ($rem verbleibend / $total gesamt)"
+    }
+    override val agentMarkdownCollapseRows: (Int) -> String = { "Tabelle einklappen ($it Zeilen)" }
+    override val dockerAskAi = "KI-Diagnose"
+    override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
+        "Bitte diagnostiziere Container $name (Image $image, Status $status), prüfe aktuelle Logs und gib Lösungsvorschläge."
+    }
+    override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
+        "Bitte analysiere die aktuellen Logs von Container $name auf Fehler und schlage Lösungen vor:\n```\n$snippet\n```"
+    }
 }
