@@ -376,6 +376,8 @@ interface DsmgrStrings {
     val photosBackToParent: String
     val photosPrev: String
     val photosNext: String
+    val photosViewOriginal: String
+    val photosOriginalLoaded: String
 
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem

@@ -125,14 +125,17 @@ class DefaultAuthRepository(
                 is DsmResult.Success -> loginResult.data
             }
 
-            val systemInfo = when (val dsmInfoResult = client.fetchDsmInfo()) {
+            val rawSystemInfo = when (val dsmInfoResult = client.fetchDsmInfo()) {
                 is DsmResult.Success -> dsmInfoResult.data
                 is DsmResult.Failure -> null
             }
+            val serverHostname = rawSystemInfo?.hostname?.takeIf { it.isNotBlank() }
+                ?: client.fetchServerHostname()
+            val systemInfo = rawSystemInfo?.copy(hostname = serverHostname ?: rawSystemInfo.hostname)
 
             val profile = NasProfile(
                 id = profileId,
-                name = systemInfo?.model ?: profileHost,
+                name = serverHostname ?: systemInfo?.model ?: profileHost,
                 host = profileHost,
                 port = request.port,
                 useHttps = request.useHttps,
@@ -299,7 +302,7 @@ internal suspend inline fun <T> AuthRepository.withActiveClient(
 ): DsmResult<T> {
     val client = activeClient ?: return DsmResult.Failure(DsmError.SessionExpired(119))
     val result = block(client)
-    if (result is DsmResult.Failure && result.error is DsmError.SessionExpired) {
+    if (result is DsmResult.Failure && result.error is DsmError.SessionExpired && activeClient === client) {
         handleSessionExpired()
     }
     return result

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
@@ -159,10 +160,11 @@ fun DashboardScreen(
 
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
+    var revealEndpoint by remember { mutableStateOf(false) }
 
     DsmgrPageShell(
         title = s.dashTitle,
-        subtitle = session?.profile?.displayEndpoint ?: s.dashPollingSubtitle,
+        subtitle = session?.serverName ?: s.dashPollingSubtitle,
         modifier = modifier,
         actions = {
             Surface(
@@ -251,11 +253,43 @@ fun DashboardScreen(
                                         )
                                     }
                                 }
-                                Text(
-                                    text = "${active.profile.displayEndpoint}  ·  ${s.commonUser}: ${active.profile.username}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val endpointDisplay = if (revealEndpoint) {
+                                        active.profile.displayEndpoint
+                                    } else {
+                                        "••••••••••••"
+                                    }
+                                    Text(
+                                        text = "$endpointDisplay  ·  ${s.commonUser}: ${active.profile.username}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Surface(
+                                        onClick = { revealEndpoint = !revealEndpoint },
+                                        shape = CircleShape,
+                                        color = Color.Transparent,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (revealEndpoint) {
+                                                    DsmgrIcons.VisibilityOff
+                                                } else {
+                                                    DsmgrIcons.Visibility
+                                                },
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 activeSystem?.let { info ->
                                     val tempText = info.temperature?.let { "${it}°C" } ?: s.commonUnknown
                                     Text(

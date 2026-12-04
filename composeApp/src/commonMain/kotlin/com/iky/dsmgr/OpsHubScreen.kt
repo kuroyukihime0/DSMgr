@@ -40,7 +40,7 @@ internal fun OpsHubScreen(
 
     DsmgrPageShell(
         title = s.tabOps,
-        subtitle = session?.profile?.displayEndpoint ?: s.opsHubSubtitle,
+        subtitle = session?.serverName ?: s.opsHubSubtitle,
     ) {
         Column(
             modifier = Modifier
