@@ -172,7 +172,10 @@ fun ControlPanelScreenPreview() {
 @Composable
 fun OpsHubScreenPreview() {
     DsmgrPreviewShell(darkTheme = false) {
-        OpsHubScreen(onOpenTool = {})
+        OpsHubScreen(
+            onOpenTool = {},
+            authRepository = remember { PreviewAuthRepository() },
+        )
     }
 }
 
