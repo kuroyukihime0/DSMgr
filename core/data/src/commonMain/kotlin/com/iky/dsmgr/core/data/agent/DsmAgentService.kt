@@ -153,6 +153,12 @@ class DefaultDsmAgentService internal constructor(
         }
     }
 
+    private fun runtimeStrings(): AgentRuntimeStrings =
+        AgentRuntimeStrings.forLanguage(preferencesRepository.language.value)
+
+    private fun isDefaultSessionTitle(title: String): Boolean =
+        title.isBlank() || title in DefaultSessionTitles
+
     private fun resolveNamespace(): String {
         val profileId = authRepository.activeSession.value?.profile?.id
         return profileId?.takeIf { it.isNotBlank() } ?: "default"
@@ -218,7 +224,7 @@ class DefaultDsmAgentService internal constructor(
                             id = asstId,
                             role = AgentRole.ASSISTANT,
                             isRunning = config.isConfigured,
-                            errorText = if (config.isConfigured) null else "请先配置 AI 模型地址与 API Key",
+                            errorText = if (config.isConfigured) null else runtimeStrings().notConfiguredError,
                             createdAtEpochMs = now,
                         )
                     }
@@ -233,20 +239,21 @@ class DefaultDsmAgentService internal constructor(
             } catch (t: Throwable) {
                 val asstId = assistantMsgId
                 if (asstId != null && epochCounter.value == epochAtStart) {
+                    val rt = runtimeStrings()
                     if (t is CancellationException) {
                         updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
-                                text = msg.text.ifBlank { "已停止生成" },
-                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, "已停止生成"),
+                                text = msg.text.ifBlank { rt.stoppedGeneration },
+                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, rt.stoppedGeneration),
                             )
                         }
                     } else {
                         updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
-                                errorText = t.message ?: "请求失败",
-                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, "已中断"),
+                                errorText = t.message ?: rt.requestFailed,
+                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, rt.interrupted),
                             )
                         }
                     }
@@ -306,7 +313,7 @@ class DefaultDsmAgentService internal constructor(
                     val existing = indexById[activeId]
                     val cleared = PersistedAgentSession(
                         id = activeId,
-                        title = "新对话",
+                        title = runtimeStrings().defaultSessionTitle,
                         createdAtEpochMs = existing?.createdAtEpochMs ?: now,
                         updatedAtEpochMs = now,
                         compactionCount = 0,
@@ -466,11 +473,19 @@ class DefaultDsmAgentService internal constructor(
 
                 stateMutex.withLock {
                     if (epochCounter.value != epochAtStart) return@launch
+                    val rt = runtimeStrings()
                     val afterTokens = estimateCurrentTokensLocked()
                     val notice = when {
-                        compacted -> "已手动压缩上下文：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterTokens)} tokens"
-                        foldedTokens > 0 -> "已折叠较早轮次工具输出，节省约 ${AgentContextManager.formatTokenCount(foldedTokens)} tokens"
-                        else -> "当前对话已较精简，暂无需重复压缩（约 ${AgentContextManager.formatTokenCount(afterTokens)} tokens）"
+                        compacted -> rt.manualCompactDone(
+                            AgentContextManager.formatTokenCount(beforeTokens),
+                            AgentContextManager.formatTokenCount(afterTokens),
+                        )
+                        foldedTokens > 0 -> rt.manualCompactFolded(
+                            AgentContextManager.formatTokenCount(foldedTokens),
+                        )
+                        else -> rt.manualCompactNotNeeded(
+                            AgentContextManager.formatTokenCount(afterTokens),
+                        )
                     }
                     appendSystemNotice(notice)
                     persistCurrentSessionLocked()
@@ -478,7 +493,8 @@ class DefaultDsmAgentService internal constructor(
                 }
             } catch (t: Throwable) {
                 if (t !is CancellationException && epochCounter.value == epochAtStart) {
-                    appendSystemNotice("上下文压缩失败：${t.message ?: "未知错误"}")
+                    val rt = runtimeStrings()
+                    appendSystemNotice(rt.manualCompactFailed(t.message ?: rt.requestFailed))
                 }
             } finally {
                 withContext(NonCancellable) {
@@ -697,11 +713,12 @@ class DefaultDsmAgentService internal constructor(
                         } else {
                             AgentToolCallStatus.PENDING_APPROVAL
                         }
+                        val lang = preferencesRepository.language.value
                         val record = AgentToolCallRecord(
                             id = call.id,
                             toolName = tool.name,
-                            displayTitle = tool.displayTitle,
-                            argumentsSummary = tool.summaryFor(argsObj),
+                            displayTitle = AgentToolLocalizer.titleFor(tool, lang),
+                            argumentsSummary = AgentToolLocalizer.summaryFor(tool, argsObj, lang),
                             argumentsPreview = tool.previewFor(argsObj),
                             risk = risk,
                             status = initialStatus,
@@ -786,7 +803,7 @@ class DefaultDsmAgentService internal constructor(
                 updateAssistantMessage(assistantMsgId) {
                     it.copy(
                         isRunning = false,
-                        text = it.text.ifBlank { "已达到单次对话最大工具调用轮数（$MAX_TOOL_ROUNDS 步），请继续追问。" },
+                        text = it.text.ifBlank { runtimeStrings().maxRoundsReached(MAX_TOOL_ROUNDS) },
                     )
                 }
             }
@@ -827,7 +844,10 @@ class DefaultDsmAgentService internal constructor(
             val afterMicro = estimateCurrentTokensLocked()
             if (afterMicro <= threshold) {
                 appendSystemNotice(
-                    "已自动精简较早轮次工具输出：${AgentContextManager.formatTokenCount(before)} → ${AgentContextManager.formatTokenCount(afterMicro)} tokens",
+                    runtimeStrings().autoMicroCompacted(
+                        AgentContextManager.formatTokenCount(before),
+                        AgentContextManager.formatTokenCount(afterMicro),
+                    ),
                 )
                 refreshContextUsageLocked()
                 return
@@ -858,7 +878,11 @@ class DefaultDsmAgentService internal constructor(
                 applyCompactedHistoryLocked(summaryText, toKeep)
                 val afterCompaction = estimateCurrentTokensLocked()
                 appendSystemNotice(
-                    "上下文接近 ${AgentContextManager.formatTokenCount(window)} 窗口上限，已自动压缩早期对话：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterCompaction)} tokens",
+                    runtimeStrings().autoLlmCompacted(
+                        AgentContextManager.formatTokenCount(window),
+                        AgentContextManager.formatTokenCount(beforeTokens),
+                        AgentContextManager.formatTokenCount(afterCompaction),
+                    ),
                 )
                 refreshContextUsageLocked()
             }
@@ -872,7 +896,11 @@ class DefaultDsmAgentService internal constructor(
             if (saved > 0) {
                 val afterFallback = estimateCurrentTokensLocked()
                 appendSystemNotice(
-                    "单轮工具输出接近 ${AgentContextManager.formatTokenCount(window)} 窗口上限，已自动折叠较早步骤输出：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterFallback)} tokens",
+                    runtimeStrings().autoSingleTurnFolded(
+                        AgentContextManager.formatTokenCount(window),
+                        AgentContextManager.formatTokenCount(beforeTokens),
+                        AgentContextManager.formatTokenCount(afterFallback),
+                    ),
                 )
                 refreshContextUsageLocked()
             }
@@ -1001,7 +1029,7 @@ class DefaultDsmAgentService internal constructor(
         val id = nextId("sess")
         val session = PersistedAgentSession(
             id = id,
-            title = "新对话",
+            title = runtimeStrings().defaultSessionTitle,
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
         )
@@ -1015,13 +1043,13 @@ class DefaultDsmAgentService internal constructor(
             _activeSessionId.value = it.id
             indexById[it.id]!!
         }
-        if (entry.title == "新对话" && initialTitleHint.isNotBlank()) {
+        if (isDefaultSessionTitle(entry.title) && initialTitleHint.isNotBlank()) {
             val generatedTitle = initialTitleHint
                 .replace('\n', ' ')
                 .trim()
                 .take(28)
             indexById[entry.id] = entry.copy(
-                title = generatedTitle.ifBlank { "新对话" },
+                title = generatedTitle.ifBlank { runtimeStrings().defaultSessionTitle },
                 updatedAtEpochMs = currentEpochMillis(),
             )
             publishSessionsLocked()
@@ -1042,9 +1070,10 @@ class DefaultDsmAgentService internal constructor(
         val activeId = _activeSessionId.value ?: return
         val existingEntry = indexById[activeId] ?: return
         val sanitizedUi = AgentSessionStore.sanitizeMessagesForStorage(_messages.value)
-        val title = if (existingEntry.title == "新对话") {
+        val title = if (isDefaultSessionTitle(existingEntry.title)) {
             sanitizedUi.firstOrNull { it.role == AgentRole.USER }?.text
-                ?.replace('\n', ' ')?.trim()?.take(28)?.ifBlank { "新对话" } ?: "新对话"
+                ?.replace('\n', ' ')?.trim()?.take(28)?.ifBlank { runtimeStrings().defaultSessionTitle }
+                ?: runtimeStrings().defaultSessionTitle
         } else {
             existingEntry.title
         }
@@ -1228,5 +1257,6 @@ class DefaultDsmAgentService internal constructor(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 12
+        private val DefaultSessionTitles = setOf("新对话", "新對話", "New Chat", "Nuevo chat", "Neuer Chat")
     }
 }

@@ -565,7 +565,7 @@ internal class AgentSessionStore(
                             resultText = tc.resultText?.let { out ->
                                 if (out.length > MAX_PERSISTED_TOOL_PREVIEW_CHARS) {
                                     out.take(MAX_PERSISTED_TOOL_PREVIEW_CHARS) +
-                                        "\n... [历史记录已截断，原长 ${out.length} 字符]"
+                                        "\n... [truncated, ${out.length} chars total]"
                                 } else {
                                     out
                                 }

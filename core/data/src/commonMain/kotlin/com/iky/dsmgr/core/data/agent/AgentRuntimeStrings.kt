@@ -1,0 +1,323 @@
+package com.iky.dsmgr.core.data.agent
+
+import com.iky.dsmgr.core.model.AppLanguage
+import kotlinx.serialization.json.JsonObject
+
+internal data class AgentRuntimeStrings(
+    val defaultSessionTitle: String,
+    val notConfiguredError: String,
+    val stoppedGeneration: String,
+    val interrupted: String,
+    val requestFailed: String,
+    val maxRoundsReached: (Int) -> String,
+    val manualCompactDone: (String, String) -> String,
+    val manualCompactFolded: (String) -> String,
+    val manualCompactNotNeeded: (String) -> String,
+    val manualCompactFailed: (String) -> String,
+    val autoMicroCompacted: (String, String) -> String,
+    val autoLlmCompacted: (String, String, String) -> String,
+    val autoSingleTurnFolded: (String, String, String) -> String,
+) {
+    companion object {
+        fun forLanguage(lang: AppLanguage): AgentRuntimeStrings = when (resolveAgentLanguage(lang)) {
+            AppLanguage.ZH_HANS -> ZhHans
+            AppLanguage.ZH_HANT -> ZhHant
+            AppLanguage.ES -> Es
+            AppLanguage.DE -> De
+            AppLanguage.EN, AppLanguage.SYSTEM -> En
+        }
+
+        private val ZhHans = AgentRuntimeStrings(
+            defaultSessionTitle = "新对话",
+            notConfiguredError = "请先配置 AI 模型地址与 API Key",
+            stoppedGeneration = "已停止生成",
+            interrupted = "已中断",
+            requestFailed = "请求失败",
+            maxRoundsReached = { "已达到单次对话最大工具调用轮数（$it 步），请继续追问。" },
+            manualCompactDone = { before, after -> "已手动压缩上下文：$before → $after tokens" },
+            manualCompactFolded = { saved -> "已折叠较早轮次工具输出，节省约 $saved tokens" },
+            manualCompactNotNeeded = { cur -> "当前对话已较精简，暂无需重复压缩（约 $cur tokens）" },
+            manualCompactFailed = { msg -> "上下文压缩失败：$msg" },
+            autoMicroCompacted = { before, after -> "已自动精简较早轮次工具输出：$before → $after tokens" },
+            autoLlmCompacted = { win, before, after -> "上下文接近 $win 窗口上限，已自动压缩早期对话：$before → $after tokens" },
+            autoSingleTurnFolded = { win, before, after -> "单轮工具输出接近 $win 窗口上限，已自动折叠较早步骤输出：$before → $after tokens" },
+        )
+
+        private val ZhHant = AgentRuntimeStrings(
+            defaultSessionTitle = "新對話",
+            notConfiguredError = "請先設定 AI 模型位址與 API Key",
+            stoppedGeneration = "已停止產生",
+            interrupted = "已中斷",
+            requestFailed = "請求失敗",
+            maxRoundsReached = { "已達單次對話最大工具呼叫輪數（$it 步），請繼續追問。" },
+            manualCompactDone = { before, after -> "已手動壓縮上下文：$before → $after tokens" },
+            manualCompactFolded = { saved -> "已摺疊較早輪次工具輸出，節省約 $saved tokens" },
+            manualCompactNotNeeded = { cur -> "目前對話已相當精簡，暫無需重複壓縮（約 $cur tokens）" },
+            manualCompactFailed = { msg -> "上下文壓縮失敗：$msg" },
+            autoMicroCompacted = { before, after -> "已自動精簡較早輪次工具輸出：$before → $after tokens" },
+            autoLlmCompacted = { win, before, after -> "上下文接近 $win 視窗上限，已自動壓縮早期對話：$before → $after tokens" },
+            autoSingleTurnFolded = { win, before, after -> "單輪工具輸出接近 $win 視窗上限，已自動摺疊較早步驟輸出：$before → $after tokens" },
+        )
+
+        private val En = AgentRuntimeStrings(
+            defaultSessionTitle = "New Chat",
+            notConfiguredError = "Please configure the AI model endpoint and API key first",
+            stoppedGeneration = "Generation stopped",
+            interrupted = "Interrupted",
+            requestFailed = "Request failed",
+            maxRoundsReached = { "Reached maximum tool-calling steps ($it) for this turn. Please continue with a follow-up." },
+            manualCompactDone = { before, after -> "Context compacted: $before → $after tokens" },
+            manualCompactFolded = { saved -> "Folded earlier tool outputs, saving ~$saved tokens" },
+            manualCompactNotNeeded = { cur -> "Conversation is already concise (~$cur tokens); no compaction needed" },
+            manualCompactFailed = { msg -> "Context compaction failed: $msg" },
+            autoMicroCompacted = { before, after -> "Auto-trimmed older tool outputs: $before → $after tokens" },
+            autoLlmCompacted = { win, before, after -> "Approaching $win context limit; auto-compacted earlier turns: $before → $after tokens" },
+            autoSingleTurnFolded = { win, before, after -> "Single-turn tool outputs approached $win limit; folded earlier steps: $before → $after tokens" },
+        )
+
+        private val Es = AgentRuntimeStrings(
+            defaultSessionTitle = "Nuevo chat",
+            notConfiguredError = "Configura primero el endpoint del modelo IA y la API Key",
+            stoppedGeneration = "Generación detenida",
+            interrupted = "Interrumpido",
+            requestFailed = "Error en la solicitud",
+            maxRoundsReached = { "Se alcanzó el máximo de pasos de herramientas ($it) para este turno. Continúa con otra consulta." },
+            manualCompactDone = { before, after -> "Contexto compactado: $before → $after tokens" },
+            manualCompactFolded = { saved -> "Se plegaron salidas anteriores de herramientas (~$saved tokens ahorrados)" },
+            manualCompactNotNeeded = { cur -> "La conversación ya es concisa (~$cur tokens); no requiere compactación" },
+            manualCompactFailed = { msg -> "Error al compactar contexto: $msg" },
+            autoMicroCompacted = { before, after -> "Salidas antiguas de herramientas recortadas: $before → $after tokens" },
+            autoLlmCompacted = { win, before, after -> "Cerca del límite de $win; turnos anteriores compactados: $before → $after tokens" },
+            autoSingleTurnFolded = { win, before, after -> "Salidas del turno cerca del límite $win; pasos previos plegados: $before → $after tokens" },
+        )
+
+        private val De = AgentRuntimeStrings(
+            defaultSessionTitle = "Neuer Chat",
+            notConfiguredError = "Bitte zuerst KI-Modell-Endpunkt und API-Schlüssel konfigurieren",
+            stoppedGeneration = "Generierung gestoppt",
+            interrupted = "Unterbrochen",
+            requestFailed = "Anfrage fehlgeschlagen",
+            maxRoundsReached = { "Maximale Anzahl an Tool-Schritten ($it) erreicht. Bitte stelle eine Folgefrage." },
+            manualCompactDone = { before, after -> "Kontext komprimiert: $before → $after Tokens" },
+            manualCompactFolded = { saved -> "Ältere Tool-Ausgaben eingeklappt (~$saved Tokens gespart)" },
+            manualCompactNotNeeded = { cur -> "Unterhaltung ist bereits kompakt (~$cur Tokens); keine Komprimierung nötig" },
+            manualCompactFailed = { msg -> "Kontext-Komprimierung fehlgeschlagen: $msg" },
+            autoMicroCompacted = { before, after -> "Ältere Tool-Ausgaben automatisch gekürzt: $before → $after Tokens" },
+            autoLlmCompacted = { win, before, after -> "Nahe dem $win-Limit; frühere Runden komprimiert: $before → $after Tokens" },
+            autoSingleTurnFolded = { win, before, after -> "Einzelrunden-Ausgaben nahe $win-Limit; frühere Schritte gekürzt: $before → $after Tokens" },
+        )
+    }
+}
+
+internal object AgentToolLocalizer {
+
+    fun titleFor(tool: DsmTool, lang: AppLanguage): String {
+        val eff = resolveAgentLanguage(lang)
+        if (eff == AppLanguage.ZH_HANS) return tool.displayTitle
+        return when (eff) {
+            AppLanguage.ZH_HANT -> zhHantTitles[tool.name]
+            AppLanguage.EN -> enTitles[tool.name]
+            AppLanguage.ES -> esTitles[tool.name]
+            AppLanguage.DE -> deTitles[tool.name]
+            else -> null
+        } ?: tool.displayTitle
+    }
+
+    fun summaryFor(tool: DsmTool, args: JsonObject, lang: AppLanguage): String {
+        val eff = resolveAgentLanguage(lang)
+        if (eff == AppLanguage.ZH_HANS) return tool.summaryFor(args)
+
+        val title = titleFor(tool, eff)
+        val detail = when (tool.name) {
+            "get_container_logs" -> args.str("container_name").takeIf { it.isNotBlank() }?.let {
+                "$it (${args.intOr("limit", 80)})"
+            }
+            "get_container_detail" -> args.str("container_name")
+            "control_container" -> "${args.str("action").lowercase()} ${args.str("container_name")}".trim()
+            "get_compose_project", "update_compose_project" -> args.str("project_id")
+            "create_compose_project" -> "${args.str("name")} (${args.str("share_path")})".trim()
+            "control_compose_project" -> "${args.str("action").lowercase()} ${args.str("project_id")}".trim()
+            "manage_docker_image" -> {
+                val tag = args.str("tag").ifBlank { "latest" }
+                "${args.str("action").lowercase()} ${args.str("repository")}:$tag".trim()
+            }
+            "exec_container_shell" -> {
+                val c = args.str("container_name")
+                val cmd = args.str("command").take(48)
+                if (c.isNotBlank() && cmd.isNotBlank()) "$c: $cmd" else c
+            }
+            "list_files" -> args.str("path").ifBlank { "/" }
+            "read_text_file", "delete_file" -> args.str("path")
+            "create_folder" -> "${args.str("parent_path").trimEnd('/')}/${args.str("name")}"
+            "rename_file" -> "${args.str("path")} → ${args.str("new_name")}"
+            "manage_sharing_link" -> {
+                val act = args.str("action").lowercase()
+                val target = if (act == "delete") args.str("link_id") else args.str("path")
+                "$act $target".trim()
+            }
+            "control_package" -> "${args.str("action").lowercase()} ${args.str("package_id")}".trim()
+            "get_system_logs" -> {
+                val limit = args.intOr("limit", 50).coerceIn(1, 200)
+                val lvl = args.str("level")
+                if (lvl.isNotBlank()) "$lvl ($limit)" else "$limit"
+            }
+            "control_scheduled_task" -> "${args.str("action").lowercase()} #${args.intOrNull("task_id") ?: "?"}"
+            "get_control_panel_info" -> args.str("section").lowercase().takeIf { it.isNotBlank() && it != "all" }.orEmpty()
+            "update_ssh_settings" -> {
+                val en = args.boolOrNull("enabled") == true
+                val port = args.intOrNull("port")?.let { ":$it" }.orEmpty()
+                if (en) "SSH ON$port" else "SSH OFF"
+            }
+            "control_vmm_guest" -> "${args.str("action").lowercase()} ${args.str("guest_id")}".trim()
+            "create_download_task" -> args.str("uri").take(50)
+            "control_download_task" -> "${args.str("action").lowercase()} ${args.str("task_id")}".trim()
+            else -> ""
+        }.orEmpty().trim()
+
+        return if (detail.isNotBlank()) "$title · $detail" else title
+    }
+
+    private val zhHantTitles = mapOf(
+        "get_nas_overview" to "查詢 NAS 概覽與儲存狀態",
+        "list_containers" to "列出 Docker 容器",
+        "get_container_logs" to "檢視容器日誌",
+        "get_container_detail" to "檢視容器詳細設定",
+        "control_container" to "控制 Docker 容器",
+        "list_compose_projects" to "列出 Compose 專案",
+        "get_compose_project" to "讀取 Compose 專案設定",
+        "create_compose_project" to "建立並部署 Compose 專案",
+        "update_compose_project" to "更新 Compose 專案設定",
+        "control_compose_project" to "控制 Compose 專案",
+        "list_docker_images" to "列出 Docker 映像檔",
+        "manage_docker_image" to "拉取/刪除 Docker 映像檔",
+        "exec_container_shell" to "容器內執行 Shell 指令",
+        "list_files" to "瀏覽 NAS 目錄",
+        "read_text_file" to "讀取 NAS 文字檔",
+        "create_folder" to "新增資料夾",
+        "rename_file" to "重新命名檔案/資料夾",
+        "delete_file" to "刪除檔案/資料夾",
+        "list_sharing_links" to "列出檔案分享連結",
+        "manage_sharing_link" to "管理檔案分享連結",
+        "get_storage_health" to "查詢儲存空間與硬碟健康",
+        "list_packages" to "列出已安裝套件",
+        "control_package" to "啟停 DSM 套件",
+        "get_system_logs" to "查詢系統日誌",
+        "list_scheduled_tasks" to "列出排程任務",
+        "control_scheduled_task" to "控制排程任務",
+        "get_control_panel_info" to "查詢控制台資訊",
+        "update_ssh_settings" to "修改 SSH / Telnet 設定",
+        "list_vmm_guests" to "列出 VMM 虛擬機",
+        "control_vmm_guest" to "控制 VMM 虛擬機",
+        "list_download_tasks" to "列出 Download Station 任務",
+        "create_download_task" to "新增下載任務",
+        "control_download_task" to "控制下載任務",
+    )
+
+    private val enTitles = mapOf(
+        "get_nas_overview" to "Inspect NAS Overview & Storage",
+        "list_containers" to "List Docker Containers",
+        "get_container_logs" to "Read Container Logs",
+        "get_container_detail" to "Inspect Container Details",
+        "control_container" to "Control Docker Container",
+        "list_compose_projects" to "List Compose Projects",
+        "get_compose_project" to "Read Compose YAML",
+        "create_compose_project" to "Create Compose Project",
+        "update_compose_project" to "Update Compose YAML",
+        "control_compose_project" to "Control Compose Project",
+        "list_docker_images" to "List Docker Images",
+        "manage_docker_image" to "Pull / Delete Docker Image",
+        "exec_container_shell" to "Run Container Shell Command",
+        "list_files" to "Browse NAS Directory",
+        "read_text_file" to "Read NAS Text File",
+        "create_folder" to "Create Folder",
+        "rename_file" to "Rename File / Folder",
+        "delete_file" to "Delete File / Folder",
+        "list_sharing_links" to "List Sharing Links",
+        "manage_sharing_link" to "Manage Sharing Link",
+        "get_storage_health" to "Inspect Storage & Disk SMART",
+        "list_packages" to "List Installed Packages",
+        "control_package" to "Start / Stop DSM Package",
+        "get_system_logs" to "Query DSM System Logs",
+        "list_scheduled_tasks" to "List Scheduled Tasks",
+        "control_scheduled_task" to "Control Scheduled Task",
+        "get_control_panel_info" to "Query Control Panel Info",
+        "update_ssh_settings" to "Update SSH / Telnet Settings",
+        "list_vmm_guests" to "List VMM Virtual Machines",
+        "control_vmm_guest" to "Control VMM Virtual Machine",
+        "list_download_tasks" to "List Download Tasks",
+        "create_download_task" to "Create Download Task",
+        "control_download_task" to "Control Download Task",
+    )
+
+    private val esTitles = mapOf(
+        "get_nas_overview" to "Consultar estado del NAS",
+        "list_containers" to "Listar contenedores Docker",
+        "get_container_logs" to "Ver registros del contenedor",
+        "get_container_detail" to "Detalles del contenedor",
+        "control_container" to "Controlar contenedor Docker",
+        "list_compose_projects" to "Listar proyectos Compose",
+        "get_compose_project" to "Leer YAML de Compose",
+        "create_compose_project" to "Crear proyecto Compose",
+        "update_compose_project" to "Actualizar YAML de Compose",
+        "control_compose_project" to "Controlar proyecto Compose",
+        "list_docker_images" to "Listar imágenes Docker",
+        "manage_docker_image" to "Descargar / eliminar imagen Docker",
+        "exec_container_shell" to "Ejecutar comando Shell en contenedor",
+        "list_files" to "Explorar directorio NAS",
+        "read_text_file" to "Leer archivo de texto NAS",
+        "create_folder" to "Crear carpeta",
+        "rename_file" to "Renombrar archivo / carpeta",
+        "delete_file" to "Eliminar archivo / carpeta",
+        "list_sharing_links" to "Listar enlaces compartidos",
+        "manage_sharing_link" to "Gestionar enlace compartido",
+        "get_storage_health" to "Salud de almacenamiento y discos",
+        "list_packages" to "Listar paquetes instalados",
+        "control_package" to "Iniciar / detener paquete DSM",
+        "get_system_logs" to "Consultar registros del sistema",
+        "list_scheduled_tasks" to "Listar tareas programadas",
+        "control_scheduled_task" to "Controlar tarea programada",
+        "get_control_panel_info" to "Consultar Panel de control",
+        "update_ssh_settings" to "Modificar configuración SSH / Telnet",
+        "list_vmm_guests" to "Listar máquinas virtuales VMM",
+        "control_vmm_guest" to "Controlar máquina virtual VMM",
+        "list_download_tasks" to "Listar descargas",
+        "create_download_task" to "Crear tarea de descarga",
+        "control_download_task" to "Controlar tarea de descarga",
+    )
+
+    private val deTitles = mapOf(
+        "get_nas_overview" to "NAS-Übersicht & Speicher prüfen",
+        "list_containers" to "Docker-Container auflisten",
+        "get_container_logs" to "Container-Logs lesen",
+        "get_container_detail" to "Container-Details prüfen",
+        "control_container" to "Docker-Container steuern",
+        "list_compose_projects" to "Compose-Projekte auflisten",
+        "get_compose_project" to "Compose-YAML lesen",
+        "create_compose_project" to "Compose-Projekt erstellen",
+        "update_compose_project" to "Compose-YAML aktualisieren",
+        "control_compose_project" to "Compose-Projekt steuern",
+        "list_docker_images" to "Docker-Images auflisten",
+        "manage_docker_image" to "Docker-Image laden / löschen",
+        "exec_container_shell" to "Shell-Befehl im Container ausführen",
+        "list_files" to "NAS-Verzeichnis durchsuchen",
+        "read_text_file" to "NAS-Textdatei lesen",
+        "create_folder" to "Ordner erstellen",
+        "rename_file" to "Datei / Ordner umbenennen",
+        "delete_file" to "Datei / Ordner löschen",
+        "list_sharing_links" to "Freigabelinks auflisten",
+        "manage_sharing_link" to "Freigabelink verwalten",
+        "get_storage_health" to "Speicher- & Festplatten-SMART prüfen",
+        "list_packages" to "Installierte Pakete auflisten",
+        "control_package" to "DSM-Paket starten / stoppen",
+        "get_system_logs" to "DSM-Systemprotokolle abrufen",
+        "list_scheduled_tasks" to "Geplante Aufgaben auflisten",
+        "control_scheduled_task" to "Geplante Aufgabe steuern",
+        "get_control_panel_info" to "Systemsteuerung abfragen",
+        "update_ssh_settings" to "SSH- / Telnet-Einstellungen ändern",
+        "list_vmm_guests" to "VMM-VMs auflisten",
+        "control_vmm_guest" to "VMM-VM steuern",
+        "list_download_tasks" to "Download-Aufgaben auflisten",
+        "create_download_task" to "Download-Aufgabe erstellen",
+        "control_download_task" to "Download-Aufgabe steuern",
+    )
+}
