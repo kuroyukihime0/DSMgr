@@ -463,6 +463,8 @@ object StringsZhHans : DsmgrStrings {
     override val agentStatsToolsEmpty = "本会话暂未调用工具"
     override val agentSpeedStreaming: (String) -> String = { "实时输出 · $it tok/s" }
     override val agentSpeedLast: (String) -> String = { "上次速度 · $it tok/s" }
+    override val agentRetryAction = "重试"
+    override val agentContinueAction = "继续"
     override val dockerAskAi = "AI 诊断"
     override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
         "请帮我诊断容器 $name（镜像 $image，状态 $status），查看其最近日志与配置，排查是否有异常并给出建议。"

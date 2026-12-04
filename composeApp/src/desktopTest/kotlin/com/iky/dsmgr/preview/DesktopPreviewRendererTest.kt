@@ -221,7 +221,17 @@ class DesktopPreviewRendererTest {
             coroutineContext = Dispatchers.Unconfined,
         ) {
             val overlayState = remember { FullScreenOverlayState() }
+            val testLifecycleOwner = remember {
+                object : androidx.lifecycle.LifecycleOwner {
+                    override val lifecycle: androidx.lifecycle.Lifecycle =
+                        androidx.lifecycle.LifecycleRegistry(this).apply {
+                            currentState = androidx.lifecycle.Lifecycle.State.STARTED
+                        }
+                }
+            }
             CompositionLocalProvider(
+                androidx.lifecycle.compose.LocalLifecycleOwner provides testLifecycleOwner,
+                com.iky.dsmgr.core.ui.theme.LocalPollingPaused provides true,
                 LocalStrings provides StringsZhHans,
                 LocalIsCompactScreen provides isCompact,
                 LocalFloatingBarBottomPadding provides if (isCompact) 24.dp else 16.dp,
@@ -615,6 +625,8 @@ private class MockAgentService : DsmAgentService {
         ),
     )
     override fun sendMessage(userPrompt: String) = Unit
+    override fun retryLastTurn() = Unit
+    override fun continueInterruptedTurn() = Unit
     override fun approveToolCall(callId: String, approved: Boolean) = Unit
     override fun stop() = Unit
     override fun clearConversation() = Unit

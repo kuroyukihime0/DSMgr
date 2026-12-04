@@ -463,6 +463,8 @@ object StringsEn : DsmgrStrings {
     override val agentStatsToolsEmpty = "No tools called in this session"
     override val agentSpeedStreaming: (String) -> String = { "Streaming · $it tok/s" }
     override val agentSpeedLast: (String) -> String = { "Last speed · $it tok/s" }
+    override val agentRetryAction = "Retry"
+    override val agentContinueAction = "Continue"
     override val dockerAskAi = "AI Diagnose"
     override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
         "Please diagnose container $name (image $image, status $status), inspect its recent logs and config, and suggest fixes if needed."

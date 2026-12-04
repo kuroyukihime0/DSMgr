@@ -47,7 +47,11 @@ import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -110,10 +114,15 @@ fun DownloadStationScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            if (!isLoading && !isUnsupported) reload()
-            delay(5_000L)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isPollingPaused = LocalPollingPaused.current
+    LaunchedEffect(lifecycleOwner, isPollingPaused) {
+        if (isPollingPaused) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                if (!isLoading && !isUnsupported) reload()
+                delay(5_000L)
+            }
         }
     }
 

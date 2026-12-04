@@ -71,7 +71,11 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -115,6 +119,7 @@ fun DashboardScreen(
     val selectedTab = runCatching { DashboardTab.valueOf(selectedTabName) }.getOrDefault(DashboardTab.OVERVIEW)
 
     var localSnapshot by remember(currentProfileId) { mutableStateOf<DashboardSnapshot?>(null) }
+    var localHasFullSnapshot by remember(currentProfileId) { mutableStateOf(false) }
     var localProcesses by remember(currentProfileId) { mutableStateOf<List<ProcessInfo>>(emptyList()) }
     var localCpuHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
     var localMemHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
@@ -122,56 +127,110 @@ fun DashboardScreen(
     var localTxHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
 
     val snapshot = activeCache?.snapshot ?: localSnapshot
+    val hasFullSnapshot = (activeCache?.hasFullSnapshot == true) || localHasFullSnapshot
     val processes = activeCache?.processes?.takeIf { it.isNotEmpty() } ?: localProcesses
     val cpuHistory = activeCache?.cpuHistory?.takeIf { it.isNotEmpty() } ?: localCpuHistory
     val memHistory = activeCache?.memHistory?.takeIf { it.isNotEmpty() } ?: localMemHistory
     val rxHistory = activeCache?.rxHistory?.takeIf { it.isNotEmpty() } ?: localRxHistory
     val txHistory = activeCache?.txHistory?.takeIf { it.isNotEmpty() } ?: localTxHistory
 
-    var isRefreshing by remember(currentProfileId) { mutableStateOf(false) }
+    var isManualRefreshing by remember(currentProfileId) { mutableStateOf(false) }
+    var inFlightCount by remember(currentProfileId) { mutableStateOf(0) }
+    var loadSeq by remember(currentProfileId) { mutableStateOf(0) }
     var errorText by remember(currentProfileId) { mutableStateOf<String?>(null) }
 
-    suspend fun loadDashboard(includeProcesses: Boolean) {
-        isRefreshing = true
+    suspend fun loadDashboard(
+        fullRefresh: Boolean,
+        includeProcesses: Boolean,
+        showSpinner: Boolean,
+    ) {
+        val seq = ++loadSeq
+        if (showSpinner) isManualRefreshing = true
+        inFlightCount++
         try {
-            when (val result = dashboardRepository.fetchDashboard()) {
-                is DsmResult.Success -> {
-                    localSnapshot = result.data
-                    errorText = null
-                    result.data.utilization?.let { u ->
-                        localCpuHistory = (localCpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
-                        localMemHistory = (localMemHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
-                        localRxHistory = (localRxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
-                        localTxHistory = (localTxHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+            val result = if (fullRefresh) {
+                dashboardRepository.fetchDashboard()
+            } else {
+                dashboardRepository.fetchDashboardLiveMetrics()
+            }
+            if (seq == loadSeq) {
+                when (result) {
+                    is DsmResult.Success -> {
+                        val incoming = result.data
+                        val prevLocal = localSnapshot
+                        localSnapshot = if (!fullRefresh && prevLocal != null) {
+                            incoming.copy(
+                                systemInfo = incoming.systemInfo ?: prevLocal.systemInfo,
+                                utilization = incoming.utilization ?: prevLocal.utilization,
+                                volumes = prevLocal.volumes,
+                                pools = prevLocal.pools,
+                                connections = prevLocal.connections,
+                            )
+                        } else {
+                            incoming
+                        }
+                        if (fullRefresh) {
+                            localHasFullSnapshot = true
+                        }
+                        errorText = null
+                        result.data.utilization?.let { u ->
+                            localCpuHistory = (localCpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
+                            localMemHistory = (localMemHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
+                            localRxHistory = (localRxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
+                            localTxHistory = (localTxHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+                        }
                     }
-                }
-                is DsmResult.Failure -> {
-                    errorText = s.dashRefreshFailed(s.errorMessage(result.error))
+                    is DsmResult.Failure -> {
+                        errorText = s.dashRefreshFailed(s.errorMessage(result.error))
+                    }
                 }
             }
             if (includeProcesses) {
                 when (val procResult = dashboardRepository.listProcesses()) {
-                    is DsmResult.Success -> localProcesses = procResult.data
+                    is DsmResult.Success -> if (seq == loadSeq) localProcesses = procResult.data
                     is DsmResult.Failure -> Unit
                 }
             }
         } finally {
-            isRefreshing = false
+            inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
+            if (showSpinner && seq == loadSeq) isManualRefreshing = false
         }
     }
 
-    LaunchedEffect(currentProfileId, selectedTab) {
-        val hasFreshWarmData = activeCache?.snapshot != null &&
-            activeCache.updatedMark?.let { it.elapsedNow() < 3.seconds } == true &&
-            (selectedTab != DashboardTab.MONITOR || activeCache.processes.isNotEmpty())
-        if (hasFreshWarmData) {
-            delay(3_000L)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isPollingPaused = LocalPollingPaused.current
+
+    // Initial full load (and process list on first visit to MONITOR tab)
+    LaunchedEffect(currentProfileId, selectedTab, session != null) {
+        if (session == null) return@LaunchedEffect
+        val needsFullSnapshot = !hasFullSnapshot
+        val needsProcesses = selectedTab == DashboardTab.MONITOR && processes.isEmpty()
+        if ((needsFullSnapshot || needsProcesses) && inFlightCount == 0) {
+            loadDashboard(
+                fullRefresh = needsFullSnapshot,
+                includeProcesses = needsProcesses,
+                showSpinner = snapshot == null,
+            )
         }
-        while (isActive && session != null) {
-            if (!isRefreshing) {
-                loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
+    }
+
+    // Foreground-only lightweight 2s polling (SYNO.DSM.Info + SYNO.Core.System.Utilization only).
+    // Automatically upgrades to fullRefresh if initial full snapshot hasn't succeeded yet.
+    // Automatically pauses when app enters background or a full-screen overlay covers the dashboard.
+    LaunchedEffect(lifecycleOwner, currentProfileId, isPollingPaused, session != null) {
+        if (session == null || isPollingPaused) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            delay(2_000L)
+            while (isActive && session != null) {
+                if (inFlightCount == 0 && !isManualRefreshing) {
+                    loadDashboard(
+                        fullRefresh = !hasFullSnapshot,
+                        includeProcesses = false,
+                        showSpinner = false,
+                    )
+                }
+                delay(2_000L)
             }
-            delay(3_000L)
         }
     }
 
@@ -202,14 +261,22 @@ fun DashboardScreen(
                 }
             }
             Surface(
-                onClick = { scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) } },
-                enabled = !isRefreshing,
+                onClick = {
+                    scope.launch {
+                        loadDashboard(
+                            fullRefresh = true,
+                            includeProcesses = selectedTab == DashboardTab.MONITOR,
+                            showSpinner = true,
+                        )
+                    }
+                },
+                enabled = !isManualRefreshing,
                 shape = CircleShape,
                 color = palette.headerButtonBg,
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (isRefreshing) {
+                    if (isManualRefreshing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -398,7 +465,7 @@ fun DashboardScreen(
                     }
 
                 if (snapshot == null) {
-                    if (errorText != null && !isRefreshing) {
+                    if (errorText != null && !isManualRefreshing) {
                         DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -420,8 +487,15 @@ fun DashboardScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
+                                    enabled = !isManualRefreshing,
                                     onClick = {
-                                        scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) }
+                                        scope.launch {
+                                            loadDashboard(
+                                                fullRefresh = true,
+                                                includeProcesses = selectedTab == DashboardTab.MONITOR,
+                                                showSpinner = true,
+                                            )
+                                        }
                                     },
                                 ) {
                                     Text(s.commonRefresh)
