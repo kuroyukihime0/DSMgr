@@ -116,11 +116,13 @@ internal fun AgentOverlayScreen(
         val prompt = initialPrompt?.trim()
         if (!prompt.isNullOrEmpty()) {
             onInitialPromptConsumed()
-            if (aiConfig.isConfigured) {
+            if (aiConfig.isConfigured && !isBusy) {
                 agentService.sendMessage(prompt)
             } else {
                 inputText = prompt
-                showConfigDialog = true
+                if (!aiConfig.isConfigured) {
+                    showConfigDialog = true
+                }
             }
         }
     }
@@ -130,7 +132,7 @@ internal fun AgentOverlayScreen(
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
-            listState.scrollToItem(messages.lastIndex)
+            listState.scrollToItem(messages.size)
         }
     }
     LaunchedEffect(messages.lastOrNull()?.text?.length, messages.lastOrNull()?.toolCalls?.size) {
@@ -139,7 +141,7 @@ internal fun AgentOverlayScreen(
             val total = listState.layoutInfo.totalItemsCount
             val isNearBottom = total == 0 || lastVisible >= (total - 2).coerceAtLeast(0)
             if (isNearBottom) {
-                listState.scrollToItem(messages.lastIndex)
+                listState.scrollToItem(messages.size)
             }
         }
     }
@@ -373,6 +375,9 @@ internal fun AgentOverlayScreen(
                                 agentService.approveToolCall(callId, approved)
                             },
                         )
+                    }
+                    item(key = "bottom_spacer") {
+                        Spacer(modifier = Modifier.height(1.dp))
                     }
                 }
             }

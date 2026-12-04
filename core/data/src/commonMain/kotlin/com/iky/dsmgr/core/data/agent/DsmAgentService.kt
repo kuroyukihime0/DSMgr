@@ -24,6 +24,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -110,41 +111,45 @@ class DefaultDsmAgentService(
 
         _isBusy.value = true
         val epochAtStart = conversationEpoch
-        val launchedJob = serviceScope.launch {
-            runMutex.withLock {
-                if (conversationEpoch != epochAtStart) return@withLock
-                try {
+        val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = coroutineContext[Job]
+            try {
+                runMutex.withLock {
+                    if (conversationEpoch != epochAtStart) return@withLock
                     runAgentLoop(config, clean, assistantMsgId, epochAtStart)
-                } catch (t: Throwable) {
-                    if (conversationEpoch == epochAtStart) {
-                        if (t is CancellationException) {
-                            updateAssistantMessage(assistantMsgId) { msg ->
-                                msg.copy(
-                                    isRunning = false,
-                                    text = msg.text.ifBlank { "已停止生成" },
-                                )
-                            }
-                        } else {
-                            updateAssistantMessage(assistantMsgId) { msg ->
-                                msg.copy(
-                                    isRunning = false,
-                                    errorText = t.message ?: "请求失败",
-                                )
-                            }
+                }
+            } catch (t: Throwable) {
+                if (conversationEpoch == epochAtStart) {
+                    if (t is CancellationException) {
+                        updateAssistantMessage(assistantMsgId) { msg ->
+                            msg.copy(
+                                isRunning = false,
+                                text = msg.text.ifBlank { "已停止生成" },
+                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, "已停止生成"),
+                            )
+                        }
+                    } else {
+                        updateAssistantMessage(assistantMsgId) { msg ->
+                            msg.copy(
+                                isRunning = false,
+                                errorText = t.message ?: "请求失败",
+                                toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, "已中断"),
+                            )
                         }
                     }
-                } finally {
-                    withContext(NonCancellable) {
-                        cancelAllPendingApprovals()
-                        if (activeJob === coroutineContext[Job]) {
-                            activeJob = null
-                            _isBusy.value = false
-                        }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    cancelAllPendingApprovals()
+                    if (activeJob === selfJob) {
+                        activeJob = null
+                        _isBusy.value = false
                     }
                 }
             }
         }
         activeJob = launchedJob
+        launchedJob.start()
     }
 
     override fun approveToolCall(callId: String, approved: Boolean) {
@@ -470,6 +475,23 @@ class DefaultDsmAgentService(
             msg.copy(
                 toolCalls = msg.toolCalls.map { if (it.id == callId) transform(it) else it },
             )
+        }
+    }
+
+    private fun finalizeUnfinishedToolCalls(
+        calls: List<AgentToolCallRecord>,
+        reason: String,
+    ): List<AgentToolCallRecord> = calls.map { rec ->
+        when (rec.status) {
+            AgentToolCallStatus.PENDING_APPROVAL -> rec.copy(
+                status = AgentToolCallStatus.REJECTED,
+                resultText = rec.resultText ?: reason,
+            )
+            AgentToolCallStatus.RUNNING -> rec.copy(
+                status = AgentToolCallStatus.FAILED,
+                resultText = rec.resultText ?: reason,
+            )
+            else -> rec
         }
     }
 
