@@ -1,6 +1,10 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.ApiRegistry
+import com.iky.dsmgr.core.data.agent.DefaultDsmAgentService
+import com.iky.dsmgr.core.data.agent.DsmAgentService
+import com.iky.dsmgr.core.data.agent.DsmToolRegistry
+import com.iky.dsmgr.core.data.agent.createBuiltinDsmTools
 import com.iky.dsmgr.core.security.KeyValueStore
 import com.iky.dsmgr.core.security.NasProfileStore
 import com.iky.dsmgr.core.security.createSecureKeyValueStore
@@ -24,4 +28,15 @@ val coreDataModule = module {
     single<LogCenterRepository> { DefaultLogCenterRepository(get()) }
     single<ControlPanelRepository> { DefaultControlPanelRepository(get()) }
     single<PhotosRepository> { DefaultPhotosRepository(get()) }
+    single {
+        DsmToolRegistry(
+            createBuiltinDsmTools(
+                authRepository = get(),
+                dashboardRepository = get(),
+                containerRepository = get(),
+                fileStationRepository = get(),
+            ),
+        )
+    }
+    single<DsmAgentService> { DefaultDsmAgentService(get(), get(), get()) }
 }

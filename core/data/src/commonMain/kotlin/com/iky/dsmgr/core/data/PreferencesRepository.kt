@@ -1,7 +1,9 @@
 package com.iky.dsmgr.core.data
 
+import com.iky.dsmgr.core.model.AiProviderConfig
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.AppThemeMode
+import com.iky.dsmgr.core.network.DsmJson
 import com.iky.dsmgr.core.security.KeyValueStore
 import com.iky.dsmgr.core.security.createSecureKeyValueStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,11 +16,14 @@ interface PreferencesRepository {
     val autoCheckUpdates: StateFlow<Boolean>
     val defaultProfileId: StateFlow<String?>
     val photosViewMode: StateFlow<String>
+    val aiConfig: StateFlow<AiProviderConfig>
+        get() = DefaultAiConfigFlow
     fun setThemeMode(mode: AppThemeMode)
     fun setLanguage(language: AppLanguage)
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setDefaultProfileId(profileId: String?)
     fun setPhotosViewMode(mode: String)
+    fun setAiConfig(config: AiProviderConfig) {}
     fun getLastUpdateCheckEpochMs(): Long
     fun setLastUpdateCheckEpochMs(epochMs: Long)
     fun getIgnoredUpdateVersion(): String?
@@ -26,6 +31,8 @@ interface PreferencesRepository {
     fun getUpdateEtag(): String?
     fun setUpdateEtag(etag: String?)
 }
+
+private val DefaultAiConfigFlow: StateFlow<AiProviderConfig> = MutableStateFlow(AiProviderConfig())
 
 class DefaultPreferencesRepository(
     private val store: KeyValueStore = createSecureKeyValueStore(),
@@ -44,6 +51,9 @@ class DefaultPreferencesRepository(
 
     private val _photosViewMode = MutableStateFlow(loadPhotosViewMode())
     override val photosViewMode: StateFlow<String> = _photosViewMode.asStateFlow()
+
+    private val _aiConfig = MutableStateFlow(loadAiConfig())
+    override val aiConfig: StateFlow<AiProviderConfig> = _aiConfig.asStateFlow()
 
     override fun setThemeMode(mode: AppThemeMode) {
         store.putString(KEY_THEME_MODE, mode.name)
@@ -74,6 +84,12 @@ class DefaultPreferencesRepository(
         val clean = mode.ifBlank { "ALL" }
         store.putString(KEY_PHOTOS_VIEW_MODE, clean)
         _photosViewMode.value = clean
+    }
+
+    override fun setAiConfig(config: AiProviderConfig) {
+        val encoded = DsmJson.encodeToString(AiProviderConfig.serializer(), config)
+        store.putString(KEY_AI_CONFIG, encoded)
+        _aiConfig.value = config
     }
 
     override fun getLastUpdateCheckEpochMs(): Long =
@@ -124,12 +140,19 @@ class DefaultPreferencesRepository(
     private fun loadPhotosViewMode(): String =
         store.getString(KEY_PHOTOS_VIEW_MODE)?.takeIf { it.isNotBlank() } ?: "ALL"
 
+    private fun loadAiConfig(): AiProviderConfig {
+        val raw = store.getString(KEY_AI_CONFIG) ?: return AiProviderConfig()
+        return runCatching { DsmJson.decodeFromString(AiProviderConfig.serializer(), raw) }
+            .getOrDefault(AiProviderConfig())
+    }
+
     companion object {
         private const val KEY_THEME_MODE = "app_theme_mode_v1"
         private const val KEY_LANGUAGE = "app_language_v1"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_v1"
         private const val KEY_DEFAULT_PROFILE_ID = "default_profile_id_v1"
         private const val KEY_PHOTOS_VIEW_MODE = "photos_view_mode_v1"
+        private const val KEY_AI_CONFIG = "ai_provider_config_v1"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
         private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version_v1"
         private const val KEY_UPDATE_ETAG = "update_etag_v1"
