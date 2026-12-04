@@ -734,6 +734,7 @@ class DefaultDsmAgentService internal constructor(
         var completedCleanly = false
         var textBeforeCurrentRound = ""
         var round = 0
+        val pendingImages = mutableListOf<AgentImageAttachment>()
 
         try {
             while (round < MAX_TOOL_ROUNDS) {
@@ -746,12 +747,20 @@ class DefaultDsmAgentService internal constructor(
                 ensureContextWithinBudget(httpClient, config, epochAtStart)
                 if (epochCounter.value != epochAtStart) return
 
-                val (messagesSnapshot, estimatedInputForRound) = stateMutex.withLock {
-                    if (epochCounter.value != epochAtStart) return
-                    JsonArray(llmHistory.toList()) to estimateCurrentTokensLocked()
-                }
+                val imagesForRound = pendingImages.toList()
+                pendingImages.clear()
 
-                val streamedReply = executeChatCompletionStreaming(
+                val (messagesSnapshot, initialEstimatedInput) = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return
+                    val base = llmHistory.toMutableList()
+                    if (imagesForRound.isNotEmpty()) {
+                        base.add(buildImageAttachmentUserMessage(imagesForRound))
+                    }
+                    JsonArray(base) to (estimateCurrentTokensLocked() + imagesForRound.size * ESTIMATED_TOKENS_PER_IMAGE)
+                }
+                var estimatedInputForRound = initialEstimatedInput
+
+                var streamedReply = executeChatCompletionStreaming(
                     httpClient = httpClient,
                     config = config,
                     messagesSnapshot = messagesSnapshot,
@@ -762,6 +771,33 @@ class DefaultDsmAgentService internal constructor(
                 )
 
                 if (epochCounter.value != epochAtStart) return
+
+                // Graceful fallback when a text-only model rejects multimodal image_url blocks
+                if (streamedReply.errorMessage != null &&
+                    imagesForRound.isNotEmpty() &&
+                    isMultimodalUnsupportedError(streamedReply.errorMessage!!, streamedReply.httpStatusCode)
+                ) {
+                    updateAssistantMessage(assistantMsgId) {
+                        it.copy(text = textBeforeCurrentRound)
+                    }
+                    val (fallbackSnapshot, fallbackEstimate) = stateMutex.withLock {
+                        if (epochCounter.value != epochAtStart) return
+                        val base = llmHistory.toMutableList()
+                        base.add(buildMultimodalFallbackUserMessage(imagesForRound))
+                        JsonArray(base) to estimateCurrentTokensLocked()
+                    }
+                    estimatedInputForRound = fallbackEstimate
+                    streamedReply = executeChatCompletionStreaming(
+                        httpClient = httpClient,
+                        config = config,
+                        messagesSnapshot = fallbackSnapshot,
+                        toolsJson = toolsJson,
+                        assistantMsgId = assistantMsgId,
+                        epochAtStart = epochAtStart,
+                        includeUsageOption = true,
+                    )
+                    if (epochCounter.value != epochAtStart) return
+                }
 
                 if (streamedReply.errorMessage != null) {
                     updateAssistantMessage(assistantMsgId) {
@@ -924,15 +960,27 @@ class DefaultDsmAgentService internal constructor(
 
                         if (epochCounter.value != epochAtStart) return
 
+                        var finalToolContent = trimmedContent
+                        if (!result.isError && result.attachedImages.isNotEmpty()) {
+                            val remainingSlots = (MAX_ATTACHED_IMAGES_PER_ROUND - pendingImages.size).coerceAtLeast(0)
+                            val attached = result.attachedImages.take(remainingSlots)
+                            if (attached.isNotEmpty()) {
+                                pendingImages.addAll(attached)
+                            }
+                            if (attached.size < result.attachedImages.size) {
+                                finalToolContent += "\n[Note: Per-round image limit ($MAX_ATTACHED_IMAGES_PER_ROUND) reached; this image was not attached. Call view_photo again in the next turn if needed.]"
+                            }
+                        }
+
                         updateToolCall(assistantMsgId, call.id) {
                             it.copy(
                                 status = if (result.isError) AgentToolCallStatus.FAILED else AgentToolCallStatus.SUCCEEDED,
-                                resultText = trimmedContent.take(6_000),
+                                resultText = finalToolContent.take(6_000),
                             )
                         }
                         stateMutex.withLock {
                             if (epochCounter.value != epochAtStart) return
-                            llmHistory.add(buildToolResultMessage(call.id, trimmedContent))
+                            llmHistory.add(buildToolResultMessage(call.id, finalToolContent))
                             completedToolIdsInRound.add(call.id)
                             val updatedCounts = currentStats.toolCallCounts.toMutableMap()
                             updatedCounts[tool.name] = (updatedCounts[tool.name] ?: 0) + 1
@@ -1373,7 +1421,7 @@ class DefaultDsmAgentService internal constructor(
             appendLine("Connected NAS: $server $model $dsmVer".trim())
             appendLine("Guidelines:")
             appendLine("- Always respond in the same language the user uses (default Simplified Chinese).")
-            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview & processes (list_system_processes), wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files (read/write text files, folders, rename/delete) & sharing links, Synology Photos (albums, system albums/categories, folders, photos/videos, EXIF details, delete), DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
+            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview & processes (list_system_processes), wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files (read/write text files, folders, rename/delete) & sharing links, Synology Photos (albums, system albums/categories, folders, photos/videos, EXIF details, view_photo to visually inspect a photo/video preview, delete), DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
             appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, control_container, update_compose_project, write_text_file, delete_file, delete_photo, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
             appendLine("- Keep container shell commands strictly non-interactive and concise (avoid top/vi/tail -f).")
             appendLine("- Present findings clearly using concise Markdown (headings, bullet lists, tables, and fenced code blocks).")
@@ -1383,6 +1431,7 @@ class DefaultDsmAgentService internal constructor(
     private data class ChatCompletionOutcome(
         val reply: StreamedAssistantReply? = null,
         val errorMessage: String? = null,
+        val httpStatusCode: Int? = null,
         val generationDurationMs: Long? = null,
     )
 
@@ -1439,7 +1488,10 @@ class DefaultDsmAgentService internal constructor(
                     return@execute ChatCompletionOutcome()
                 }
                 val errMsg = extractErrorMessage(errRaw) ?: "HTTP ${response.status.value}: ${errRaw.take(280)}"
-                return@execute ChatCompletionOutcome(errorMessage = errMsg)
+                return@execute ChatCompletionOutcome(
+                    errorMessage = errMsg,
+                    httpStatusCode = response.status.value,
+                )
             }
 
             val respContentType = response.contentType()?.toString().orEmpty()
@@ -1656,6 +1708,48 @@ class DefaultDsmAgentService internal constructor(
         toCancel.forEach { it.complete(false) }
     }
 
+    private fun buildImageAttachmentUserMessage(images: List<AgentImageAttachment>): JsonObject = buildJsonObject {
+        put("role", "user")
+        put(
+            "content",
+            buildJsonArray {
+                val labels = images.joinToString("; ") { it.label }
+                add(
+                    buildJsonObject {
+                        put("type", "text")
+                        put("text", "[Attached Synology Photos preview image(s) from tool call: $labels]")
+                    },
+                )
+                images.forEach { img ->
+                    add(
+                        buildJsonObject {
+                            put("type", "image_url")
+                            put(
+                                "image_url",
+                                buildJsonObject {
+                                    put("url", "data:${img.mimeType};base64,${img.base64Data}")
+                                    put("detail", img.detail)
+                                },
+                            )
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private fun buildMultimodalFallbackUserMessage(images: List<AgentImageAttachment>): JsonObject = buildJsonObject {
+        val labels = images.joinToString("; ") { it.label }
+        put("role", "user")
+        put(
+            "content",
+            "[System notice: The configured model rejected image_url inputs (it does not support vision/multimodal input). Image(s) omitted: $labels. Please inform the user to switch to a vision-capable model (e.g. GPT-4o, Gemini, Claude, or Qwen-VL) to inspect photo contents, and answer using available metadata if helpful.]",
+        )
+    }
+
+    private fun isMultimodalUnsupportedError(errorMessage: String, httpStatusCode: Int?): Boolean =
+        isMultimodalRejectionError(errorMessage, httpStatusCode)
+
     private fun nextId(prefix: String): String {
         val seq = idCounter.updateAndGet { it + 1L }
         return "${prefix}_${currentEpochMillis()}_$seq"
@@ -1663,9 +1757,36 @@ class DefaultDsmAgentService internal constructor(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 12
+        private const val MAX_ATTACHED_IMAGES_PER_ROUND = 2
+        private const val ESTIMATED_TOKENS_PER_IMAGE = 800
         private const val STREAM_UI_THROTTLE_MS = 45L
         private const val STREAM_SPEED_THROTTLE_MS = 160L
         private const val MAX_SSE_LINE_CHARS = 1_048_576
         private val DefaultSessionTitles = setOf("新对话", "新對話", "New Chat", "Nuevo chat", "Neuer Chat")
     }
+}
+
+internal fun isMultimodalRejectionError(errorMessage: String, httpStatusCode: Int? = null): Boolean {
+    if (httpStatusCode != null && httpStatusCode !in setOf(400, 422)) return false
+    val lower = errorMessage.lowercase()
+    val mentionsVisionOrContent = lower.contains("image_url") ||
+        lower.contains("image") ||
+        lower.contains("vision") ||
+        lower.contains("multimodal") ||
+        lower.contains("unknown variant") ||
+        lower.contains("content_part") ||
+        lower.contains("expected a string") ||
+        lower.contains("must be a string") ||
+        lower.contains("unsupported content")
+    if (!mentionsVisionOrContent) return false
+    return httpStatusCode in setOf(400, 422) ||
+        lower.contains("400") ||
+        lower.contains("422") ||
+        lower.contains("invalid") ||
+        lower.contains("unsupported") ||
+        lower.contains("does not support") ||
+        lower.contains("not support") ||
+        lower.contains("unknown variant") ||
+        lower.contains("expected a string") ||
+        lower.contains("must be a string")
 }

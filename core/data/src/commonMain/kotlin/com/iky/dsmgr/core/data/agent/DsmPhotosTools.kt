@@ -9,6 +9,8 @@ import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 internal fun createPhotosTools(
     photosRepository: PhotosRepository,
@@ -17,6 +19,7 @@ internal fun createPhotosTools(
     ListPhotoFoldersTool(photosRepository),
     ListPhotosTool(photosRepository),
     GetPhotoDetailTool(photosRepository),
+    ViewPhotoTool(photosRepository),
     DeletePhotoTool(photosRepository),
 )
 
@@ -365,6 +368,184 @@ private class GetPhotoDetailTool(
                 DsmToolResult.ok(text.trim())
             }
         }
+    }
+}
+
+private class ViewPhotoTool(
+    private val photosRepository: PhotosRepository,
+) : DsmTool {
+    override val name = "view_photo"
+    override val displayTitle = "查看照片内容"
+    override val description = "Fetch a compressed preview image of a Synology Photos item (or video cover thumbnail) and attach it to the next model turn for visual inspection. Requires a vision-capable model."
+    override val inputSchema = jsonSchema(
+        required = listOf("photo_id"),
+        properties = mapOf(
+            "photo_id" to intProp("Photo or video ID from list_photos"),
+            "space" to stringProp("Photo space (default: personal)", enumValues = listOf("personal", "shared")),
+            "quality" to stringProp(
+                "Preview resolution: 'standard' (~480px, faster & fewer tokens) or 'high' (~1280px, better for reading text/details)",
+                enumValues = listOf("standard", "high"),
+            ),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+
+    override fun summaryFor(args: JsonObject): String {
+        val id = args.longOrNull("photo_id")?.toString() ?: "?"
+        val space = args.str("space").ifBlank { "personal" }
+        val quality = args.str("quality").ifBlank { "standard" }
+        return "读取照片 #$id 画面 ($space, $quality)"
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val id = args.longOrNull("photo_id")?.takeIf { it > 0L }
+            ?: return DsmToolResult.error("Parameter 'photo_id' (positive integer) is required.")
+        val space = parsePhotoSpace(args.str("space"))
+            ?: return DsmToolResult.error("Invalid 'space'. Use 'personal' or 'shared'.")
+        val quality = args.str("quality").lowercase().ifBlank { "standard" }
+        if (quality != "standard" && quality != "high") {
+            return DsmToolResult.error("Invalid 'quality'. Use 'standard' or 'high'.")
+        }
+
+        val stubFilename = "__dsmgr_missing_probe_$id"
+        val stub = PhotoItem(id = id, filename = stubFilename, type = "photo", space = space)
+        val detail = when (val res = photosRepository.getItemDetail(stub)) {
+            is DsmResult.Failure -> return DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> res.data
+        }
+        val isEmptyFallback = detail.filename == stubFilename &&
+            detail.fileSizeBytes == 0L &&
+            detail.width == 0 &&
+            detail.height == 0 &&
+            detail.timeEpochSec == 0L &&
+            detail.camera.isBlank()
+        if (isEmptyFallback) {
+            return DsmToolResult.error("Photo #$id not found in ${space.name.lowercase()} space. Verify photo_id or try the other space.")
+        }
+
+        val candidateSizes = if (quality == "high") listOf("xl", "m", "sm") else listOf("m", "sm")
+        var imageBytes: ByteArray? = null
+        var detectedMime: String? = null
+        var chosenSize = ""
+        var lastErr: String? = null
+        for (size in candidateSizes) {
+            when (
+                val res = photosRepository.fetchThumbnailBytes(
+                    space = space,
+                    unitId = detail.unitId,
+                    cacheKey = detail.cacheKey,
+                    size = size,
+                )
+            ) {
+                is DsmResult.Success -> {
+                    val bytes = res.data
+                    if (bytes.isEmpty()) {
+                        lastErr = "Empty thumbnail ($size)"
+                        continue
+                    }
+                    val mime = detectImageMimeType(bytes)
+                    if (mime == null) {
+                        lastErr = "Non-image or unsupported thumbnail response ($size)"
+                        continue
+                    }
+                    // If 'xl' exceeds soft budget and smaller sizes remain, fall back to a smaller size
+                    if (size == "xl" && bytes.size > SOFT_HIGH_IMAGE_BYTES) {
+                        lastErr = "High-res thumbnail too large (${bytes.size} bytes), trying smaller size"
+                        continue
+                    }
+                    if (bytes.size > MAX_ATTACHED_IMAGE_BYTES) {
+                        lastErr = "Thumbnail ($size) exceeds ${MAX_ATTACHED_IMAGE_BYTES / 1024} KB limit"
+                        continue
+                    }
+                    imageBytes = bytes
+                    detectedMime = mime
+                    chosenSize = size
+                    break
+                }
+                is DsmResult.Failure -> {
+                    lastErr = res.error.toLocalizedMessage()
+                }
+            }
+        }
+
+        val bytes = imageBytes
+        val mimeType = detectedMime
+        if (bytes == null || mimeType == null) {
+            return DsmToolResult.error("Failed to fetch preview image for photo #$id: ${lastErr ?: "unknown error"}")
+        }
+
+        val base64 = Base64.encode(bytes)
+        val isVideo = detail.type.equals("video", ignoreCase = true)
+        val dims = if (detail.width > 0 && detail.height > 0) "${detail.width}x${detail.height}" else "unknown"
+        val label = buildString {
+            append("Photo #$id: ${detail.filename}")
+            if (isVideo) append(" (video cover thumbnail)")
+            append(" | $dims | preview=$chosenSize (${formatByteSize(bytes.size.toLong())})")
+        }
+        val attachment = AgentImageAttachment(
+            label = label,
+            mimeType = mimeType,
+            base64Data = base64,
+            detail = if (chosenSize == "xl") "high" else "auto",
+        )
+        val text = buildString {
+            appendLine("Loaded preview image for ${if (isVideo) "video" else "photo"} #$id (${detail.filename}).")
+            appendLine("Space: ${space.name.lowercase()} | Original resolution: $dims | Preview tier: $chosenSize (${formatByteSize(bytes.size.toLong())}, $mimeType)")
+            append("The image is attached in the next user message for visual analysis.")
+        }
+        return DsmToolResult.okWithImages(text, listOf(attachment))
+    }
+
+    private fun detectImageMimeType(bytes: ByteArray): String? {
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() &&
+            bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() &&
+            bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() &&
+            bytes[9] == 0x45.toByte() &&
+            bytes[10] == 0x42.toByte() &&
+            bytes[11] == 0x50.toByte()
+        ) {
+            return "image/webp"
+        }
+        if (bytes.size >= 6 &&
+            bytes[0] == 0x47.toByte() &&
+            bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() &&
+            bytes[3] == 0x38.toByte() &&
+            (bytes[4] == 0x37.toByte() || bytes[4] == 0x39.toByte()) &&
+            bytes[5] == 0x61.toByte()
+        ) {
+            return "image/gif"
+        }
+        return null
+    }
+
+    companion object {
+        private const val SOFT_HIGH_IMAGE_BYTES = 600 * 1024
+        private const val MAX_ATTACHED_IMAGE_BYTES = 800 * 1024
     }
 }
 

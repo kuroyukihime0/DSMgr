@@ -522,8 +522,8 @@ class PhotosApi(
             resolved.copy(version = ver)
         }
         val additionalSets = listOf(
-            """["resolution","orientation","exif","tag","description","gps","address","video_meta","rating"]""",
-            """["resolution","exif","description","address"]""",
+            """["thumbnail","resolution","orientation","exif","tag","description","gps","address","video_meta","rating"]""",
+            """["thumbnail","resolution","exif","description","address"]""",
         )
 
         return safeCall(spec.apiName) {
@@ -610,10 +610,13 @@ class PhotosApi(
         timeEpochSec = item.timeEpochSec,
         width = item.width,
         height = item.height,
+        unitId = item.unitId,
+        cacheKey = item.cacheKey,
     )
 
     private fun parsePhotoDetail(obj: JsonObject, fallback: PhotoItem): PhotoDetailInfo {
         val additional = obj["additional"] as? JsonObject
+        val thumb = additional?.get("thumbnail") as? JsonObject
         val res = additional?.get("resolution") as? JsonObject
         val exif = additional?.get("exif") as? JsonObject
         val addressObj = additional?.get("address") as? JsonObject
@@ -650,6 +653,8 @@ class PhotosApi(
             timeEpochSec = obj.long("time") ?: fallback.timeEpochSec,
             width = res?.int("width") ?: fallback.width,
             height = res?.int("height") ?: fallback.height,
+            unitId = thumb?.long("unit_id") ?: fallback.unitId,
+            cacheKey = thumb?.str("cache_key").orEmpty().ifBlank { fallback.cacheKey },
             orientation = additional?.int("orientation"),
             description = additional?.str("description").orEmpty(),
             rating = additional?.int("rating") ?: 0,

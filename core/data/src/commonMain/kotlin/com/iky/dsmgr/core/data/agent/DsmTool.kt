@@ -13,12 +13,24 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+data class AgentImageAttachment(
+    val label: String,
+    val mimeType: String,
+    val base64Data: String,
+    val detail: String = "auto",
+)
+
 data class DsmToolResult(
     val isError: Boolean,
     val content: String,
+    val attachedImages: List<AgentImageAttachment> = emptyList(),
 ) {
     companion object {
         fun ok(content: String): DsmToolResult = DsmToolResult(isError = false, content = content)
+        fun okWithImages(
+            content: String,
+            images: List<AgentImageAttachment>,
+        ): DsmToolResult = DsmToolResult(isError = false, content = content, attachedImages = images)
         fun error(message: String): DsmToolResult = DsmToolResult(isError = true, content = message)
     }
 }

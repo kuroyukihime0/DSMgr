@@ -56,7 +56,10 @@ class DsmNewToolsTest {
             DsmResult.Success(listOf(PhotoCategoryItem(id = 3L, name = "Alice", itemCount = 9, kind = kind)))
         override suspend fun resolveFolderCover(space: PhotoSpace, folderId: Long) = null
         override suspend fun fetchThumbnailBytes(space: PhotoSpace, unitId: Long, cacheKey: String, size: String) =
-            DsmResult.Success(ByteArray(0))
+            when (size) {
+                "xl" -> DsmResult.Success("""{"success":false,"error":{"code":119}}""".encodeToByteArray()) // non-image JSON error body should be rejected and fall back to 'm'
+                else -> DsmResult.Success(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()))
+            }
         override suspend fun fetchOriginalBytes(item: PhotoItem, onProgress: (Long, Long) -> Unit) =
             DsmResult.Success(ByteArray(0))
         override suspend fun downloadOriginal(item: PhotoItem) = DsmResult.Success("/tmp/${item.filename}")
@@ -124,7 +127,7 @@ class DsmNewToolsTest {
     fun photosToolsWorkAndEnforceRisks() = runTest {
         val repo = FakePhotosRepo()
         val tools = createPhotosTools(repo).associateBy { it.name }
-        assertEquals(5, tools.size)
+        assertEquals(6, tools.size)
 
         val albumsRes = tools.getValue("list_photo_albums").execute(buildJsonObject {})
         assertFalse(albumsRes.isError)
@@ -162,6 +165,24 @@ class DsmNewToolsTest {
         assertTrue(detailRes.content.contains("iPhone 15 Pro"))
         assertTrue(detailRes.content.contains("Japan · Tokyo"))
         assertTrue(tools.getValue("get_photo_detail").execute(buildJsonObject { put("photo_id", 0) }).isError)
+
+        val viewTool = tools.getValue("view_photo")
+        assertEquals(AgentToolRisk.READ_ONLY, viewTool.riskFor(buildJsonObject { put("photo_id", 10) }))
+        assertTrue(viewTool.execute(buildJsonObject { put("photo_id", 10); put("quality", "ultra") }).isError)
+        val viewRes = viewTool.execute(buildJsonObject { put("photo_id", 10); put("quality", "high") })
+        assertFalse(viewRes.isError)
+        assertEquals(1, viewRes.attachedImages.size)
+        assertEquals("image/jpeg", viewRes.attachedImages[0].mimeType)
+        assertEquals("auto", viewRes.attachedImages[0].detail)
+        assertTrue(viewRes.attachedImages[0].base64Data.isNotBlank())
+        assertTrue(viewRes.content.contains("preview tier: m", ignoreCase = true))
+
+        // Verify multimodal rejection detection across major providers (DeepSeek / OpenAI / Ollama / OpenRouter)
+        assertTrue(isMultimodalRejectionError("Failed to deserialize: unknown variant `image_url`, expected `text`", 400))
+        assertTrue(isMultimodalRejectionError("Model does not support image inputs.", null))
+        assertTrue(isMultimodalRejectionError("this model does not support vision", 400))
+        assertFalse(isMultimodalRejectionError("Rate limit exceeded", 429))
+        assertFalse(isMultimodalRejectionError("Internal server error on image pipeline", 500))
 
         val delTool = tools.getValue("delete_photo")
         assertEquals(AgentToolRisk.DANGEROUS, delTool.riskFor(buildJsonObject { put("photo_id", 10) }))
@@ -304,7 +325,7 @@ class DsmNewToolsTest {
             },
             photosRepository = FakePhotosRepo(),
         )
-        assertEquals(41, tools.size)
+        assertEquals(42, tools.size)
         val registry = DsmToolRegistry(tools)
         val procTool = registry.find("list_system_processes")!!
 
