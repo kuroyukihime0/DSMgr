@@ -4,6 +4,23 @@
 
 ---
 
+## [v1.0.0] - 2026-12-04
+
+### 里程碑与版本治理
+- **正式发布 v1.0.0**：全平台（Android / iOS / macOS / Windows / Linux）版本号统一由 `gradle.properties` 单一来源驱动，自动同步至 Android、Desktop 打包参数、Kotlin `DsmgrBuildInfo`、iOS `Info.plist` 与 Release CI，彻底解决桌面端打包版本号错位导致的循环升级弹窗问题。
+
+### 安全、网络与跨平台加固
+- **iOS 证书指纹固定（TOFU Pinning）**：完整实现 iOS 端叶子证书 DER 提取与 `CC_SHA256` 指纹比对，与 Android/Desktop 行为完全一致。
+- **Android / Desktop 安全存储容错**：为加密存储密钥读写加锁，并在 Keystore 密钥失效或桌面 `vault.key` 损坏时自动重建密钥并重试，避免登录或修改设置崩溃。
+- **iOS 系统集成完善**：补齐 `Info.plist` 文件共享（`UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace`）与局域网权限说明（`NSLocalNetworkUsageDescription`），并将外部链接跳转统一切回主线程调用。
+- **Android 主题系统栏同步**：应用内手动切换亮/暗色主题时，顶部状态栏与底部导航栏图标颜色自动实时同步，且不干扰全屏大图查看器沉浸态。
+
+### 稳定性与并发竞态修复
+- **会话与缓存一致性**：将三大 Repository 会话缓存清理由 Compose UI 层下沉至 `AuthRepository` 会话变更通知机制，避免配置变更误清缓存与首帧竞态；修复 `logout()` 与并发 `login()` 关闭新客户端竞态；QuickConnect 候选地址探测透传证书指纹并支持 IPv6。
+- **API 解析与列表健壮性**：加固 `DashboardApi` 与 `QuickConnectResolver` 空字段解析并补齐 `hostname`、旧版 VMM 与团队相册能力探测；全量加固 `LazyColumn` 唯一 key 防止悬空 Docker 镜像等重复项引发崩溃；优化原图预览为单缓冲区直写降低内存峰值；为 APK 更新下载加防重入锁、补齐传输任务会话过期校验及主机地址协议/IPv6 自动清洗。
+
+---
+
 ## [v0.5.3] - 2026-12-04
 
 ### 新增功能与体验优化
