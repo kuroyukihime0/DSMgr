@@ -76,28 +76,28 @@ private data class TerminalDataDto(
 class ControlPanelApi(
     private val client: SynologyApiClient,
 ) {
-    private fun resolveTaskSchedulerEndpoint(): ResolvedEndpoint =
-        client.registry.resolve(CoreApiSpecs.TaskScheduler)
-            ?: client.registry.resolve(CoreApiSpecs.TaskSchedulerRoot)
-            ?: ResolvedEndpoint(
+    private fun taskSchedulerCandidates(): List<ResolvedEndpoint> {
+        val resolved = client.registry.resolve(CoreApiSpecs.TaskScheduler)
+        val path = resolved?.path ?: "entry.cgi"
+        val versions = buildList {
+            if (resolved != null) add(resolved.version)
+            add(2)
+            add(1)
+            add(3)
+        }.distinct()
+        return versions.map { ver ->
+            ResolvedEndpoint(
                 apiName = CoreApiSpecs.TaskScheduler.apiName,
-                path = "entry.cgi",
-                version = 2,
+                path = path,
+                version = ver,
             )
+        }
+    }
 
     suspend fun listTasks(): DsmResult<List<ScheduledTask>> {
-        val primary = resolveTaskSchedulerEndpoint()
-        val candidates = buildList {
-            add(primary)
-            if (primary.apiName != CoreApiSpecs.TaskSchedulerRoot.apiName) {
-                add(
-                    client.registry.resolve(CoreApiSpecs.TaskSchedulerRoot)
-                        ?: ResolvedEndpoint(CoreApiSpecs.TaskSchedulerRoot.apiName, "entry.cgi", 2),
-                )
-            }
-        }
+        val candidates = taskSchedulerCandidates()
 
-        return safeCall(primary.apiName) {
+        return safeCall(CoreApiSpecs.TaskScheduler.apiName) {
             var lastError: DsmError? = null
             for (endpoint in candidates) {
                 val raw = client.postAuthenticatedForm(
@@ -134,33 +134,63 @@ class ControlPanelApi(
                     break
                 }
             }
-            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(primary.apiName))
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
         }
     }
 
     suspend fun runTask(taskId: Int): DsmResult<Unit> {
-        val endpoint = resolveTaskSchedulerEndpoint()
+        val candidates = taskSchedulerCandidates()
 
-        return safeCall(endpoint.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = "run",
-                extraParams = mapOf("tasks" to "[$taskId]"),
-            )
-            decodeUnit(endpoint.apiName, raw)
+        return safeCall(CoreApiSpecs.TaskScheduler.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                // DSM 7 expects [{"id":6}]; legacy DSM 6 expects [6]
+                val dsm7Raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "run",
+                    extraParams = mapOf("tasks" to """[{"id":$taskId}]"""),
+                )
+                val dsm7Env = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), dsm7Raw)
+                if (dsm7Env.success) return@safeCall DsmResult.Success(Unit)
+
+                if (dsm7Env.error?.code == 120) {
+                    val legacyRaw = client.postAuthenticatedForm(
+                        endpoint = endpoint,
+                        method = "run",
+                        extraParams = mapOf("tasks" to "[$taskId]"),
+                    )
+                    val legacyRes = decodeUnit(endpoint.apiName, legacyRaw)
+                    if (legacyRes is DsmResult.Success) return@safeCall legacyRes
+                    lastError = (legacyRes as DsmResult.Failure).error
+                    break
+                }
+
+                lastError = SynoErrorMapper.map(endpoint.apiName, dsm7Env.error)
+                val code = dsm7Env.error?.code
+                if (code != 102 && code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
         }
     }
 
     suspend fun setTaskEnabled(taskId: Int, enabled: Boolean): DsmResult<Unit> {
-        val endpoint = resolveTaskSchedulerEndpoint()
+        val candidates = taskSchedulerCandidates()
 
-        return safeCall(endpoint.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = "set_enable",
-                extraParams = mapOf("status" to """[{"id":$taskId,"enable":$enabled}]"""),
-            )
-            decodeUnit(endpoint.apiName, raw)
+        return safeCall(CoreApiSpecs.TaskScheduler.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "set_enable",
+                    extraParams = mapOf("status" to """[{"id":$taskId,"enable":$enabled}]"""),
+                )
+                val env = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (env.success) return@safeCall DsmResult.Success(Unit)
+                lastError = SynoErrorMapper.map(endpoint.apiName, env.error)
+                val code = env.error?.code
+                if (code != 102 && code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.TaskScheduler.apiName))
         }
     }
 

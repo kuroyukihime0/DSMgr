@@ -4,6 +4,18 @@
 
 ---
 
+## [v0.4.3] - 2026-12-04
+
+### 新增功能
+- **Compose YAML 实时语法高亮**：为「编辑 YAML」与「新建 Compose 项目」编辑器新增轻量级跨端语法高亮，自动适配浅/深色主题，高亮区分键名、注释、字符串、端口/数字、布尔值、环境变量 `${VAR}` 与结构符号。
+
+### 问题修复
+- **Docker Compose 项目列表解析修复**：适配 DSM 7.2+ Container Manager `SYNO.Docker.Project` `list` 返回的 UUID 键值字典格式，并支持 `*_stream`（如 `start_stream`）方法自动回退。
+- **容器日志接口修复**：将 `SYNO.Docker.Container.Log` 请求升级为 `method=get`（并自动回退 `SYNO.Docker.Container:get_log` 与旧版 `list`），兼容 `created`/`date`、`text`/`log` 等多版本字段。
+- **计划任务版本兼容修复**：`SYNO.Core.TaskScheduler` 自动按版本顺序回退（`协商版本 → v2 → v1 → v3`）不再误调 `.Root`，并适配 DSM 7 `tasks=[{"id":...}]` 运行参数格式。
+
+---
+
 ## [v0.4.2] - 2026-12-03
 
 ### 体验与视觉全面打磨（全 11 页面一致性升级）
