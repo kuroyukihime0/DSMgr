@@ -20,11 +20,13 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,7 +73,12 @@ class DefaultDsmAgentService(
     private val _isBusy = MutableStateFlow(false)
     override val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    @Volatile
     private var activeJob: Job? = null
+
+    @Volatile
+    private var conversationEpoch: Long = 0L
+
     private var messageSeq = 0L
 
     init {
@@ -101,32 +109,42 @@ class DefaultDsmAgentService(
         }
 
         _isBusy.value = true
-        activeJob = serviceScope.launch {
+        val epochAtStart = conversationEpoch
+        val launchedJob = serviceScope.launch {
             runMutex.withLock {
+                if (conversationEpoch != epochAtStart) return@withLock
                 try {
-                    runAgentLoop(config, clean, assistantMsgId)
+                    runAgentLoop(config, clean, assistantMsgId, epochAtStart)
                 } catch (t: Throwable) {
-                    if (t is CancellationException) {
-                        updateAssistantMessage(assistantMsgId) { msg ->
-                            msg.copy(
-                                isRunning = false,
-                                text = msg.text.ifBlank { "已停止生成" },
-                            )
-                        }
-                    } else {
-                        updateAssistantMessage(assistantMsgId) { msg ->
-                            msg.copy(
-                                isRunning = false,
-                                errorText = t.message ?: "请求失败",
-                            )
+                    if (conversationEpoch == epochAtStart) {
+                        if (t is CancellationException) {
+                            updateAssistantMessage(assistantMsgId) { msg ->
+                                msg.copy(
+                                    isRunning = false,
+                                    text = msg.text.ifBlank { "已停止生成" },
+                                )
+                            }
+                        } else {
+                            updateAssistantMessage(assistantMsgId) { msg ->
+                                msg.copy(
+                                    isRunning = false,
+                                    errorText = t.message ?: "请求失败",
+                                )
+                            }
                         }
                     }
                 } finally {
-                    cancelAllPendingApprovals()
-                    _isBusy.value = false
+                    withContext(NonCancellable) {
+                        cancelAllPendingApprovals()
+                        if (activeJob === coroutineContext[Job]) {
+                            activeJob = null
+                            _isBusy.value = false
+                        }
+                    }
                 }
             }
         }
+        activeJob = launchedJob
     }
 
     override fun approveToolCall(callId: String, approved: Boolean) {
@@ -137,19 +155,24 @@ class DefaultDsmAgentService(
     }
 
     override fun stop() {
-        activeJob?.cancel()
-        activeJob = null
+        val jobToCancel = activeJob
+        jobToCancel?.cancel()
         serviceScope.launch { cancelAllPendingApprovals() }
-        _isBusy.value = false
     }
 
     override fun clearConversation() {
-        activeJob?.cancel()
+        conversationEpoch++
+        val jobToCancel = activeJob
         activeJob = null
-        serviceScope.launch { cancelAllPendingApprovals() }
-        llmHistory.clear()
+        jobToCancel?.cancel()
         _messages.value = emptyList()
         _isBusy.value = false
+        serviceScope.launch {
+            cancelAllPendingApprovals()
+            runMutex.withLock {
+                llmHistory.clear()
+            }
+        }
     }
 
     override suspend fun testConnection(config: AiProviderConfig): Result<String> {
@@ -174,7 +197,7 @@ class DefaultDsmAgentService(
                     },
                 )
             }
-            val resp = httpClient.post("${config.normalizedBaseUrl}/chat/completions") {
+            val resp = httpClient.post(config.chatCompletionsUrl) {
                 timeout {
                     requestTimeoutMillis = 20_000L
                     socketTimeoutMillis = 20_000L
@@ -204,6 +227,7 @@ class DefaultDsmAgentService(
         config: AiProviderConfig,
         userPrompt: String,
         assistantMsgId: String,
+        epochAtStart: Long,
     ) {
         if (llmHistory.isEmpty()) {
             llmHistory.add(
@@ -236,7 +260,7 @@ class DefaultDsmAgentService(
                     put("tool_choice", "auto")
                 }
 
-                val response = httpClient.post("${config.normalizedBaseUrl}/chat/completions") {
+                val response = httpClient.post(config.chatCompletionsUrl) {
                     timeout {
                         requestTimeoutMillis = 90_000L
                         socketTimeoutMillis = 90_000L
@@ -273,78 +297,98 @@ class DefaultDsmAgentService(
                     return
                 }
 
-                // Append assistant message containing tool_calls to LLM history
+                // Append assistant message containing tool_calls to LLM history; roll back if interrupted
+                // mid-round so llmHistory never retains an unmatched assistant(tool_calls) entry.
+                val roundHistoryStart = llmHistory.size
                 llmHistory.add(rawMessageObj)
-                if (contentText.isNotBlank()) {
+                if (contentText.isNotBlank() && conversationEpoch == epochAtStart) {
                     updateAssistantMessage(assistantMsgId) { it.copy(text = contentText) }
                 }
 
-                for (call in rawToolCalls) {
-                    val tool = toolRegistry.find(call.name)
-                    if (tool == null) {
-                        val notFound = "Unknown tool: ${call.name}"
-                        llmHistory.add(buildToolResultMessage(call.id, notFound))
-                        continue
-                    }
-
-                    val argsObj = runCatching {
-                        DsmJson.parseToJsonElement(call.argumentsJson) as? JsonObject
-                    }.getOrNull() ?: JsonObject(emptyMap())
-
-                    val risk = tool.riskFor(argsObj)
-                    val initialStatus = if (risk == AgentToolRisk.READ_ONLY) {
-                        AgentToolCallStatus.RUNNING
-                    } else {
-                        AgentToolCallStatus.PENDING_APPROVAL
-                    }
-                    val record = AgentToolCallRecord(
-                        id = call.id,
-                        toolName = tool.name,
-                        displayTitle = tool.displayTitle,
-                        argumentsSummary = tool.summaryFor(argsObj),
-                        argumentsPreview = tool.previewFor(argsObj),
-                        risk = risk,
-                        status = initialStatus,
-                    )
-                    updateAssistantMessage(assistantMsgId) { msg ->
-                        msg.copy(toolCalls = msg.toolCalls + record)
-                    }
-
-                    val approved = if (risk == AgentToolRisk.READ_ONLY) {
-                        true
-                    } else {
-                        val deferred = CompletableDeferred<Boolean>()
-                        approvalMutex.withLock { pendingApprovals[call.id] = deferred }
-                        deferred.await()
-                    }
-
-                    if (!approved) {
-                        val rejectedMsg = "User declined to execute ${tool.name}."
-                        updateToolCall(assistantMsgId, call.id) {
-                            it.copy(status = AgentToolCallStatus.REJECTED, resultText = rejectedMsg)
+                var completedAllTools = false
+                try {
+                    for (call in rawToolCalls) {
+                        val tool = toolRegistry.find(call.name)
+                        if (tool == null) {
+                            val notFound = "Unknown tool: ${call.name}"
+                            llmHistory.add(buildToolResultMessage(call.id, notFound))
+                            continue
                         }
-                        llmHistory.add(buildToolResultMessage(call.id, rejectedMsg))
-                        continue
-                    }
 
-                    updateToolCall(assistantMsgId, call.id) {
-                        it.copy(status = AgentToolCallStatus.RUNNING)
-                    }
+                        val argsObj = runCatching {
+                            DsmJson.parseToJsonElement(call.argumentsJson) as? JsonObject
+                        }.getOrNull() ?: JsonObject(emptyMap())
 
-                    val result = try {
-                        tool.execute(argsObj)
-                    } catch (t: Throwable) {
-                        if (t is CancellationException) throw t
-                        DsmToolResult.error("Tool execution error: ${t.message}")
-                    }
-
-                    updateToolCall(assistantMsgId, call.id) {
-                        it.copy(
-                            status = if (result.isError) AgentToolCallStatus.FAILED else AgentToolCallStatus.SUCCEEDED,
-                            resultText = result.content.take(4_000),
+                        val risk = tool.riskFor(argsObj)
+                        val initialStatus = if (risk == AgentToolRisk.READ_ONLY) {
+                            AgentToolCallStatus.RUNNING
+                        } else {
+                            AgentToolCallStatus.PENDING_APPROVAL
+                        }
+                        val record = AgentToolCallRecord(
+                            id = call.id,
+                            toolName = tool.name,
+                            displayTitle = tool.displayTitle,
+                            argumentsSummary = tool.summaryFor(argsObj),
+                            argumentsPreview = tool.previewFor(argsObj),
+                            risk = risk,
+                            status = initialStatus,
                         )
+                        if (conversationEpoch == epochAtStart) {
+                            updateAssistantMessage(assistantMsgId) { msg ->
+                                msg.copy(toolCalls = msg.toolCalls + record)
+                            }
+                        }
+
+                        val approved = if (risk == AgentToolRisk.READ_ONLY) {
+                            true
+                        } else {
+                            val deferred = CompletableDeferred<Boolean>()
+                            approvalMutex.withLock { pendingApprovals[call.id] = deferred }
+                            deferred.await()
+                        }
+
+                        if (!approved) {
+                            val rejectedMsg = "User declined to execute ${tool.name}."
+                            if (conversationEpoch == epochAtStart) {
+                                updateToolCall(assistantMsgId, call.id) {
+                                    it.copy(status = AgentToolCallStatus.REJECTED, resultText = rejectedMsg)
+                                }
+                            }
+                            llmHistory.add(buildToolResultMessage(call.id, rejectedMsg))
+                            continue
+                        }
+
+                        if (conversationEpoch == epochAtStart) {
+                            updateToolCall(assistantMsgId, call.id) {
+                                it.copy(status = AgentToolCallStatus.RUNNING)
+                            }
+                        }
+
+                        val result = try {
+                            tool.execute(argsObj)
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            DsmToolResult.error("Tool execution error: ${t.message}")
+                        }
+
+                        if (conversationEpoch == epochAtStart) {
+                            updateToolCall(assistantMsgId, call.id) {
+                                it.copy(
+                                    status = if (result.isError) AgentToolCallStatus.FAILED else AgentToolCallStatus.SUCCEEDED,
+                                    resultText = result.content.take(4_000),
+                                )
+                            }
+                        }
+                        llmHistory.add(buildToolResultMessage(call.id, result.content))
                     }
-                    llmHistory.add(buildToolResultMessage(call.id, result.content))
+                    completedAllTools = true
+                } finally {
+                    if (!completedAllTools) {
+                        while (llmHistory.size > roundHistoryStart) {
+                            llmHistory.removeAt(llmHistory.lastIndex)
+                        }
+                    }
                 }
             }
 
@@ -441,7 +485,12 @@ class DefaultDsmAgentService(
     private fun trimHistoryIfNeeded() {
         if (llmHistory.size <= MAX_HISTORY_MESSAGES) return
         val system = llmHistory.firstOrNull()
-        val tail = llmHistory.takeLast(MAX_HISTORY_MESSAGES - 1)
+        val tail = llmHistory.takeLast(MAX_HISTORY_MESSAGES - 1).toMutableList()
+        // Never leave orphaned role="tool" or assistant(tool_calls) at the head of history;
+        // always align the trimmed window to a clean role="user" turn boundary.
+        while (tail.isNotEmpty() && (tail.first()["role"] as? JsonPrimitive)?.contentOrNull != "user") {
+            tail.removeAt(0)
+        }
         llmHistory.clear()
         if (system != null) llmHistory.add(system)
         llmHistory.addAll(tail)

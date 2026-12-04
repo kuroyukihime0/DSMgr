@@ -409,10 +409,6 @@ private fun AdaptiveMainShell(sessionKey: String) {
         showAgentOverlay = true
     }
 
-    PlatformBackHandler(enabled = showAgentOverlay) {
-        showAgentOverlay = false
-    }
-
     val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
     val lastRootTab = runCatching { MainTab.valueOf(lastRootTabName) }.getOrDefault(MainTab.OpsHub)
     val tabStateHolder = rememberSaveableStateHolder()
@@ -509,7 +505,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
             }
         } else {
             val isOpsTool = selectedTab in OpsToolTabs
-            PlatformBackHandler(enabled = isOpsTool) {
+            PlatformBackHandler(enabled = isOpsTool && !showAgentOverlay) {
                 selectTab(lastRootTab)
             }
 
@@ -612,6 +608,9 @@ private fun AdaptiveMainShell(sessionKey: String) {
         }
     }
     if (showAgentOverlay) {
+        PlatformBackHandler(enabled = true) {
+            showAgentOverlay = false
+        }
         FullScreenOverlay {
             AgentOverlayScreen(
                 initialPrompt = agentInitialPrompt,

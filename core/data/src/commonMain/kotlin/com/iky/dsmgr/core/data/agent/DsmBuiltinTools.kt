@@ -10,10 +10,13 @@ import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -361,7 +364,11 @@ private class ExecContainerShellTool(
             return DsmToolResult.error("Missing required parameters: container_name, command")
         }
 
-        val sentinel = "__DSMGR_DONE_${currentEpochMillis()}__"
+        val prefix = "__DSMGR_DONE_"
+        val suffix = "${currentEpochMillis()}__"
+        val sentinel = "$prefix$suffix"
+        val sentinelRegex = Regex("(^|\\n)${Regex.escape(sentinel)}:(-?\\d+)\\n")
+
         return coroutineScope {
             val session = containerRepository.openTerminal(
                 containerName = containerName,
@@ -369,23 +376,26 @@ private class ExecContainerShellTool(
                 scope = this,
             ) ?: return@coroutineScope DsmToolResult.error("Not connected to Synology NAS.")
 
+            val outputMutex = Mutex()
             val outputBuilder = StringBuilder()
-            var exitCode: Int? = null
-            var finished = false
+            val completionDeferred = CompletableDeferred<Int?>()
 
             val collector = launch {
-                session.outputChunks.collect { chunk ->
-                    val cleaned = AnsiEscapeRegex.replace(chunk, "").replace("\r", "")
-                    outputBuilder.append(cleaned)
-                    val full = outputBuilder.toString()
-                    val idx = full.indexOf(sentinel)
-                    if (idx >= 0) {
-                        val after = full.substring(idx + sentinel.length)
-                        val nl = after.indexOf('\n')
-                        if (nl >= 0) {
-                            exitCode = after.substring(0, nl).trim().removePrefix(":").toIntOrNull()
-                            finished = true
+                try {
+                    session.outputChunks.collect { chunk ->
+                        val cleaned = AnsiEscapeRegex.replace(chunk, "").replace("\r", "")
+                        val matchCode = outputMutex.withLock {
+                            outputBuilder.append(cleaned)
+                            val match = sentinelRegex.find(outputBuilder)
+                            match?.groupValues?.getOrNull(2)?.toIntOrNull()
                         }
+                        if (matchCode != null && !completionDeferred.isCompleted) {
+                            completionDeferred.complete(matchCode)
+                        }
+                    }
+                } finally {
+                    if (!completionDeferred.isCompleted) {
+                        completionDeferred.complete(null)
                     }
                 }
             }
@@ -407,30 +417,37 @@ private class ExecContainerShellTool(
                     return@coroutineScope DsmToolResult.error(reason)
                 }
 
-                // Allow initial shell prompt to settle, then clear pre-command noise.
+                // Allow initial shell prompt to settle, then clear pre-command noise safely.
                 delay(300L)
-                outputBuilder.clear()
+                outputMutex.withLock { outputBuilder.clear() }
 
-                val wrapped = "$command; echo \"${sentinel}:\$?\"\r"
+                // Separate command by newline (safe against trailing comments/semicolons) and split
+                // the sentinel via printf format args so PTY echo never matches the sentinel regex.
+                val wrapped = "$command\nprintf '\\n%s%s:%d\\n' '$prefix' '$suffix' \"\$?\"\r"
                 session.sendInput(wrapped)
 
-                val deadlineMs = currentEpochMillis() + 15_000L
-                while (!finished && currentEpochMillis() < deadlineMs) {
-                    val st = session.state.value
-                    if (st is TerminalConnectionState.Closed || st is TerminalConnectionState.Error) {
-                        break
-                    }
-                    delay(120L)
-                }
+                val exitCode = withTimeoutOrNull(15_000L) { completionDeferred.await() }
+                val timedOut = !completionDeferred.isCompleted
 
-                val rawOutput = outputBuilder.toString()
-                val beforeSentinel = rawOutput.substringBefore(sentinel)
-                // Strip the echoed command line if present at the top.
-                val lines = beforeSentinel.lines().dropWhile { it.contains(sentinel) || it.trim() == command.trim() }
-                val cleanStdout = truncateOutput(lines.joinToString("\n").trim())
+                val rawOutput = outputMutex.withLock { outputBuilder.toString() }
+                val sentinelMatch = sentinelRegex.find(rawOutput)
+                val beforeSentinel = if (sentinelMatch != null) {
+                    rawOutput.substring(0, sentinelMatch.range.first)
+                } else {
+                    rawOutput
+                }
+                // Strip echoed command/printf lines if PTY echoed them back.
+                val firstCmdLine = command.lineSequence().firstOrNull()?.trim().orEmpty()
+                val cleanLines = beforeSentinel.lines().filterNot { line ->
+                    val t = line.trim()
+                    t.contains("printf '\\n%s%s:%d\\n'") ||
+                        t.contains(prefix) ||
+                        (firstCmdLine.isNotEmpty() && (t == firstCmdLine || t.endsWith("# $firstCmdLine") || t.endsWith("$ $firstCmdLine")))
+                }
+                val cleanStdout = truncateOutput(cleanLines.joinToString("\n").trim())
                 val statusLine = when {
                     exitCode != null -> "Exit code: $exitCode"
-                    finished -> "Completed"
+                    !timedOut -> "Completed"
                     else -> "Timed out after 15s (partial output returned)"
                 }
                 DsmToolResult.ok("$statusLine\n$cleanStdout".trim())
