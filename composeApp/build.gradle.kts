@@ -71,8 +71,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 10
-        versionName = "0.4.2"
+        versionCode = 11
+        versionName = "0.4.3"
     }
 
     packaging {
@@ -113,7 +113,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.4.2"
+            packageVersion = "1.4.3"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(
