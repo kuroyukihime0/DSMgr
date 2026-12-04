@@ -1,9 +1,9 @@
 package com.iky.dsmgr.feature.photos
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import coil3.ImageLoader
+import coil3.PlatformContext
 import coil3.compose.LocalPlatformContext
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
@@ -19,6 +19,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoSpace
 import kotlinx.coroutines.CancellationException
 import okio.Buffer
+import okio.Path
 
 data class PhotoThumbnailRequest(
     val namespace: String,
@@ -152,24 +153,51 @@ private class SynologyPhotoFetcher(
     }
 }
 
-@Composable
-internal fun rememberPhotosImageLoader(
-    photosRepository: PhotosRepository,
-): ImageLoader {
-    val platformContext = LocalPlatformContext.current
-    val imageLoader = remember(platformContext, photosRepository) {
-        ImageLoader.Builder(platformContext)
+internal expect fun photosDiskCacheDirectory(context: PlatformContext): Path
+
+private object PhotosImageLoaderHolder {
+    private const val MIN_DISK_CACHE_BYTES = 10L * 1024L * 1024L
+    private const val MAX_DISK_CACHE_BYTES = 500L * 1024L * 1024L
+    private const val DISK_CACHE_PERCENT = 0.02
+
+    private var cachedRepo: PhotosRepository? = null
+    private var cachedLoader: ImageLoader? = null
+
+    fun getOrCreate(
+        platformContext: PlatformContext,
+        photosRepository: PhotosRepository,
+    ): ImageLoader {
+        val existing = cachedLoader
+        if (existing != null && cachedRepo === photosRepository) {
+            return existing
+        }
+        val created = ImageLoader.Builder(platformContext)
             .crossfade(true)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(photosDiskCacheDirectory(platformContext))
+                    .maxSizePercent(DISK_CACHE_PERCENT)
+                    .minimumMaxSizeBytes(MIN_DISK_CACHE_BYTES)
+                    .maximumMaxSizeBytes(MAX_DISK_CACHE_BYTES)
+                    .build()
+            }
             .components {
                 add(PhotoThumbnailKeyer())
                 add(SynologyPhotoFetcher.Factory(photosRepository))
             }
             .build()
+        cachedRepo = photosRepository
+        cachedLoader = created
+        return created
     }
-    DisposableEffect(imageLoader) {
-        onDispose {
-            imageLoader.shutdown()
-        }
+}
+
+@Composable
+internal fun rememberPhotosImageLoader(
+    photosRepository: PhotosRepository,
+): ImageLoader {
+    val platformContext = LocalPlatformContext.current
+    return remember(platformContext, photosRepository) {
+        PhotosImageLoaderHolder.getOrCreate(platformContext, photosRepository)
     }
-    return imageLoader
 }

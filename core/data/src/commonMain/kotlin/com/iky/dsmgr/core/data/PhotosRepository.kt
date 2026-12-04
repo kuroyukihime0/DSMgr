@@ -82,7 +82,7 @@ class DefaultPhotosRepository(
     }
 
     override fun activeCacheNamespace(): String =
-        currentSessionNamespace() ?: "no_session"
+        authRepository.activeSession.value?.profile?.id?.takeIf { it.isNotBlank() } ?: "no_session"
 
     private fun itemsKey(ns: String, space: PhotoSpace, albumId: Long?, folderId: Long?): String =
         "${ns}_${space.name}_${albumId}_${folderId}"
