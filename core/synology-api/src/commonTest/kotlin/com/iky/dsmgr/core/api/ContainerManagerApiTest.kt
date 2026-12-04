@@ -3,6 +3,7 @@ package com.iky.dsmgr.core.api
 import com.iky.dsmgr.core.model.ApiDescriptor
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerLogEntry
+import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DsmResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -24,6 +25,7 @@ class ContainerManagerApiTest {
         mapOf(
             "SYNO.Docker.Container" to ApiDescriptor("SYNO.Docker.Container", "entry.cgi", 1, 1),
             "SYNO.Docker.Container.Log" to ApiDescriptor("SYNO.Docker.Container.Log", "entry.cgi", 1, 1),
+            "SYNO.Docker.Project" to ApiDescriptor("SYNO.Docker.Project", "entry.cgi", 1, 1),
         ),
     )
 
@@ -94,5 +96,54 @@ class ContainerManagerApiTest {
         val logs = assertIs<DsmResult.Success<List<DockerLogEntry>>>(api.fetchLogs("nginx")).data
         assertEquals(1, logs.size)
         assertEquals("nginx started", logs.first().message)
+    }
+
+    @Test
+    fun parsesDsm7UuidKeyedComposeProjectsAndFallsBackToStreamActions() = runTest {
+        val methods = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            methods.add(method)
+            when (method) {
+                "list" -> respond(
+                    """
+                    {
+                      "success": true,
+                      "data": {
+                        "bddfea05-8010-4dd9-a1c8-8d93867040b8": {
+                          "id": "bddfea05-8010-4dd9-a1c8-8d93867040b8",
+                          "name": "forgejo",
+                          "path": "/volume1/docker/forgejo",
+                          "status": "running"
+                        },
+                        "11223344-aaaa-bbbb-cccc-ddddeeeeffff": {
+                          "name": "immich",
+                          "path": "/volume1/docker/immich",
+                          "status": "stopped"
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "start" -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
+                "start_stream" -> respond("""{"success": true, "data": {}}""", HttpStatusCode.OK, headers)
+                else -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val projects = assertIs<DsmResult.Success<List<DockerProject>>>(api.listProjects()).data
+        assertEquals(2, projects.size)
+        assertEquals("forgejo", projects[0].name)
+        assertTrue(projects[0].isRunning)
+        assertEquals("11223344-aaaa-bbbb-cccc-ddddeeeeffff", projects[1].id)
+        assertEquals("immich", projects[1].name)
+
+        assertIs<DsmResult.Success<Unit>>(api.startProject("11223344-aaaa-bbbb-cccc-ddddeeeeffff"))
+        assertEquals(listOf("list", "start", "start_stream"), methods)
     }
 }

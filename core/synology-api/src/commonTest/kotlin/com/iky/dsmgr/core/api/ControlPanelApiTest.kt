@@ -90,4 +90,30 @@ class ControlPanelApiTest {
         assertEquals(2222, ssh.port)
         assertIs<DsmResult.Success<Unit>>(api.setSshSettings(false, 22))
     }
+
+    @Test
+    fun taskSchedulerFallsBackFromV4ToV2OnError104() = runTest {
+        val triedVersions = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val ver = form["version"].orEmpty()
+            triedVersions.add(ver)
+            if (ver == "4") {
+                respond("""{"success":false,"error":{"code":104}}""", HttpStatusCode.OK, headers)
+            } else {
+                respond(
+                    """{"success":true,"data":{"tasks":[{"id":9,"name":"SMART Test","owner":"root","type":"script","enable":true,"next_trigger_time":"2026-12-05 00:00"}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+            }
+        }
+
+        val api = ControlPanelApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val tasks = assertIs<DsmResult.Success<List<ScheduledTask>>>(api.listTasks()).data
+        assertEquals(1, tasks.size)
+        assertEquals("SMART Test", tasks.first().name)
+        assertEquals(listOf("4", "2"), triedVersions)
+    }
 }

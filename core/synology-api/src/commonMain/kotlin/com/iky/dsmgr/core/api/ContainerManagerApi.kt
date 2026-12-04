@@ -212,14 +212,30 @@ class ContainerManagerApi(
             )
             val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
             if (envelope.success && envelope.data != null) {
-                val array = when (val data = envelope.data) {
-                    is JsonArray -> data
-                    is JsonObject -> (data["projects"] as? JsonArray) ?: JsonArray(emptyList())
-                    else -> JsonArray(emptyList())
+                val items: List<Pair<String, JsonObject>> = when (val data = envelope.data) {
+                    is JsonArray -> data.mapNotNull { el ->
+                        val obj = el as? JsonObject ?: return@mapNotNull null
+                        obj.str("id") to obj
+                    }
+                    is JsonObject -> {
+                        val projectsArr = data["projects"] as? JsonArray
+                        if (projectsArr != null) {
+                            projectsArr.mapNotNull { el ->
+                                val obj = el as? JsonObject ?: return@mapNotNull null
+                                obj.str("id") to obj
+                            }
+                        } else {
+                            // DSM 7.2+ Container Manager returns a UUID-keyed map: { "<uuid>": { "id": ..., "name": ... } }
+                            data.entries.mapNotNull { (key, value) ->
+                                val obj = value as? JsonObject ?: return@mapNotNull null
+                                key to obj
+                            }
+                        }
+                    }
+                    else -> emptyList()
                 }
-                val projects = array.mapNotNull { item ->
-                    val obj = item as? JsonObject ?: return@mapNotNull null
-                    val id = obj.str("id").ifBlank { obj.str("name") }
+                val projects = items.map { (mapKey, obj) ->
+                    val id = obj.str("id").ifBlank { mapKey.ifBlank { obj.str("name") } }
                     val name = obj.str("name").ifBlank { id }
                     val status = obj.str("status").ifBlank { obj.str("state").ifBlank { "unknown" } }
                     val path = obj.str("path").ifBlank { obj.str("share_path") }
@@ -231,7 +247,7 @@ class ContainerManagerApi(
                         status = status,
                         path = path,
                         isRunning = running,
-                        content = obj.str("content"),
+                        content = obj.str("content").ifBlank { obj.str("yml") },
                     )
                 }.sortedWith(compareByDescending<DockerProject> { it.isRunning }.thenBy { it.name.lowercase() })
                 DsmResult.Success(projects)
@@ -253,8 +269,12 @@ class ContainerManagerApi(
             )
             val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
             if (envelope.success && envelope.data != null) {
-                val obj = envelope.data.jsonObject
+                val rootObj = envelope.data.jsonObject
+                val obj = (rootObj[id] as? JsonObject) ?: rootObj
                 val status = obj.str("status").ifBlank { "unknown" }
+                val yaml = obj.str("content")
+                    .ifBlank { obj.str("yml") }
+                    .ifBlank { obj.str("docker_compose") }
                 DsmResult.Success(
                     DockerProject(
                         id = obj.str("id").ifBlank { id },
@@ -262,7 +282,7 @@ class ContainerManagerApi(
                         status = status,
                         path = obj.str("path").ifBlank { obj.str("share_path") },
                         isRunning = status.equals("RUNNING", ignoreCase = true),
-                        content = obj.str("content"),
+                        content = yaml,
                     ),
                 )
             } else {
@@ -417,7 +437,20 @@ class ContainerManagerApi(
                 method = method,
                 extraParams = mapOf("id" to id),
             )
-            decodeUnit(CoreApiSpecs.DockerProject.apiName, raw)
+            val first = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+            if (first.success) {
+                return@safeCall DsmResult.Success(Unit)
+            }
+            // DSM 7.2+ Container Manager exposes stream variants (start_stream, stop_stream, build_stream, etc.)
+            if (first.error?.code == 103 && !method.endsWith("_stream")) {
+                val streamRaw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "${method}_stream",
+                    extraParams = mapOf("id" to id),
+                )
+                return@safeCall decodeUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
+            }
+            DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DockerProject.apiName, first.error))
         }
     }
 
