@@ -122,6 +122,9 @@ fun AuthScreen(
     fun connectSavedProfile(profile: NasProfile) {
         isLoading = true
         errorMessage = null
+        requireOtp = false
+        activeProfileIdForOtp = null
+        otpCode = ""
         autoConnectJob?.cancel()
         autoConnectJob = scope.launch {
             val result = authRepository.loginWithSavedProfile(profile.id)
@@ -730,13 +733,15 @@ fun AuthScreen(
                                         colors = fieldColors,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(
-                                            checked = rememberDevice,
-                                            enabled = !isLoading,
-                                            onCheckedChange = { rememberDevice = it },
-                                        )
-                                        Text(s.authRememberDevice, style = MaterialTheme.typography.bodySmall)
+                                    if (activeProfileIdForOtp == null || password.isNotEmpty()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = rememberDevice,
+                                                enabled = !isLoading,
+                                                onCheckedChange = { rememberDevice = it },
+                                            )
+                                            Text(s.authRememberDevice, style = MaterialTheme.typography.bodySmall)
+                                        }
                                     }
                                 }
                             }

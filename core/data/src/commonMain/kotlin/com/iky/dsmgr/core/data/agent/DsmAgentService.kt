@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.data.ioDispatcher
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentSessionSummary
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
@@ -16,15 +17,19 @@ import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.network.DsmJson
 import com.iky.dsmgr.core.network.createPlatformHttpClient
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -55,9 +60,11 @@ import kotlinx.serialization.json.put
 interface DsmAgentService {
     val messages: StateFlow<List<AgentMessage>>
     val isBusy: StateFlow<Boolean>
+    val isStreaming: StateFlow<Boolean>
     val sessions: StateFlow<List<AgentSessionSummary>>
     val activeSessionId: StateFlow<String?>
     val contextUsage: StateFlow<AgentContextUsage>
+    val sessionStats: StateFlow<AgentSessionStats>
 
     fun sendMessage(userPrompt: String)
     fun approveToolCall(callId: String, approved: Boolean)
@@ -98,6 +105,7 @@ class DefaultDsmAgentService internal constructor(
     private val indexById = LinkedHashMap<String, PersistedAgentSessionIndexEntry>()
     private var currentNamespace: String = resolveNamespace()
     private var currentCompactionCount: Int = 0
+    private var currentStats: AgentSessionStats = AgentSessionStats()
     private var namespaceInitialized: Boolean = false
 
     private val toolsSchemaOverheadTokens: Int by lazy {
@@ -109,6 +117,9 @@ class DefaultDsmAgentService internal constructor(
 
     private val _isBusy = MutableStateFlow(false)
     override val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _isStreaming = MutableStateFlow(false)
+    override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
 
     private val _sessions = MutableStateFlow<List<AgentSessionSummary>>(emptyList())
     override val sessions: StateFlow<List<AgentSessionSummary>> = _sessions.asStateFlow()
@@ -124,6 +135,9 @@ class DefaultDsmAgentService internal constructor(
         ),
     )
     override val contextUsage: StateFlow<AgentContextUsage> = _contextUsage.asStateFlow()
+
+    private val _sessionStats = MutableStateFlow(AgentSessionStats())
+    override val sessionStats: StateFlow<AgentSessionStats> = _sessionStats.asStateFlow()
 
     // Lock-free atomic counters (CAS via MutableStateFlow.updateAndGet)
     private val epochCounter = MutableStateFlow(0L)
@@ -169,6 +183,7 @@ class DefaultDsmAgentService internal constructor(
         val jobToCancel = activeJob
         activeJob = null
         jobToCancel?.cancel()
+        _isStreaming.value = false
         _isBusy.value = false
         return nextEpoch
     }
@@ -264,6 +279,7 @@ class DefaultDsmAgentService internal constructor(
                     if (epochCounter.value == epochAtStart) {
                         stateMutex.withLock {
                             if (epochCounter.value == epochAtStart) {
+                                _sessionStats.value = currentStats
                                 persistCurrentSessionLocked()
                                 refreshContextUsageLocked()
                             }
@@ -271,6 +287,7 @@ class DefaultDsmAgentService internal constructor(
                     }
                     if (activeJob === selfJob) {
                         activeJob = null
+                        _isStreaming.value = false
                         _isBusy.value = false
                     }
                 }
@@ -306,6 +323,8 @@ class DefaultDsmAgentService internal constructor(
                 }
                 llmHistory.clear()
                 currentCompactionCount = 0
+                currentStats = AgentSessionStats()
+                _sessionStats.value = currentStats
                 _messages.value = emptyList()
                 val activeId = _activeSessionId.value
                 if (activeId != null) {
@@ -588,25 +607,26 @@ class DefaultDsmAgentService internal constructor(
         assistantMsgId: String,
         epochAtStart: Long,
     ) {
-        val turnHistoryStart = stateMutex.withLock {
+        val turnUserMessage = buildJsonObject {
+            put("role", "user")
+            put("content", userPrompt)
+        }
+        val addedSystemPrompt = stateMutex.withLock {
             if (epochCounter.value != epochAtStart) return
-            val start = llmHistory.size
-            if (llmHistory.isEmpty()) {
+            val insertedSystem = if (llmHistory.isEmpty()) {
                 llmHistory.add(
                     buildJsonObject {
                         put("role", "system")
                         put("content", buildSystemPrompt())
                     },
                 )
+                true
+            } else {
+                false
             }
-            llmHistory.add(
-                buildJsonObject {
-                    put("role", "user")
-                    put("content", userPrompt)
-                },
-            )
+            llmHistory.add(turnUserMessage)
             refreshContextUsageLocked()
-            start
+            insertedSystem
         }
 
         val sslPolicy = if (config.isLocalEndpoint) SslPolicy.TRUST_ALL else SslPolicy.STRICT_CA
@@ -622,43 +642,70 @@ class DefaultDsmAgentService internal constructor(
                 ensureContextWithinBudget(httpClient, config, epochAtStart)
                 if (epochCounter.value != epochAtStart) return
 
-                val messagesSnapshot = stateMutex.withLock {
+                val (messagesSnapshot, estimatedInputForRound) = stateMutex.withLock {
                     if (epochCounter.value != epochAtStart) return
-                    JsonArray(llmHistory.toList())
+                    JsonArray(llmHistory.toList()) to estimateCurrentTokensLocked()
                 }
 
-                val requestBody = buildJsonObject {
-                    put("model", config.model.trim())
-                    put("messages", messagesSnapshot)
-                    put("tools", toolsJson)
-                    put("tool_choice", "auto")
-                }
-
-                val response = httpClient.post(config.chatCompletionsUrl) {
-                    timeout {
-                        requestTimeoutMillis = 90_000L
-                        socketTimeoutMillis = 90_000L
-                    }
-                    contentType(ContentType.Application.Json)
-                    if (config.apiKey.isNotBlank()) {
-                        header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
-                    }
-                    setBody(requestBody.toString())
-                }
+                val streamedReply = executeChatCompletionStreaming(
+                    httpClient = httpClient,
+                    config = config,
+                    messagesSnapshot = messagesSnapshot,
+                    toolsJson = toolsJson,
+                    assistantMsgId = assistantMsgId,
+                    epochAtStart = epochAtStart,
+                    includeUsageOption = true,
+                )
 
                 if (epochCounter.value != epochAtStart) return
 
-                val raw = response.bodyAsText()
-                if (!response.status.isSuccess()) {
-                    val errMsg = extractErrorMessage(raw) ?: "HTTP ${response.status.value}: ${raw.take(280)}"
-                    updateAssistantMessage(assistantMsgId) { it.copy(isRunning = false, errorText = errMsg) }
+                if (streamedReply.errorMessage != null) {
+                    updateAssistantMessage(assistantMsgId) {
+                        it.copy(isRunning = false, errorText = streamedReply.errorMessage)
+                    }
                     return
                 }
 
-                val root = runCatching { DsmJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-                    ?: error("Invalid JSON response from model")
-                val parsed = extractAssistantReply(root) ?: error("Empty choices in model response")
-                val (contentText, rawToolCalls, rawMessageObj) = parsed
+                val reply = streamedReply.reply ?: error("Empty response from model")
+                val contentText = reply.content
+                val rawToolCalls = reply.toolCalls
+                val rawMessageObj = reply.assistantMessageJson
+
+                if (contentText.isBlank() && rawToolCalls.isEmpty()) {
+                    updateAssistantMessage(assistantMsgId) {
+                        it.copy(isRunning = false, errorText = runtimeStrings().requestFailed)
+                    }
+                    return
+                }
+
+                // Record round usage, cache statistics, and final output speed (tok/s)
+                stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return
+                    val apiUsage = reply.usage
+                    val inTokens = apiUsage?.promptTokens ?: estimatedInputForRound
+                    val outTokens = apiUsage?.completionTokens ?: AgentContextManager.estimateTextTokens(
+                        contentText + rawToolCalls.joinToString("") { it.name + it.argumentsJson },
+                    )
+                    val cachedTokens = apiUsage?.cachedTokens ?: 0
+                    val durationMs = streamedReply.generationDurationMs
+                    val computedSpeed = if (outTokens > 0 && durationMs != null && durationMs >= 50L) {
+                        ((outTokens.toFloat() * 1000f) / durationMs.toFloat()).takeIf { it.isFinite() && it > 0f }
+                    } else {
+                        null
+                    }
+                    currentStats = currentStats.copy(
+                        requestRounds = currentStats.requestRounds + 1,
+                        lastInputTokens = inTokens,
+                        lastOutputTokens = outTokens,
+                        lastCachedTokens = cachedTokens,
+                        totalInputTokens = currentStats.totalInputTokens + inTokens.toLong(),
+                        totalOutputTokens = currentStats.totalOutputTokens + outTokens.toLong(),
+                        totalCachedTokens = currentStats.totalCachedTokens + cachedTokens.toLong(),
+                        usageReportedByApi = currentStats.usageReportedByApi || (apiUsage != null),
+                        lastTokensPerSecond = computedSpeed ?: currentStats.lastTokensPerSecond,
+                    )
+                    _sessionStats.value = currentStats
+                }
 
                 if (rawToolCalls.isEmpty()) {
                     stateMutex.withLock {
@@ -778,6 +825,10 @@ class DefaultDsmAgentService internal constructor(
                         stateMutex.withLock {
                             if (epochCounter.value != epochAtStart) return
                             llmHistory.add(buildToolResultMessage(call.id, trimmedContent))
+                            val updatedCounts = currentStats.toolCallCounts.toMutableMap()
+                            updatedCounts[tool.name] = (updatedCounts[tool.name] ?: 0) + 1
+                            currentStats = currentStats.copy(toolCallCounts = updatedCounts)
+                            _sessionStats.value = currentStats
                             refreshContextUsageLocked()
                         }
                     }
@@ -809,13 +860,19 @@ class DefaultDsmAgentService internal constructor(
             }
         } finally {
             // If the very first request failed before any assistant response was recorded,
-            // roll back the dangling user message so retries never produce duplicate user turns.
+            // roll back ONLY this turn's dangling user message (safe even if Stage 2 compaction rebuilt llmHistory).
             if (!producedAssistantTurn) {
                 withContext(NonCancellable) {
                     stateMutex.withLock {
                         if (epochCounter.value == epochAtStart) {
-                            while (llmHistory.size > turnHistoryStart) {
+                            if (llmHistory.lastOrNull() == turnUserMessage) {
                                 llmHistory.removeAt(llmHistory.lastIndex)
+                                if (addedSystemPrompt &&
+                                    llmHistory.size == 1 &&
+                                    (llmHistory.first()["role"] as? JsonPrimitive)?.contentOrNull == "system"
+                                ) {
+                                    llmHistory.clear()
+                                }
                             }
                             refreshContextUsageLocked()
                         }
@@ -957,7 +1014,7 @@ class DefaultDsmAgentService internal constructor(
                                 put("role", "system")
                                 put(
                                     "content",
-                                    "You are a concise NAS operations context compactor. Summarize the earlier conversation into structured bullet points in Simplified Chinese, preserving: (1) user goals, (2) confirmed NAS/container/disk/log facts & metrics, (3) actions already executed or declined, and (4) unresolved issues or next steps. Keep it under 600 words.",
+                                    "You are a concise NAS operations context compactor. Summarize the earlier conversation into structured bullet points in the same language as the user's conversation, preserving: (1) user goals, (2) confirmed NAS/container/disk/log facts & metrics, (3) actions already executed or declined, and (4) unresolved issues or next steps. Keep it under 600 words.",
                                 )
                             },
                         )
@@ -1063,6 +1120,8 @@ class DefaultDsmAgentService internal constructor(
         llmHistory.clear()
         llmHistory.addAll(clean.llmHistory)
         currentCompactionCount = clean.compactionCount
+        currentStats = clean.stats
+        _sessionStats.value = clean.stats
         indexById[clean.id] = AgentSessionStore.toIndexEntry(clean, estimateCurrentTokensLocked())
     }
 
@@ -1091,6 +1150,7 @@ class DefaultDsmAgentService internal constructor(
                 compactionCount = currentCompactionCount,
                 uiMessages = sanitizedUi,
                 llmHistory = llmHistory.toList(),
+                stats = currentStats,
             ),
         )
         val estTokens = estimateCurrentTokensLocked()
@@ -1157,11 +1217,201 @@ class DefaultDsmAgentService internal constructor(
             appendLine("Connected NAS: $server $model $dsmVer".trim())
             appendLine("Guidelines:")
             appendLine("- Always respond in the same language the user uses (default Simplified Chinese).")
-            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview, storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files & sharing links, DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
+            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview, wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files & sharing links, DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
             appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, control_container, update_compose_project, delete_file, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
             appendLine("- Keep container shell commands strictly non-interactive and concise (avoid top/vi/tail -f).")
             appendLine("- Present findings clearly using concise Markdown (headings, bullet lists, tables, and fenced code blocks).")
         }
+    }
+
+    private data class ChatCompletionOutcome(
+        val reply: StreamedAssistantReply? = null,
+        val errorMessage: String? = null,
+        val generationDurationMs: Long? = null,
+    )
+
+    private suspend fun executeChatCompletionStreaming(
+        httpClient: HttpClient,
+        config: AiProviderConfig,
+        messagesSnapshot: JsonArray,
+        toolsJson: JsonArray,
+        assistantMsgId: String,
+        epochAtStart: Long,
+        includeUsageOption: Boolean,
+    ): ChatCompletionOutcome {
+        val requestBody = buildJsonObject {
+            put("model", config.model.trim())
+            put("messages", messagesSnapshot)
+            put("tools", toolsJson)
+            put("tool_choice", "auto")
+            put("stream", true)
+            if (includeUsageOption) {
+                put(
+                    "stream_options",
+                    buildJsonObject {
+                        put("include_usage", true)
+                    },
+                )
+            }
+        }
+
+        val requestStartMs = currentEpochMillis()
+        var retryWithoutStreamOptions = false
+        val outcome = httpClient.preparePost(config.chatCompletionsUrl) {
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 90_000L
+            }
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Accept, "text/event-stream, application/json")
+            if (config.apiKey.isNotBlank()) {
+                header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
+            }
+            setBody(requestBody.toString())
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                val errRaw = response.bodyAsText()
+                val isStreamOptionsUnsupported = includeUsageOption &&
+                    response.status.value in setOf(400, 422) &&
+                    (
+                        errRaw.contains("stream_options", ignoreCase = true) ||
+                            errRaw.contains("include_usage", ignoreCase = true) ||
+                            errRaw.contains("extra_forbidden", ignoreCase = true)
+                        )
+                if (isStreamOptionsUnsupported) {
+                    retryWithoutStreamOptions = true
+                    return@execute ChatCompletionOutcome()
+                }
+                val errMsg = extractErrorMessage(errRaw) ?: "HTTP ${response.status.value}: ${errRaw.take(280)}"
+                return@execute ChatCompletionOutcome(errorMessage = errMsg)
+            }
+
+            val respContentType = response.contentType()?.toString().orEmpty()
+            val isSse = respContentType.contains("text/event-stream", ignoreCase = true)
+
+            if (!isSse) {
+                // Non-streaming JSON fallback (also handles proxies returning SSE text under text/plain)
+                val raw = response.bodyAsText()
+                val elapsedMs = (currentEpochMillis() - requestStartMs).coerceAtLeast(50L)
+                if (raw.trimStart().startsWith("data:")) {
+                    val acc = OpenAiSseAccumulator()
+                    raw.lineSequence().forEach { line ->
+                        val trimmed = line.trim()
+                        if (trimmed.startsWith("data:")) {
+                            acc.acceptDataPayload(trimmed.removePrefix("data:").trim())
+                        }
+                    }
+                    acc.streamErrorMessage?.let { return@execute ChatCompletionOutcome(errorMessage = it) }
+                    return@execute ChatCompletionOutcome(
+                        reply = acc.buildResult(::nextId),
+                        generationDurationMs = elapsedMs,
+                    )
+                }
+                val root = runCatching { DsmJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                    ?: return@execute ChatCompletionOutcome(errorMessage = "Invalid JSON response from model")
+                val parsed = extractAssistantReply(root)
+                    ?: return@execute ChatCompletionOutcome(errorMessage = "Empty choices in model response")
+                val (content, toolCalls, rawMsg) = parsed
+                val mappedTools = toolCalls.map { StreamedToolCall(it.id, it.name, it.argumentsJson) }
+                return@execute ChatCompletionOutcome(
+                    reply = StreamedAssistantReply(
+                        content = content,
+                        toolCalls = mappedTools,
+                        assistantMessageJson = rawMsg,
+                        usage = OpenAiSseAccumulator.extractUsageInfo(root),
+                    ),
+                    generationDurationMs = elapsedMs,
+                )
+            }
+
+            val accumulator = OpenAiSseAccumulator()
+            val channel = response.bodyAsChannel()
+            var firstOutputEpochMs: Long? = null
+            var lastUiEmitMs = 0L
+            var lastSpeedEmitMs = 0L
+            var hasPendingUiDelta = false
+
+            if (epochCounter.value == epochAtStart) {
+                _isStreaming.value = true
+            }
+            try {
+                while (!channel.isClosedForRead) {
+                    if (epochCounter.value != epochAtStart) break
+                    val line = channel.readUTF8Line(MAX_SSE_LINE_CHARS) ?: break
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+                    if (!trimmed.startsWith("data:")) continue
+                    val payload = trimmed.removePrefix("data:").trim()
+                    if (payload == "[DONE]") break
+
+                    val chunk = accumulator.acceptDataPayload(payload)
+                    if (accumulator.streamErrorMessage != null) {
+                        return@execute ChatCompletionOutcome(errorMessage = accumulator.streamErrorMessage)
+                    }
+                    if (chunk.hasAnyOutput) {
+                        val now = currentEpochMillis()
+                        if (firstOutputEpochMs == null) firstOutputEpochMs = now
+
+                        if (!chunk.textDelta.isNullOrEmpty()) {
+                            hasPendingUiDelta = true
+                            if (now - lastUiEmitMs >= STREAM_UI_THROTTLE_MS) {
+                                val snapshotText = accumulator.currentContent
+                                if (epochCounter.value == epochAtStart) {
+                                    updateAssistantMessage(assistantMsgId) { it.copy(text = snapshotText) }
+                                }
+                                lastUiEmitMs = now
+                                hasPendingUiDelta = false
+                            }
+                        }
+
+                        val startMs = firstOutputEpochMs
+                        if (now - startMs >= 150L && now - lastSpeedEmitMs >= STREAM_SPEED_THROTTLE_MS) {
+                            val estOutTokens = AgentContextManager.estimateTextTokens(accumulator.currentOutputForSpeedEstimate)
+                            val liveSpeed = ((estOutTokens.toFloat() * 1000f) / (now - startMs).toFloat())
+                                .takeIf { it.isFinite() && it > 0f }
+                            if (liveSpeed != null) {
+                                stateMutex.withLock {
+                                    if (epochCounter.value == epochAtStart) {
+                                        currentStats = currentStats.copy(lastTokensPerSecond = liveSpeed)
+                                        _sessionStats.value = currentStats
+                                    }
+                                }
+                            }
+                            lastSpeedEmitMs = now
+                        }
+                    }
+                }
+            } finally {
+                _isStreaming.value = false
+            }
+
+            if (hasPendingUiDelta && epochCounter.value == epochAtStart) {
+                val snapshotText = accumulator.currentContent
+                updateAssistantMessage(assistantMsgId) { it.copy(text = snapshotText) }
+            }
+
+            val endMs = currentEpochMillis()
+            val genDuration = firstOutputEpochMs?.let { (endMs - it).coerceAtLeast(50L) }
+                ?: (endMs - requestStartMs).coerceAtLeast(50L)
+
+            ChatCompletionOutcome(
+                reply = accumulator.buildResult(::nextId),
+                generationDurationMs = genDuration,
+            )
+        }
+
+        if (retryWithoutStreamOptions) {
+            return executeChatCompletionStreaming(
+                httpClient = httpClient,
+                config = config,
+                messagesSnapshot = messagesSnapshot,
+                toolsJson = toolsJson,
+                assistantMsgId = assistantMsgId,
+                epochAtStart = epochAtStart,
+                includeUsageOption = false,
+            )
+        }
+        return outcome
     }
 
     private data class ParsedToolCall(
@@ -1257,6 +1507,9 @@ class DefaultDsmAgentService internal constructor(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 12
+        private const val STREAM_UI_THROTTLE_MS = 45L
+        private const val STREAM_SPEED_THROTTLE_MS = 160L
+        private const val MAX_SSE_LINE_CHARS = 1_048_576
         private val DefaultSessionTitles = setOf("新对话", "新對話", "New Chat", "Nuevo chat", "Neuer Chat")
     }
 }

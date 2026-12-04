@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -168,36 +169,55 @@ fun ContainerTerminalOverlay(
     var bufferVersion by remember(containerName, entryCommand, reconnectGeneration) { mutableIntStateOf(0) }
     var commandInput by remember { mutableStateOf("") }
     var activeSession by remember { mutableStateOf<ContainerTerminalSession?>(null) }
+    var openError by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf<String?>(null) }
+
+    DisposableEffect(containerName, entryCommand, reconnectGeneration) {
+        onDispose {
+            val closing = activeSession
+            activeSession = null
+            if (closing != null) {
+                scope.launch { closing.close() }
+            }
+        }
+    }
 
     LaunchedEffect(containerName, entryCommand, reconnectGeneration) {
+        openError = null
         val created = containerRepository.openTerminal(
             containerName = containerName,
             command = entryCommand,
             scope = this,
         )
+        if (created == null) {
+            openError = s.dockerTerminalClosed
+            return@LaunchedEffect
+        }
         activeSession = created
-        if (created != null) {
-            try {
-                created.outputChunks.collect { chunk ->
-                    terminalBuffer.append(chunk)
-                    bufferVersion++
-                }
-            } finally {
-                created.close()
-                if (activeSession === created) {
-                    activeSession = null
-                }
+        try {
+            created.outputChunks.collect { chunk ->
+                terminalBuffer.append(chunk)
+                bufferVersion++
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                created.close()
+            }
+            if (activeSession === created) {
+                activeSession = null
+            }
+            throw e
         }
     }
 
-    val fallbackState = remember {
-        mutableStateOf<TerminalConnectionState>(TerminalConnectionState.Connecting)
+    val fallbackState = remember(openError) {
+        mutableStateOf<TerminalConnectionState>(
+            openError?.let { TerminalConnectionState.Error(it) } ?: TerminalConnectionState.Connecting,
+        )
     }
     val connState by (activeSession?.state?.collectAsState() ?: fallbackState)
 
     val listState = rememberLazyListState()
-    val renderedLines = remember(bufferVersion) { terminalBuffer.snapshot() }
+    val renderedLines = remember(terminalBuffer, bufferVersion) { terminalBuffer.snapshot() }
 
     LaunchedEffect(renderedLines.size, bufferVersion) {
         if (renderedLines.isNotEmpty()) {

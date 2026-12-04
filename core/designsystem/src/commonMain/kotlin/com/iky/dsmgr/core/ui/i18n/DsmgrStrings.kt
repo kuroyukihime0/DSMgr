@@ -459,6 +459,20 @@ interface DsmgrStrings {
     val agentMarkdownCopied: String
     val agentMarkdownExpandRows: (Int, Int, Int) -> String
     val agentMarkdownCollapseRows: (Int) -> String
+    val agentStatsTitle: String
+    val agentStatsSourceApi: String
+    val agentStatsSourceEst: String
+    val agentStatsContextLabel: String
+    val agentStatsRoundsLabel: String
+    val agentStatsLastTokenLabel: String
+    val agentStatsTotalTokenLabel: String
+    val agentStatsInOutFormat: (String, String) -> String
+    val agentStatsCacheRateLabel: String
+    val agentStatsCacheDetail: (String, String) -> String
+    val agentStatsToolsLabel: (Int) -> String
+    val agentStatsToolsEmpty: String
+    val agentSpeedStreaming: (String) -> String
+    val agentSpeedLast: (String) -> String
     val dockerAskAi: String
     val dockerAskAiContainerPrompt: (String, String, String) -> String
     val dockerAskAiLogsPrompt: (String, String) -> String

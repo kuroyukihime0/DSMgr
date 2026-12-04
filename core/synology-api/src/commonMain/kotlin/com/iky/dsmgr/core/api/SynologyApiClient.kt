@@ -275,6 +275,7 @@ class SynologyApiClient(
         endpoint: ResolvedEndpoint,
         method: String,
         extraParams: Map<String, String> = emptyMap(),
+        requestTimeoutMillis: Long? = null,
     ): String {
         val formParams = parameters {
             append("api", endpoint.apiName)
@@ -286,6 +287,12 @@ class SynologyApiClient(
             url = "$normalizedBaseUrl/webapi/${endpoint.path}",
             formParameters = formParams,
         ) {
+            if (requestTimeoutMillis != null) {
+                timeout {
+                    this.requestTimeoutMillis = requestTimeoutMillis
+                    this.socketTimeoutMillis = requestTimeoutMillis
+                }
+            }
             synoToken?.takeIf { it.isNotBlank() }?.let { token ->
                 header("X-SYNO-TOKEN", token)
             }

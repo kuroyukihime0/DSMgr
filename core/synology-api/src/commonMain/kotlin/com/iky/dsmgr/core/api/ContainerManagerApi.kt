@@ -490,6 +490,7 @@ class ContainerManagerApi(
                     endpoint = endpoint,
                     method = "${method}_stream",
                     extraParams = mapOf("id" to id),
+                    requestTimeoutMillis = 180_000L,
                 )
                 return@safeCall decodeStreamUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
             }
@@ -567,11 +568,29 @@ class ContainerManagerApi(
             sb.appendLine("\nEnvironment:")
             envs.take(25).forEach { e ->
                 val o = e as? JsonObject ?: return@forEach
-                sb.appendLine("  ${o.str("key")}=${o.str("value")}")
+                val key = o.str("key")
+                val rawVal = o.str("value")
+                val safeVal = redactEnvValue(key, rawVal)
+                sb.appendLine("  $key=$safeVal")
             }
         }
 
         return sb.toString().trim().ifBlank { root.toString().take(1800) }
+    }
+
+    private fun redactEnvValue(key: String, value: String): String {
+        if (value.isBlank()) return value
+        if (SENSITIVE_ENV_KEY_REGEX.containsMatchIn(key)) return "***REDACTED***"
+        return URL_CREDENTIALS_REGEX.replace(value) { m -> "${m.groupValues[1]}***REDACTED***${m.groupValues[3]}" }
+    }
+
+    private companion object {
+        val SENSITIVE_ENV_KEY_REGEX = Regex(
+            "(?i)(PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|DSN|CERT|SIGNATURE)",
+        )
+        val URL_CREDENTIALS_REGEX = Regex(
+            "(?i)([a-z][a-z0-9+.-]*://[^/\\s:@]+:)([^/\\s@]+)(@)",
+        )
     }
 
     private fun JsonObject.str(key: String): String =

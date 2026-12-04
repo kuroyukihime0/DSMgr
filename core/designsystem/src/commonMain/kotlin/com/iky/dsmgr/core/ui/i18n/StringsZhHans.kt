@@ -381,7 +381,7 @@ object StringsZhHans : DsmgrStrings {
     override val agentShortLabel = "AI 助手"
     override val agentTitle = "AI 运维助手"
     override val agentWelcomeTitle = "DSMgr 智能运维助手"
-    override val agentWelcomeSubtitle = "已内置 33 项 NAS 能力：系统/硬盘健康、Docker/Compose、容器 Shell、文件、套件、日志、计划任务、VMM 与下载"
+    override val agentWelcomeSubtitle = "已内置 34 项 NAS 能力：系统/硬盘健康、延迟等待、Docker/Compose、容器 Shell、文件、套件、日志、计划任务、VMM 与下载"
     override val agentOpsCardSubtitle = "自然语言巡检 NAS、排查容器日志、部署 Compose 与受控执行 Shell"
     override val agentNotConfiguredHint = "未配置模型 · 点击右侧配置"
     override val agentConfigureBtn = "配置 AI 模型接口（支持 DeepSeek / OpenAI / Gemini / Ollama）"
@@ -449,6 +449,20 @@ object StringsZhHans : DsmgrStrings {
         "继续展开 $step 行（剩余 $rem / 共 $total 行）"
     }
     override val agentMarkdownCollapseRows: (Int) -> String = { "收起表格（共 $it 行）" }
+    override val agentStatsTitle = "当前会话详情"
+    override val agentStatsSourceApi = "API 实测"
+    override val agentStatsSourceEst = "本地估算"
+    override val agentStatsContextLabel = "上下文窗口"
+    override val agentStatsRoundsLabel = "请求轮数"
+    override val agentStatsLastTokenLabel = "最近一次 Token"
+    override val agentStatsTotalTokenLabel = "累计总 Token"
+    override val agentStatsInOutFormat: (String, String) -> String = { i, o -> "输入 $i · 输出 $o" }
+    override val agentStatsCacheRateLabel = "缓存命中率"
+    override val agentStatsCacheDetail: (String, String) -> String = { pct, cached -> "$pct（命中 $cached）" }
+    override val agentStatsToolsLabel: (Int) -> String = { "已调用工具（共 $it 次）" }
+    override val agentStatsToolsEmpty = "本会话暂未调用工具"
+    override val agentSpeedStreaming: (String) -> String = { "实时输出 · $it tok/s" }
+    override val agentSpeedLast: (String) -> String = { "上次速度 · $it tok/s" }
     override val dockerAskAi = "AI 诊断"
     override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
         "请帮我诊断容器 $name（镜像 $image，状态 $status），查看其最近日志与配置，排查是否有异常并给出建议。"

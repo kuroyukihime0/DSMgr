@@ -21,11 +21,18 @@ actual fun createPlatformHttpClient(
         config {
             pingInterval(20, TimeUnit.SECONDS)
             if (sslPolicy == SslPolicy.TRUST_ALL || sslPolicy == SslPolicy.TOFU_PINNING) {
-                val normalizedPin = pinnedCertSha256?.replace(":", "")?.trim()?.lowercase()
+                val normalizedPin = pinnedCertSha256
+                    ?.replace(":", "")
+                    ?.replace(" ", "")
+                    ?.trim()
+                    ?.lowercase()
                 val trustManager = object : X509TrustManager {
                     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
                     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                        if (sslPolicy == SslPolicy.TOFU_PINNING && !normalizedPin.isNullOrEmpty()) {
+                        if (sslPolicy == SslPolicy.TOFU_PINNING) {
+                            if (normalizedPin.isNullOrEmpty()) {
+                                throw CertificateException("TOFU_PINNING requires a pinned SHA-256 certificate fingerprint")
+                            }
                             val leaf = chain?.firstOrNull()
                                 ?: throw CertificateException("Empty server certificate chain")
                             val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)

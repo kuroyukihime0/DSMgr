@@ -8,6 +8,7 @@ import com.iky.dsmgr.core.data.ioDispatcher
 import com.iky.dsmgr.core.data.resolvePrivateDataFilePath
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.network.DsmJson
@@ -30,6 +31,7 @@ internal data class PersistedAgentSession(
     val compactionCount: Int = 0,
     val uiMessages: List<AgentMessage> = emptyList(),
     val llmHistory: List<JsonObject> = emptyList(),
+    val stats: AgentSessionStats = AgentSessionStats(),
 )
 
 internal data class PersistedAgentSessionIndexEntry(
@@ -101,10 +103,16 @@ internal class AgentSessionStore(
                 compaction_count INTEGER NOT NULL DEFAULT 0,
                 message_count INTEGER NOT NULL DEFAULT 0,
                 estimated_tokens INTEGER NOT NULL DEFAULT 0,
-                llm_history_json TEXT NOT NULL DEFAULT '[]'
+                llm_history_json TEXT NOT NULL DEFAULT '[]',
+                stats_json TEXT NOT NULL DEFAULT '{}'
             );
             """.trimIndent(),
         )
+
+        // Seamless migration for existing v1.3.0 / v1.3.1 databases lacking stats_json
+        if (!hasColumn(conn, "agent_sessions", "stats_json")) {
+            conn.execSQL("ALTER TABLE agent_sessions ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}';")
+        }
 
         conn.execSQL(
             """
@@ -206,7 +214,7 @@ internal class AgentSessionStore(
                 var header: PersistedAgentSession? = null
                 conn.prepare(
                     """
-                    SELECT id, title, created_at, updated_at, compaction_count, llm_history_json
+                    SELECT id, title, created_at, updated_at, compaction_count, llm_history_json, stats_json
                     FROM agent_sessions
                     WHERE namespace_key = ? AND id = ?
                     LIMIT 1
@@ -219,6 +227,10 @@ internal class AgentSessionStore(
                         val history = runCatching {
                             DsmJson.decodeFromString(ListSerializer(JsonObject.serializer()), historyRaw)
                         }.getOrElse { emptyList() }
+                        val statsRaw = if (stmt.isNull(6)) "{}" else stmt.getText(6)
+                        val stats = runCatching {
+                            DsmJson.decodeFromString(AgentSessionStats.serializer(), statsRaw)
+                        }.getOrElse { AgentSessionStats() }
                         header = PersistedAgentSession(
                             id = stmt.getText(0),
                             title = stmt.getText(1),
@@ -226,6 +238,7 @@ internal class AgentSessionStore(
                             updatedAtEpochMs = stmt.getLong(3),
                             compactionCount = stmt.getLong(4).toInt(),
                             llmHistory = history,
+                            stats = stats,
                         )
                     }
                 }
@@ -281,6 +294,10 @@ internal class AgentSessionStore(
                     ListSerializer(JsonObject.serializer()),
                     clean.llmHistory,
                 )
+                val statsJson = DsmJson.encodeToString(
+                    AgentSessionStats.serializer(),
+                    clean.stats,
+                )
 
                 conn.execSQL("BEGIN IMMEDIATE;")
                 try {
@@ -288,15 +305,16 @@ internal class AgentSessionStore(
                         """
                         INSERT INTO agent_sessions(
                             id, namespace_key, title, created_at, updated_at,
-                            compaction_count, message_count, estimated_tokens, llm_history_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            compaction_count, message_count, estimated_tokens, llm_history_json, stats_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             title = excluded.title,
                             updated_at = excluded.updated_at,
                             compaction_count = excluded.compaction_count,
                             message_count = excluded.message_count,
                             estimated_tokens = excluded.estimated_tokens,
-                            llm_history_json = excluded.llm_history_json
+                            llm_history_json = excluded.llm_history_json,
+                            stats_json = excluded.stats_json
                         """.trimIndent(),
                     ).useStmt { stmt ->
                         stmt.bindText(1, clean.id)
@@ -308,6 +326,7 @@ internal class AgentSessionStore(
                         stmt.bindLong(7, msgCount.toLong())
                         stmt.bindLong(8, if (msgCount == 0) 0L else estimatedTokens.toLong())
                         stmt.bindText(9, historyJson)
+                        stmt.bindText(10, statsJson)
                         stmt.step()
                     }
 
@@ -482,6 +501,17 @@ internal class AgentSessionStore(
             runCatching { connection?.close() }
             connection = null
         }
+    }
+
+    private fun hasColumn(conn: SQLiteConnection, tableName: String, columnName: String): Boolean {
+        conn.prepare("PRAGMA table_info($tableName)").useStmt { stmt ->
+            while (stmt.step()) {
+                if (stmt.getText(1).equals(columnName, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun queryActiveSessionId(conn: SQLiteConnection, namespaceKey: String): String? {

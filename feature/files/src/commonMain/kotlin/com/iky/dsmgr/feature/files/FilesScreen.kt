@@ -392,21 +392,30 @@ fun FilesScreen(
                                 },
                                 onPreviewText = { openTextPreview(entry) },
                                 onDownload = {
+                                    errorText = null
                                     statusMessage = s.filesDownloading(entry.name)
                                     scope.launch {
                                         val task = transferRepository.downloadFile(entry.path, entry.name)
-                                        statusMessage = if (task.status == TransferStatus.COMPLETED) {
-                                            s.filesDownloadedTo(task.localPath.orEmpty())
+                                        if (task.status == TransferStatus.COMPLETED) {
+                                            errorText = null
+                                            statusMessage = s.filesDownloadedTo(task.localPath.orEmpty())
                                         } else {
-                                            s.filesDownloadFailed(task.errorMessage.orEmpty())
+                                            statusMessage = null
+                                            errorText = s.filesDownloadFailed(task.errorMessage.orEmpty())
                                         }
                                     }
                                 },
                                 onCreateShare = {
                                     scope.launch {
                                         when (val res = fileStationRepository.createSharingLink(entry.path)) {
-                                            is DsmResult.Success -> statusMessage = s.filesShareCreated(res.data.url)
-                                            is DsmResult.Failure -> errorText = s.filesShareCreateFailed(s.errorMessage(res.error))
+                                            is DsmResult.Success -> {
+                                                errorText = null
+                                                statusMessage = s.filesShareCreated(res.data.url)
+                                            }
+                                            is DsmResult.Failure -> {
+                                                statusMessage = null
+                                                errorText = s.filesShareCreateFailed(s.errorMessage(res.error))
+                                            }
                                         }
                                     }
                                 },
@@ -633,10 +642,17 @@ fun FilesScreen(
             onDismiss = { renamingEntry = null },
             onConfirm = { newName ->
                 renamingEntry = null
+                val parent = currentPath
                 scope.launch {
                     when (val result = fileStationRepository.rename(target.path, newName)) {
-                        is DsmResult.Success -> reload()
-                        is DsmResult.Failure -> errorText = s.filesRenameFailed(s.errorMessage(result.error))
+                        is DsmResult.Success -> {
+                            fileStationRepository.invalidateDirectory(parent)
+                            if (currentPath == parent) reload(parent)
+                        }
+                        is DsmResult.Failure -> {
+                            statusMessage = null
+                            errorText = s.filesRenameFailed(s.errorMessage(result.error))
+                        }
                     }
                 }
             },
@@ -652,10 +668,17 @@ fun FilesScreen(
                 TextButton(
                     onClick = {
                         deletingEntry = null
+                        val parent = currentPath
                         scope.launch {
                             when (val result = fileStationRepository.delete(target.path)) {
-                                is DsmResult.Success -> reload()
-                                is DsmResult.Failure -> errorText = s.filesDeleteFailed(s.errorMessage(result.error))
+                                is DsmResult.Success -> {
+                                    fileStationRepository.invalidateDirectory(parent)
+                                    if (currentPath == parent) reload(parent)
+                                }
+                                is DsmResult.Failure -> {
+                                    statusMessage = null
+                                    errorText = s.filesDeleteFailed(s.errorMessage(result.error))
+                                }
                             }
                         }
                     },

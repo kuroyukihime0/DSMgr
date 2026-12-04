@@ -38,8 +38,9 @@ fun createBuiltinDsmTools(
     vmmRepository: VmmRepository,
     downloadStationRepository: DownloadStationRepository,
 ): List<DsmTool> = buildList {
-    // 系统概览
+    // 系统概览与等待工具
     add(GetNasOverviewTool(authRepository, dashboardRepository))
+    add(WaitSecondsTool())
     // Docker 容器、Compose 与镜像
     add(ListContainersTool(containerRepository))
     add(GetContainerLogsTool(containerRepository))
@@ -71,6 +72,39 @@ fun createBuiltinDsmTools(
 }
 
 private val AnsiEscapeRegex = Regex("\u001B\\[[0-?]*[ -/]*[@-~]|\u001B\\][^\u0007]*\u0007")
+
+private class WaitSecondsTool : DsmTool {
+    override val name = "wait_seconds"
+    override val displayTitle = "等待指定时间"
+    override val description = "Pause execution for a specified number of seconds (1-120) before the next tool call, e.g. waiting for a restarted container, package, or VM to finish initializing before inspecting logs or health."
+    override val inputSchema = jsonSchema(
+        required = listOf("seconds"),
+        properties = mapOf(
+            "seconds" to intProp("Duration to wait in seconds (1 to 120)"),
+            "reason" to stringProp("Optional short explanation of what you are waiting for"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+
+    override fun summaryFor(args: JsonObject): String {
+        val sec = args.intOr("seconds", 0)
+        val reason = args.str("reason")
+        return if (reason.isNotBlank()) "等待 ${sec}s · $reason" else "等待 ${sec}s"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val sec = args.intOrNull("seconds")
+            ?: return DsmToolResult.error("Parameter 'seconds' (integer 1..120) is required.")
+        if (sec !in 1..120) {
+            return DsmToolResult.error("Parameter 'seconds' must be between 1 and 120.")
+        }
+        val reason = args.str("reason")
+        delay(sec * 1_000L)
+        val detail = if (reason.isNotBlank()) " ($reason)" else ""
+        return DsmToolResult.ok("Waited $sec seconds$detail. You can now proceed with the next check.")
+    }
+}
 
 private class GetNasOverviewTool(
     private val authRepository: AuthRepository,
@@ -498,7 +532,11 @@ private class ListFilesTool(
     override fun summaryFor(args: JsonObject) = "列出目录 ${args.str("path").ifEmpty { "/" }}"
 
     override suspend fun execute(args: JsonObject): DsmToolResult {
-        val path = args.str("path").ifEmpty { "/" }.takeUnless { it == "/" }
+        val rawPath = args.str("path").ifEmpty { "/" }
+        val path = rawPath.takeUnless { it == "/" }
+        if (path != null) {
+            validateNasAbsolutePath(path, minSegments = 1)?.let { return DsmToolResult.error(it) }
+        }
         return when (val res = fileStationRepository.listDirectory(path)) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
             is DsmResult.Success -> {
