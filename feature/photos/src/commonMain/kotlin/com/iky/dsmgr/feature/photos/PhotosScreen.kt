@@ -123,24 +123,32 @@ fun PhotosScreen(
     val albumsGridState = rememberLazyGridState()
     val folderScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var savedAlbumsScroll by remember { mutableStateOf(0 to 0) }
-    var pendingFolderRestoreKey by remember { mutableStateOf<String?>(null) }
+    var loadedFolderKey by remember { mutableStateOf<String?>(null) }
+    var loadedAlbums by remember { mutableStateOf(false) }
+    var pendingFolderScrollTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var pendingAlbumGridRestore by remember { mutableStateOf(false) }
 
     fun currentFolderScrollKey(): String = "${activeTab.name}_${currentFolder?.id ?: 0L}"
 
     fun openFolder(folder: PhotoFolder) {
-        folderScrollPositions[currentFolderScrollKey()] =
-            foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
-        pendingFolderRestoreKey = "${activeTab.name}_${folder.id}"
+        val currentKey = currentFolderScrollKey()
+        if (pendingFolderScrollTarget?.first != currentKey && loadedFolderKey == currentKey) {
+            folderScrollPositions[currentKey] =
+                foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
+        }
+        pendingFolderScrollTarget = "${activeTab.name}_${folder.id}" to false
         folderStack = folderStack + folder
     }
 
     fun popFolder() {
         if (folderStack.isEmpty()) return
-        folderScrollPositions[currentFolderScrollKey()] =
-            foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
+        val currentKey = currentFolderScrollKey()
+        if (pendingFolderScrollTarget?.first != currentKey && loadedFolderKey == currentKey) {
+            folderScrollPositions[currentKey] =
+                foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
+        }
         val parent = folderStack.dropLast(1)
-        pendingFolderRestoreKey = "${activeTab.name}_${parent.lastOrNull()?.id ?: 0L}"
+        pendingFolderScrollTarget = "${activeTab.name}_${parent.lastOrNull()?.id ?: 0L}" to true
         folderStack = parent
     }
 
@@ -191,6 +199,7 @@ fun PhotosScreen(
                     when (val res = photosRepository.listAlbums()) {
                         is DsmResult.Success -> if (seq == reloadSeq) {
                             albums = res.data.distinctBy { it.id }
+                            loadedAlbums = true
                             errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
@@ -239,6 +248,9 @@ fun PhotosScreen(
                                         errorText = mapError(itemsRes.error)
                                     }
                                 }
+                            }
+                            if (foldersRes is DsmResult.Success || itemsRes is DsmResult.Success) {
+                                loadedFolderKey = "${activeTab.name}_${parentId ?: 0L}"
                             }
                         }
                     }
@@ -308,8 +320,10 @@ fun PhotosScreen(
                 val cached = photosRepository.getCachedAlbums()
                 if (cached != null) {
                     albums = cached.distinctBy { it.id }
+                    loadedAlbums = true
                     errorText = null
                 } else {
+                    loadedAlbums = false
                     loadInitial(clearExisting = true)
                 }
             }
@@ -317,10 +331,11 @@ fun PhotosScreen(
                 val parentId = currentFolder?.id
                 val cachedFolders = photosRepository.getCachedFolders(space, parentId)
                 val cachedItems = photosRepository.getCachedItems(space, albumId = null, folderId = parentId ?: 0L)
-                if (cachedFolders != null) {
+                if (cachedFolders != null && cachedItems != null) {
                     folders = cachedFolders.distinctBy { it.id }
-                    items = cachedItems.orEmpty().distinctBy { it.id }
-                    hasMore = (cachedItems?.size ?: 0) >= PAGE_SIZE
+                    items = cachedItems.distinctBy { it.id }
+                    hasMore = cachedItems.size >= PAGE_SIZE
+                    loadedFolderKey = "${activeTab.name}_${parentId ?: 0L}"
                     errorText = null
                 } else {
                     loadInitial(clearExisting = true)
@@ -341,20 +356,30 @@ fun PhotosScreen(
         }
     }
 
-    LaunchedEffect(activeTab, viewMode, currentFolder?.id, folders.size, items.size, isLoading) {
+    LaunchedEffect(activeTab, viewMode, currentFolder?.id, loadedFolderKey, folders.size, items.size, isLoading) {
         if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
             val key = currentFolderScrollKey()
-            if (pendingFolderRestoreKey == key && (!isLoading || folders.isNotEmpty() || items.isNotEmpty())) {
-                val saved = folderScrollPositions[key]
-                foldersGridState.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
-                pendingFolderRestoreKey = null
+            val pending = pendingFolderScrollTarget
+            if (pending != null && pending.first == key && loadedFolderKey == key && !isLoading) {
+                val saved = if (pending.second) folderScrollPositions[key] else null
+                val totalCount = folders.size + items.size
+                val maxIndex = (totalCount - 1).coerceAtLeast(0)
+                val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
+                val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
+                foldersGridState.scrollToItem(targetIndex, targetOffset)
+                pendingFolderScrollTarget = null
             }
         }
     }
 
-    LaunchedEffect(activeTab, selectedAlbum?.id, albums.size, isLoading) {
-        if (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && pendingAlbumGridRestore && albums.isNotEmpty()) {
-            albumsGridState.scrollToItem(savedAlbumsScroll.first, savedAlbumsScroll.second)
+    LaunchedEffect(activeTab, selectedAlbum?.id, loadedAlbums, albums.size, isLoading) {
+        if (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && pendingAlbumGridRestore && loadedAlbums && !isLoading) {
+            if (albums.isNotEmpty()) {
+                val maxIndex = (albums.size - 1).coerceAtLeast(0)
+                val targetIndex = savedAlbumsScroll.first.coerceIn(0, maxIndex)
+                val targetOffset = if (savedAlbumsScroll.first <= maxIndex) savedAlbumsScroll.second else 0
+                albumsGridState.scrollToItem(targetIndex, targetOffset)
+            }
             pendingAlbumGridRestore = false
         }
     }
@@ -369,10 +394,13 @@ fun PhotosScreen(
     }
 
     val toggleViewMode: () -> Unit = {
+        pendingAlbumGridRestore = false
         if (viewMode == PhotosViewMode.ALL) {
             preferencesRepository.setPhotosViewMode(PhotosViewMode.FOLDERS.name)
+            pendingFolderScrollTarget = "${activeTab.name}_0" to false
         } else {
             preferencesRepository.setPhotosViewMode(PhotosViewMode.ALL.name)
+            pendingFolderScrollTarget = null
             folderStack = emptyList()
         }
     }
@@ -394,9 +422,17 @@ fun PhotosScreen(
                     options = PhotosTab.entries,
                     selected = activeTab,
                     onSelect = { tab ->
-                        activeTabName = tab.name
-                        if (tab != PhotosTab.ALBUMS) selectedAlbum = null
-                        folderStack = emptyList()
+                        if (tab != activeTab) {
+                            activeTabName = tab.name
+                            if (tab != PhotosTab.ALBUMS) selectedAlbum = null
+                            folderStack = emptyList()
+                            pendingAlbumGridRestore = false
+                            pendingFolderScrollTarget = if (tab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
+                                "${tab.name}_0" to false
+                            } else {
+                                null
+                            }
+                        }
                     },
                     label = { tab ->
                         when (tab) {

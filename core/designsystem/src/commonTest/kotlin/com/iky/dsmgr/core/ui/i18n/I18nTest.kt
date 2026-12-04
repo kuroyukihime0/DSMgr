@@ -2,6 +2,7 @@ package com.iky.dsmgr.core.ui.i18n
 
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.resolveLanguageTag
+import com.iky.dsmgr.core.model.resolvePreferredLanguageTags
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -27,6 +28,8 @@ class I18nTest {
         assertEquals(AppLanguage.DE, resolveLanguageTag("de-AT"))
         assertEquals(AppLanguage.EN, resolveLanguageTag("fr-FR"))
         assertEquals(AppLanguage.EN, resolveLanguageTag(null))
+        assertEquals(AppLanguage.ZH_HANS, resolvePreferredLanguageTags(listOf("ja-JP", "zh-Hans-HK")))
+        assertEquals(AppLanguage.EN, resolvePreferredLanguageTags(listOf("fr-FR", "ko-KR")))
     }
 
     @Test

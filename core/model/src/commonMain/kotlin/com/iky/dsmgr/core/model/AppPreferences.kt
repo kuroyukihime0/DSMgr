@@ -19,9 +19,9 @@ enum class AppLanguage(val nativeLabel: String) {
     DE("Deutsch"),
 }
 
-fun resolveLanguageTag(rawTag: String?): AppLanguage {
+fun resolveLanguageTagOrNull(rawTag: String?): AppLanguage? {
     val tag = rawTag?.trim()?.substringBefore('@')?.replace('_', '-')?.lowercase().orEmpty()
-    if (tag.isEmpty()) return AppLanguage.EN
+    if (tag.isEmpty()) return null
     val subtags = tag.split('-').filter { it.isNotEmpty() }
     val primary = subtags.firstOrNull().orEmpty()
     return when (primary) {
@@ -34,9 +34,15 @@ fun resolveLanguageTag(rawTag: String?): AppLanguage {
         "es" -> AppLanguage.ES
         "de" -> AppLanguage.DE
         "en" -> AppLanguage.EN
-        else -> AppLanguage.EN
+        else -> null
     }
 }
+
+fun resolveLanguageTag(rawTag: String?): AppLanguage =
+    resolveLanguageTagOrNull(rawTag) ?: AppLanguage.EN
+
+fun resolvePreferredLanguageTags(tags: List<String>): AppLanguage =
+    tags.firstNotNullOfOrNull { resolveLanguageTagOrNull(it) } ?: AppLanguage.EN
 
 enum class TransferDirection {
     DOWNLOAD,
