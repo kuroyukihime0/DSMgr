@@ -37,3 +37,14 @@ data class PhotoAlbum(
     val coverUnitId: Long? = null,
     val coverCacheKey: String = "",
 )
+
+@Serializable
+data class PhotoFolder(
+    val id: Long,
+    val name: String,
+    val parentId: Long = 0L,
+    val shared: Boolean = false,
+    val space: PhotoSpace = PhotoSpace.PERSONAL,
+    val coverUnitId: Long? = null,
+    val coverCacheKey: String = "",
+)

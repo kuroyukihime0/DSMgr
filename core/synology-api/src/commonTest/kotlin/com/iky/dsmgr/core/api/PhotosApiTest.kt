@@ -3,6 +3,7 @@ package com.iky.dsmgr.core.api
 import com.iky.dsmgr.core.model.ApiDescriptor
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
+import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import io.ktor.client.HttpClient
@@ -25,6 +26,8 @@ class PhotosApiTest {
             "SYNO.Foto.Browse.Item" to ApiDescriptor("SYNO.Foto.Browse.Item", "entry.cgi", 1, 5),
             "SYNO.FotoTeam.Browse.Item" to ApiDescriptor("SYNO.FotoTeam.Browse.Item", "entry.cgi", 1, 5),
             "SYNO.Foto.Browse.Album" to ApiDescriptor("SYNO.Foto.Browse.Album", "entry.cgi", 1, 4),
+            "SYNO.Foto.Browse.Folder" to ApiDescriptor("SYNO.Foto.Browse.Folder", "entry.cgi", 1, 2),
+            "SYNO.FotoTeam.Browse.Folder" to ApiDescriptor("SYNO.FotoTeam.Browse.Folder", "entry.cgi", 1, 2),
             "SYNO.Foto.Thumbnail" to ApiDescriptor("SYNO.Foto.Thumbnail", "entry.cgi", 1, 2),
         ),
     )
@@ -91,6 +94,26 @@ class PhotosApiTest {
                         headers,
                     )
 
+                    "SYNO.Foto.Browse.Folder" -> respond(
+                        """
+                        {
+                          "success": true,
+                          "data": {
+                            "list": [
+                              {
+                                "id": 7,
+                                "name": "/2025/Travel",
+                                "parent": 0,
+                                "shared": false
+                              }
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                        HttpStatusCode.OK,
+                        headers,
+                    )
+
                     else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
                 }
             }
@@ -109,6 +132,11 @@ class PhotosApiTest {
         assertEquals("Tokyo Trip", albums[0].name)
         assertEquals(42, albums[0].itemCount)
         assertTrue(albums[0].shared)
+
+        val folders = assertIs<DsmResult.Success<List<PhotoFolder>>>(api.listFolders(PhotoSpace.PERSONAL)).data
+        assertEquals(1, folders.size)
+        assertEquals(7L, folders[0].id)
+        assertEquals("Travel", folders[0].name)
 
         val thumb = assertIs<DsmResult.Success<ByteArray>>(
             api.fetchThumbnailBytes(PhotoSpace.PERSONAL, 10874L, "10874_1652165051", "sm"),

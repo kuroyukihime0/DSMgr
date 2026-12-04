@@ -370,6 +370,12 @@ interface DsmgrStrings {
     val photosUnsupported: String
     val photosItemCount: (Int) -> String
     val photosBackToAlbums: String
+    val photosViewAll: String
+    val photosViewFolders: String
+    val photosFoldersEmpty: String
+    val photosBackToParent: String
+    val photosPrev: String
+    val photosNext: String
 
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem

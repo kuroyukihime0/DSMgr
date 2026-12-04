@@ -3,6 +3,7 @@ package com.iky.dsmgr.core.api
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
+import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.network.DsmJson
@@ -22,6 +23,7 @@ class PhotosApi(
     suspend fun listItems(
         space: PhotoSpace = PhotoSpace.PERSONAL,
         albumId: Long? = null,
+        folderId: Long? = null,
         offset: Int = 0,
         limit: Int = 60,
     ): DsmResult<List<PhotoItem>> {
@@ -46,6 +48,9 @@ class PhotosApi(
                     put("additional", """["thumbnail","resolution"]""")
                     if (albumId != null) {
                         put("album_id", albumId.toString())
+                    }
+                    if (folderId != null) {
+                        put("folder_id", folderId.toString())
                     }
                 }
                 val raw = client.postAuthenticatedForm(
@@ -140,6 +145,74 @@ class PhotosApi(
                 if (code != 103 && code != 104) break
             }
             DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.PhotosAlbum.apiName))
+        }
+    }
+
+    suspend fun listFolders(
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+        parentId: Long? = null,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<List<PhotoFolder>> {
+        val spec = if (space == PhotoSpace.SHARED) {
+            CoreApiSpecs.PhotosTeamFolder
+        } else {
+            CoreApiSpecs.PhotosFolder
+        }
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+
+        val candidates = listOf(resolved.version, 2, 1).distinct().map { ver ->
+            resolved.copy(version = ver)
+        }
+
+        return safeCall(spec.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val params = buildMap {
+                    put("offset", offset.toString())
+                    put("limit", limit.toString())
+                    if (parentId != null) {
+                        put("id", parentId.toString())
+                    }
+                }
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "list",
+                    extraParams = params,
+                )
+                val envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(JsonElement.serializer()),
+                    raw,
+                )
+                if (envelope.success && envelope.data != null) {
+                    val dataObj = envelope.data as? JsonObject
+                    val list = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
+                    val mapped = list.mapNotNull { el ->
+                        val obj = el as? JsonObject ?: return@mapNotNull null
+                        val id = obj.long("id") ?: return@mapNotNull null
+                        val rawName = obj.str("name")
+                        val displayName = rawName.trimEnd('/').substringAfterLast('/')
+                            .ifBlank { rawName.ifBlank { "Folder #$id" } }
+                        val additional = obj["additional"] as? JsonObject
+                        val thumb = additional?.get("thumbnail") as? JsonObject
+                        PhotoFolder(
+                            id = id,
+                            name = displayName,
+                            parentId = obj.long("parent") ?: parentId ?: 0L,
+                            shared = obj.bool("shared") ?: (space == PhotoSpace.SHARED),
+                            space = space,
+                            coverUnitId = thumb?.long("unit_id"),
+                            coverCacheKey = thumb?.str("cache_key").orEmpty(),
+                        )
+                    }
+                    return@safeCall DsmResult.Success(mapped)
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
         }
     }
 

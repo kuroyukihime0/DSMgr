@@ -350,4 +350,10 @@ object StringsZhHant : DsmgrStrings {
     override val photosUnsupported = "目標裝置未安裝或未啟用 Synology Photos"
     override val photosItemCount: (Int) -> String = { "$it 項" }
     override val photosBackToAlbums = "返回相簿列表"
+    override val photosViewAll = "全部相片"
+    override val photosViewFolders = "資料夾"
+    override val photosFoldersEmpty = "尚無資料夾"
+    override val photosBackToParent = "返回上層"
+    override val photosPrev = "上一張"
+    override val photosNext = "下一張"
 }
