@@ -558,6 +558,7 @@ fun PhotosScreen(
             items = items,
             initialIndex = startIndex,
             cacheNamespace = cacheNamespace,
+            photosRepository = photosRepository,
             imageLoader = imageLoader,
             isDownloading = isDownloadingOriginal,
             feedbackMessage = viewerFeedback?.first,

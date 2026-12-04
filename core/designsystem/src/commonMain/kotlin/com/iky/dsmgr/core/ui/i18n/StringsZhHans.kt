@@ -356,4 +356,6 @@ object StringsZhHans : DsmgrStrings {
     override val photosBackToParent = "返回上级"
     override val photosPrev = "上一张"
     override val photosNext = "下一张"
+    override val photosViewOriginal = "查看原图"
+    override val photosOriginalLoaded = "原图"
 }
