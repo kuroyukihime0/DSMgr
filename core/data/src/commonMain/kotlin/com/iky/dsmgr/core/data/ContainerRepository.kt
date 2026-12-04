@@ -1,11 +1,14 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.ContainerManagerApi
+import com.iky.dsmgr.core.api.ContainerTerminalSession
+import com.iky.dsmgr.core.api.SynologyContainerTerminalSession
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DsmResult
+import kotlinx.coroutines.CoroutineScope
 
 interface ContainerRepository {
     suspend fun listContainers(): DsmResult<List<DockerContainer>>
@@ -16,6 +19,12 @@ interface ContainerRepository {
     suspend fun deleteContainer(name: String): DsmResult<Unit>
     suspend fun fetchContainerDetail(name: String): DsmResult<String>
     suspend fun fetchLogs(name: String, limit: Int = 100): DsmResult<List<DockerLogEntry>>
+
+    fun openTerminal(
+        containerName: String,
+        command: String?,
+        scope: CoroutineScope,
+    ): ContainerTerminalSession? = null
 
     suspend fun listProjects(): DsmResult<List<DockerProject>>
     suspend fun getProject(id: String): DsmResult<DockerProject>
@@ -60,6 +69,20 @@ class DefaultContainerRepository(
 
     override suspend fun fetchLogs(name: String, limit: Int): DsmResult<List<DockerLogEntry>> =
         authRepository.withActiveClient { ContainerManagerApi(it).fetchLogs(name, limit) }
+
+    override fun openTerminal(
+        containerName: String,
+        command: String?,
+        scope: CoroutineScope,
+    ): ContainerTerminalSession? {
+        val client = authRepository.activeClient ?: return null
+        return SynologyContainerTerminalSession(
+            client = client,
+            containerName = containerName,
+            entryCommand = command,
+            parentScope = scope,
+        )
+    }
 
     override suspend fun listProjects(): DsmResult<List<DockerProject>> =
         authRepository.withActiveClient { ContainerManagerApi(it).listProjects() }
