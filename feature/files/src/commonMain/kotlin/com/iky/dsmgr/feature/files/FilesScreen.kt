@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -103,6 +104,17 @@ fun FilesScreen(
     var isLoadingPreview by remember { mutableStateOf(false) }
     var listRequestSeq by remember { mutableStateOf(0) }
     var previewRequestSeq by remember { mutableStateOf(0) }
+    val listState = rememberLazyListState()
+    val scrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    var pendingRestorePath by remember { mutableStateOf<String?>(null) }
+
+    fun navigateTo(targetPath: String?) {
+        if (targetPath == currentPath) return
+        scrollPositions[currentPath.orEmpty()] =
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        pendingRestorePath = targetPath.orEmpty()
+        currentPath = targetPath
+    }
 
     suspend fun reload(path: String? = currentPath) {
         val seq = ++listRequestSeq
@@ -170,6 +182,15 @@ fun FilesScreen(
         }
     }
 
+    LaunchedEffect(currentPath, entries.size, isLoading) {
+        val targetKey = currentPath.orEmpty()
+        if (pendingRestorePath == targetKey && (!isLoading || entries.isNotEmpty())) {
+            val saved = scrollPositions[targetKey]
+            listState.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
+            pendingRestorePath = null
+        }
+    }
+
     val filteredEntries = remember(entries, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
@@ -184,14 +205,14 @@ fun FilesScreen(
     var showHeaderMenu by remember { mutableStateOf(false) }
 
     backHandler(currentPath != null) {
-        currentPath = parentPathOf(currentPath)
+        navigateTo(parentPathOf(currentPath))
     }
 
     DsmgrPageShell(
         title = s.filesTitle,
         subtitle = currentPath ?: s.filesRootBreadcrumb,
         onBack = if (currentPath != null) {
-            { currentPath = parentPathOf(currentPath) }
+            { navigateTo(parentPathOf(currentPath)) }
         } else {
             null
         },
@@ -299,7 +320,7 @@ fun FilesScreen(
         ) {
             breadcrumbs.forEach { (label, path) ->
                 AssistChip(
-                    onClick = { currentPath = path },
+                    onClick = { navigateTo(path) },
                     label = { Text(label) },
                 )
             }
@@ -342,6 +363,7 @@ fun FilesScreen(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottomDockPadding),
                     ) {
@@ -352,7 +374,7 @@ fun FilesScreen(
                                 isShareRoot = currentPath == null,
                                 onClick = {
                                     when {
-                                        entry.isDirectory -> currentPath = entry.path
+                                        entry.isDirectory -> navigateTo(entry.path)
                                         isTextPreviewable(entry.name) -> openTextPreview(entry)
                                         else -> inspectingEntry = entry
                                     }
