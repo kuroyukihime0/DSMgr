@@ -79,6 +79,7 @@ import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
+import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
@@ -435,11 +436,12 @@ private fun AdaptiveMainShell(sessionKey: String) {
         selectedTabName = target.name
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.sheetCanvas),
-    ) {
+    CompositionLocalProvider(LocalPollingPaused provides showAgentOverlay) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.sheetCanvas),
+        ) {
         val useRail = maxWidth >= 680.dp
 
         if (useRail) {
@@ -605,6 +607,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
                     }
                 }
             }
+        }
         }
     }
     if (showAgentOverlay) {

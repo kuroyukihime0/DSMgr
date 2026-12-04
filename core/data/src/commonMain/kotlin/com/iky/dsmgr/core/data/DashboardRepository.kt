@@ -16,6 +16,7 @@ data class DashboardCachedState(
     val profileId: String,
     val sessionKey: String = "",
     val snapshot: DashboardSnapshot? = null,
+    val hasFullSnapshot: Boolean = false,
     val processes: List<ProcessInfo> = emptyList(),
     val cpuHistory: List<Float> = emptyList(),
     val memHistory: List<Float> = emptyList(),
@@ -31,6 +32,7 @@ interface DashboardRepository {
     fun clearSessionCache() {}
 
     suspend fun fetchDashboard(): DsmResult<DashboardSnapshot>
+    suspend fun fetchDashboardLiveMetrics(): DsmResult<DashboardSnapshot> = fetchDashboard()
     suspend fun listProcesses(): DsmResult<List<ProcessInfo>>
     suspend fun rebootNas(): DsmResult<Unit>
     suspend fun shutdownNas(): DsmResult<Unit>
@@ -60,22 +62,45 @@ class DefaultDashboardRepository(
         _cachedState.value = null
     }
 
-    override suspend fun fetchDashboard(): DsmResult<DashboardSnapshot> {
+    override suspend fun fetchDashboard(): DsmResult<DashboardSnapshot> =
+        fetchDashboardInternal(includeStorageAndConnections = true)
+
+    override suspend fun fetchDashboardLiveMetrics(): DsmResult<DashboardSnapshot> =
+        fetchDashboardInternal(includeStorageAndConnections = false)
+
+    private suspend fun fetchDashboardInternal(includeStorageAndConnections: Boolean): DsmResult<DashboardSnapshot> {
         val sessionInfo = currentSessionKey()
-        val res = authRepository.withActiveClient { DashboardApi(it).fetchSnapshot() }
+        val res = authRepository.withActiveClient {
+            DashboardApi(it).fetchSnapshot(includeStorageAndConnections = includeStorageAndConnections)
+        }
         if (res is DsmResult.Success && sessionInfo != null && currentSessionKey() == sessionInfo) {
             val (profileId, sessionKey) = sessionInfo
-            val snap = res.data
+            val incoming = res.data
             val nowMark = TimeSource.Monotonic.markNow()
+            var mergedSnapshot = incoming
             _cachedState.update { prev ->
                 val base = if (prev != null && prev.sessionKey == sessionKey) {
                     prev
                 } else {
                     DashboardCachedState(profileId = profileId, sessionKey = sessionKey)
                 }
-                val u = snap.utilization
+                val prevSnap = base.snapshot
+                val effectiveSnap = if (!includeStorageAndConnections && prevSnap != null) {
+                    incoming.copy(
+                        systemInfo = incoming.systemInfo ?: prevSnap.systemInfo,
+                        utilization = incoming.utilization ?: prevSnap.utilization,
+                        volumes = prevSnap.volumes,
+                        pools = prevSnap.pools,
+                        connections = prevSnap.connections,
+                    )
+                } else {
+                    incoming
+                }
+                mergedSnapshot = effectiveSnap
+                val u = effectiveSnap.utilization
                 base.copy(
-                    snapshot = snap,
+                    snapshot = effectiveSnap,
+                    hasFullSnapshot = base.hasFullSnapshot || includeStorageAndConnections,
                     cpuHistory = if (u != null) (base.cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(MAX_HISTORY_POINTS) else base.cpuHistory,
                     memHistory = if (u != null) (base.memHistory + u.memoryUsagePercent.toFloat()).takeLast(MAX_HISTORY_POINTS) else base.memHistory,
                     rxHistory = if (u != null) (base.rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(MAX_HISTORY_POINTS) else base.rxHistory,
@@ -83,6 +108,7 @@ class DefaultDashboardRepository(
                     updatedMark = nowMark,
                 )
             }
+            return DsmResult.Success(mergedSnapshot)
         }
         return res
     }

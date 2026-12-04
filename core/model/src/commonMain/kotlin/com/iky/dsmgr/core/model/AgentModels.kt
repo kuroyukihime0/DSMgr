@@ -95,6 +95,7 @@ enum class AgentToolCallStatus {
     SUCCEEDED,
     REJECTED,
     FAILED,
+    CANCELLED,
 }
 
 @Serializable
@@ -123,9 +124,17 @@ data class AgentMessage(
     val text: String = "",
     val toolCalls: List<AgentToolCallRecord> = emptyList(),
     val isRunning: Boolean = false,
+    val isInterrupted: Boolean = false,
     val errorText: String? = null,
     val createdAtEpochMs: Long = 0L,
-)
+) {
+    val hasPartialProgress: Boolean
+        get() = text.isNotBlank() || toolCalls.any {
+            it.status == AgentToolCallStatus.SUCCEEDED ||
+                it.status == AgentToolCallStatus.FAILED ||
+                it.status == AgentToolCallStatus.REJECTED
+        }
+}
 
 @Serializable
 data class AgentSessionSummary(

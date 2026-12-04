@@ -473,6 +473,8 @@ interface DsmgrStrings {
     val agentStatsToolsEmpty: String
     val agentSpeedStreaming: (String) -> String
     val agentSpeedLast: (String) -> String
+    val agentRetryAction: String
+    val agentContinueAction: String
     val dockerAskAi: String
     val dockerAskAiContainerPrompt: (String, String, String) -> String
     val dockerAskAiLogsPrompt: (String, String) -> String

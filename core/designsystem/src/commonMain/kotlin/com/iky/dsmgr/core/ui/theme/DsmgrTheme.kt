@@ -91,6 +91,12 @@ val LocalFloatingBarBottomPadding = staticCompositionLocalOf<Dp> { 0.dp }
  */
 val LocalIsCompactScreen = staticCompositionLocalOf { false }
 
+/**
+ * True when a full-screen modal overlay (e.g. AI Assistant) is covering the underlying tab,
+ * allowing background polling loops to pause cleanly.
+ */
+val LocalPollingPaused = androidx.compose.runtime.compositionLocalOf { false }
+
 val dsmgrColors: DsmgrExtendedColors
     @Composable get() = LocalDsmgrColors.current
 

@@ -67,6 +67,8 @@ interface DsmAgentService {
     val sessionStats: StateFlow<AgentSessionStats>
 
     fun sendMessage(userPrompt: String)
+    fun retryLastTurn()
+    fun continueInterruptedTurn()
     fun approveToolCall(callId: String, approved: Boolean)
     fun stop()
     fun clearConversation()
@@ -259,7 +261,8 @@ class DefaultDsmAgentService internal constructor(
                         updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
-                                text = msg.text.ifBlank { rt.stoppedGeneration },
+                                isInterrupted = true,
+                                errorText = msg.errorText ?: rt.stoppedGeneration,
                                 toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, rt.stoppedGeneration),
                             )
                         }
@@ -267,6 +270,7 @@ class DefaultDsmAgentService internal constructor(
                         updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
+                                isInterrupted = true,
                                 errorText = t.message ?: rt.requestFailed,
                                 toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, rt.interrupted),
                             )
@@ -295,6 +299,100 @@ class DefaultDsmAgentService internal constructor(
         }
         activeJob = launchedJob
         launchedJob.start()
+    }
+
+    override fun retryLastTurn() {
+        val epochAtStart = epochCounter.value
+        val snapshot = _messages.value
+        val lastNonSystemIdx = snapshot.indexOfLast { it.role != AgentRole.SYSTEM }
+        if (lastNonSystemIdx < 0) return
+        val lastAsst = snapshot[lastNonSystemIdx]
+            .takeIf { it.role == AgentRole.ASSISTANT && !it.isRunning && (it.errorText != null || it.isInterrupted) }
+            ?: return
+        if (lastAsst.hasPartialProgress) {
+            continueInterruptedTurn()
+            return
+        }
+        val lastUser = snapshot.subList(0, lastNonSystemIdx).lastOrNull { it.role == AgentRole.USER } ?: return
+        val prompt = lastUser.text.trim()
+        if (prompt.isEmpty()) return
+        if (!_isBusy.compareAndSet(expect = false, update = true)) return
+
+        val config = preferencesRepository.aiConfig.value
+        val targetAsstId = lastAsst.id
+
+        val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = coroutineContext[Job]
+            try {
+                val ready = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return@withLock false
+                    if (!namespaceInitialized) {
+                        loadNamespaceLocked(resolveNamespace())
+                        namespaceInitialized = true
+                    }
+                    val currentLastNonSystem = _messages.value.lastOrNull { it.role != AgentRole.SYSTEM }
+                    if (currentLastNonSystem?.id != targetAsstId || currentLastNonSystem.isRunning) {
+                        return@withLock false
+                    }
+                    updateAssistantMessage(targetAsstId) {
+                        it.copy(
+                            text = "",
+                            toolCalls = emptyList(),
+                            isRunning = config.isConfigured,
+                            isInterrupted = false,
+                            errorText = if (config.isConfigured) null else runtimeStrings().notConfiguredError,
+                            createdAtEpochMs = currentEpochMillis(),
+                        )
+                    }
+                    if (!config.isConfigured) {
+                        persistCurrentSessionLocked()
+                        return@withLock false
+                    }
+                    true
+                }
+                if (!ready) return@launch
+
+                runAgentLoop(config, prompt, targetAsstId, epochAtStart)
+            } catch (t: Throwable) {
+                if (epochCounter.value == epochAtStart) {
+                    val rt = runtimeStrings()
+                    val errText = if (t is CancellationException) rt.stoppedGeneration else (t.message ?: rt.requestFailed)
+                    val toolReason = if (t is CancellationException) rt.stoppedGeneration else rt.interrupted
+                    updateAssistantMessage(targetAsstId) { msg ->
+                        msg.copy(
+                            isRunning = false,
+                            isInterrupted = true,
+                            errorText = msg.errorText ?: errText,
+                            toolCalls = finalizeUnfinishedToolCalls(msg.toolCalls, toolReason),
+                        )
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    cancelAllPendingApprovals()
+                    if (epochCounter.value == epochAtStart) {
+                        stateMutex.withLock {
+                            if (epochCounter.value == epochAtStart) {
+                                _sessionStats.value = currentStats
+                                persistCurrentSessionLocked()
+                                refreshContextUsageLocked()
+                            }
+                        }
+                    }
+                    if (activeJob === selfJob) {
+                        activeJob = null
+                        _isStreaming.value = false
+                        _isBusy.value = false
+                    }
+                }
+            }
+        }
+        activeJob = launchedJob
+        launchedJob.start()
+    }
+
+    override fun continueInterruptedTurn() {
+        sendMessage(runtimeStrings().continuePrompt)
     }
 
     override fun approveToolCall(callId: String, approved: Boolean) {
@@ -633,11 +731,17 @@ class DefaultDsmAgentService internal constructor(
         val httpClient = createPlatformHttpClient(sslPolicy = sslPolicy)
         val toolsJson = toolRegistry.toOpenAiToolsJson()
         var producedAssistantTurn = false
+        var completedCleanly = false
+        var textBeforeCurrentRound = ""
+        var round = 0
 
         try {
-            var round = 0
             while (round < MAX_TOOL_ROUNDS) {
                 round++
+                textBeforeCurrentRound = _messages.value
+                    .firstOrNull { it.id == assistantMsgId }
+                    ?.text
+                    .orEmpty()
 
                 ensureContextWithinBudget(httpClient, config, epochAtStart)
                 if (epochCounter.value != epochAtStart) return
@@ -661,7 +765,7 @@ class DefaultDsmAgentService internal constructor(
 
                 if (streamedReply.errorMessage != null) {
                     updateAssistantMessage(assistantMsgId) {
-                        it.copy(isRunning = false, errorText = streamedReply.errorMessage)
+                        it.copy(isRunning = false, isInterrupted = true, errorText = streamedReply.errorMessage)
                     }
                     return
                 }
@@ -673,7 +777,7 @@ class DefaultDsmAgentService internal constructor(
 
                 if (contentText.isBlank() && rawToolCalls.isEmpty()) {
                     updateAssistantMessage(assistantMsgId) {
-                        it.copy(isRunning = false, errorText = runtimeStrings().requestFailed)
+                        it.copy(isRunning = false, isInterrupted = true, errorText = runtimeStrings().requestFailed)
                     }
                     return
                 }
@@ -717,10 +821,11 @@ class DefaultDsmAgentService internal constructor(
                             },
                         )
                         producedAssistantTurn = true
+                        completedCleanly = true
                         refreshContextUsageLocked()
                     }
                     updateAssistantMessage(assistantMsgId) {
-                        it.copy(text = contentText, isRunning = false)
+                        it.copy(text = contentText, isRunning = false, isInterrupted = false)
                     }
                     return
                 }
@@ -737,6 +842,7 @@ class DefaultDsmAgentService internal constructor(
                 }
 
                 var completedAllTools = false
+                val completedToolIdsInRound = mutableSetOf<String>()
                 try {
                     for (call in rawToolCalls) {
                         if (epochCounter.value != epochAtStart) return
@@ -746,6 +852,7 @@ class DefaultDsmAgentService internal constructor(
                             stateMutex.withLock {
                                 if (epochCounter.value != epochAtStart) return
                                 llmHistory.add(buildToolResultMessage(call.id, notFound))
+                                completedToolIdsInRound.add(call.id)
                             }
                             continue
                         }
@@ -794,6 +901,7 @@ class DefaultDsmAgentService internal constructor(
                             stateMutex.withLock {
                                 if (epochCounter.value != epochAtStart) return
                                 llmHistory.add(buildToolResultMessage(call.id, rejectedMsg))
+                                completedToolIdsInRound.add(call.id)
                             }
                             continue
                         }
@@ -825,6 +933,7 @@ class DefaultDsmAgentService internal constructor(
                         stateMutex.withLock {
                             if (epochCounter.value != epochAtStart) return
                             llmHistory.add(buildToolResultMessage(call.id, trimmedContent))
+                            completedToolIdsInRound.add(call.id)
                             val updatedCounts = currentStats.toolCallCounts.toMutableMap()
                             updatedCounts[tool.name] = (updatedCounts[tool.name] ?: 0) + 1
                             currentStats = currentStats.copy(toolCallCounts = updatedCounts)
@@ -839,8 +948,24 @@ class DefaultDsmAgentService internal constructor(
                         withContext(NonCancellable) {
                             stateMutex.withLock {
                                 if (epochCounter.value == epochAtStart) {
-                                    while (llmHistory.size > roundHistoryStart) {
-                                        llmHistory.removeAt(llmHistory.lastIndex)
+                                    if (completedToolIdsInRound.isNotEmpty()) {
+                                        // Preserve already-completed tool results in this round and pad
+                                        // remaining unexecuted tool_calls so OpenAI tool_calls protocol stays valid.
+                                        for (call in rawToolCalls) {
+                                            if (call.id !in completedToolIdsInRound) {
+                                                llmHistory.add(
+                                                    buildToolResultMessage(
+                                                        call.id,
+                                                        "Tool execution cancelled before running.",
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        producedAssistantTurn = true
+                                    } else {
+                                        while (llmHistory.size > roundHistoryStart) {
+                                            llmHistory.removeAt(llmHistory.lastIndex)
+                                        }
                                     }
                                     refreshContextUsageLocked()
                                 }
@@ -854,24 +979,55 @@ class DefaultDsmAgentService internal constructor(
                 updateAssistantMessage(assistantMsgId) {
                     it.copy(
                         isRunning = false,
+                        isInterrupted = true,
                         text = it.text.ifBlank { runtimeStrings().maxRoundsReached(MAX_TOOL_ROUNDS) },
                     )
                 }
             }
         } finally {
-            // If the very first request failed before any assistant response was recorded,
-            // roll back ONLY this turn's dangling user message (safe even if Stage 2 compaction rebuilt llmHistory).
-            if (!producedAssistantTurn) {
+            // Reconcile llmHistory on failure / stream drop / user stop / max rounds:
+            // - Zero progress (no completed tool rounds and no partial streamed text):
+            //   roll back ONLY this turn's dangling user message so retries or next user prompts never send duplicate user turns.
+            // - Partial progress (completed tool rounds and/or partial streamed text):
+            //   preserve progress and append a clean closing assistant message (without raw network error noise)
+            //   so both "Continue" and any next user message stay valid and context-aware.
+            if (!completedCleanly) {
                 withContext(NonCancellable) {
                     stateMutex.withLock {
                         if (epochCounter.value == epochAtStart) {
-                            if (llmHistory.lastOrNull() == turnUserMessage) {
-                                llmHistory.removeAt(llmHistory.lastIndex)
-                                if (addedSystemPrompt &&
-                                    llmHistory.size == 1 &&
-                                    (llmHistory.first()["role"] as? JsonPrimitive)?.contentOrNull == "system"
-                                ) {
-                                    llmHistory.clear()
+                            val currentUiText = _messages.value
+                                .firstOrNull { it.id == assistantMsgId }
+                                ?.text
+                                .orEmpty()
+                            val newRoundPartialText = if (round <= 1 || currentUiText != textBeforeCurrentRound) {
+                                currentUiText.trim()
+                            } else {
+                                ""
+                            }
+                            if (!producedAssistantTurn && newRoundPartialText.isEmpty()) {
+                                if (llmHistory.lastOrNull() == turnUserMessage) {
+                                    llmHistory.removeAt(llmHistory.lastIndex)
+                                    if (addedSystemPrompt &&
+                                        llmHistory.size == 1 &&
+                                        (llmHistory.first()["role"] as? JsonPrimitive)?.contentOrNull == "system"
+                                    ) {
+                                        llmHistory.clear()
+                                    }
+                                }
+                            } else {
+                                val lastRole = (llmHistory.lastOrNull()?.get("role") as? JsonPrimitive)?.contentOrNull
+                                if (lastRole != "assistant") {
+                                    val closingContent = if (newRoundPartialText.isNotEmpty()) {
+                                        "$newRoundPartialText\n\n[Response interrupted before completion]"
+                                    } else {
+                                        "[Response interrupted after tool execution before final reply]"
+                                    }
+                                    llmHistory.add(
+                                        buildJsonObject {
+                                            put("role", "assistant")
+                                            put("content", closingContent)
+                                        },
+                                    )
                                 }
                             }
                             refreshContextUsageLocked()
@@ -1383,11 +1539,13 @@ class DefaultDsmAgentService internal constructor(
                 }
             } finally {
                 _isStreaming.value = false
-            }
-
-            if (hasPendingUiDelta && epochCounter.value == epochAtStart) {
-                val snapshotText = accumulator.currentContent
-                updateAssistantMessage(assistantMsgId) { it.copy(text = snapshotText) }
+                if (hasPendingUiDelta && epochCounter.value == epochAtStart) {
+                    val snapshotText = accumulator.currentContent
+                    if (snapshotText.isNotEmpty()) {
+                        updateAssistantMessage(assistantMsgId) { it.copy(text = snapshotText) }
+                    }
+                    hasPendingUiDelta = false
+                }
             }
 
             val endMs = currentEpochMillis()
@@ -1479,12 +1637,10 @@ class DefaultDsmAgentService internal constructor(
         reason: String,
     ): List<AgentToolCallRecord> = toolCalls.map { rec ->
         when (rec.status) {
-            AgentToolCallStatus.PENDING_APPROVAL -> rec.copy(
-                status = AgentToolCallStatus.REJECTED,
-                resultText = rec.resultText ?: reason,
-            )
-            AgentToolCallStatus.RUNNING -> rec.copy(
-                status = AgentToolCallStatus.FAILED,
+            AgentToolCallStatus.PENDING_APPROVAL,
+            AgentToolCallStatus.RUNNING,
+            -> rec.copy(
+                status = AgentToolCallStatus.CANCELLED,
                 resultText = rec.resultText ?: reason,
             )
             else -> rec
