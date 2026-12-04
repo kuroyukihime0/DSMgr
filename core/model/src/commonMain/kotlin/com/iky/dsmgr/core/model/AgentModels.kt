@@ -11,6 +11,13 @@ data class AiProviderConfig(
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
 
+    val chatCompletionsUrl: String
+        get() = if (normalizedBaseUrl.endsWith("/chat/completions", ignoreCase = true)) {
+            normalizedBaseUrl
+        } else {
+            "$normalizedBaseUrl/chat/completions"
+        }
+
     val isConfigured: Boolean
         get() = normalizedBaseUrl.isNotBlank() && model.trim().isNotBlank() && (
             apiKey.trim().isNotBlank() || isLocalEndpoint
@@ -18,12 +25,34 @@ data class AiProviderConfig(
 
     val isLocalEndpoint: Boolean
         get() {
-            val lower = normalizedBaseUrl.lowercase()
-            return lower.contains("://localhost") ||
-                lower.contains("://127.0.0.1") ||
-                lower.contains("://192.168.") ||
-                lower.contains("://10.") ||
-                lower.contains("://172.")
+            val raw = normalizedBaseUrl.lowercase()
+            val afterScheme = raw.substringAfter("://", missingDelimiterValue = "")
+            if (afterScheme.isEmpty()) return false
+            val authority = afterScheme
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringAfter('@')
+            val host = if (authority.startsWith('[')) {
+                authority.substringAfter('[').substringBefore(']')
+            } else {
+                authority.substringBefore(':')
+            }
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) {
+                return true
+            }
+            val octets = host.split('.')
+            if (octets.size == 4) {
+                val a = octets[0].toIntOrNull()
+                val b = octets[1].toIntOrNull()
+                if (a != null && b != null && octets[2].toIntOrNull() != null && octets[3].toIntOrNull() != null) {
+                    if (a == 10) return true
+                    if (a == 192 && b == 168) return true
+                    if (a == 172 && b in 16..31) return true
+                }
+            }
+            return false
         }
 }
 

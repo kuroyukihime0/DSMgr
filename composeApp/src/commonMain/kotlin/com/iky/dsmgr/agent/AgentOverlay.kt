@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -82,6 +83,7 @@ import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.AiProviderConfig
 import com.iky.dsmgr.core.model.BuiltinAiProviderPresets
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
@@ -123,10 +125,22 @@ internal fun AgentOverlayScreen(
         }
     }
 
+    PlatformDarkSystemBarsEffect(darkBackground = palette.headerTint.luminance() < 0.5f)
+
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length, messages.lastOrNull()?.toolCalls?.size) {
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.scrollToItem(messages.lastIndex)
+        }
+    }
+    LaunchedEffect(messages.lastOrNull()?.text?.length, messages.lastOrNull()?.toolCalls?.size) {
+        if (messages.isNotEmpty()) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = listState.layoutInfo.totalItemsCount
+            val isNearBottom = total == 0 || lastVisible >= (total - 2).coerceAtLeast(0)
+            if (isNearBottom) {
+                listState.scrollToItem(messages.lastIndex)
+            }
         }
     }
 
@@ -813,6 +827,12 @@ internal fun AiProviderConfigDialog(
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
+    val draftConfig = AiProviderConfig(
+        baseUrl = baseUrl.trim(),
+        apiKey = apiKey.trim(),
+        model = model.trim(),
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("AI 模型配置（OpenAI 兼容）") },
@@ -880,14 +900,12 @@ internal fun AiProviderConfigDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
-                        enabled = !isTesting && baseUrl.isNotBlank() && model.isNotBlank(),
+                        enabled = !isTesting && draftConfig.isConfigured,
                         onClick = {
                             isTesting = true
                             testResult = null
                             scope.launch {
-                                val res = agentService.testConnection(
-                                    AiProviderConfig(baseUrl = baseUrl, apiKey = apiKey, model = model),
-                                )
+                                val res = agentService.testConnection(draftConfig)
                                 testResult = res.fold(
                                     onSuccess = { true to "连接成功（模型回复: ${it.take(40)}）" },
                                     onFailure = { false to "连接失败：${it.message}" },
@@ -904,6 +922,14 @@ internal fun AiProviderConfigDialog(
                     }
                 }
 
+                if (!draftConfig.isConfigured && baseUrl.isNotBlank() && model.isNotBlank() && !draftConfig.isLocalEndpoint) {
+                    Text(
+                        text = "云端模型端点需要填写 API Key 后才能保存使用",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 testResult?.let { (ok, msg) ->
                     Text(
                         text = msg,
@@ -915,16 +941,8 @@ internal fun AiProviderConfigDialog(
         },
         confirmButton = {
             Button(
-                enabled = baseUrl.isNotBlank() && model.isNotBlank(),
-                onClick = {
-                    onSave(
-                        AiProviderConfig(
-                            baseUrl = baseUrl.trim(),
-                            apiKey = apiKey.trim(),
-                            model = model.trim(),
-                        ),
-                    )
-                },
+                enabled = draftConfig.isConfigured,
+                onClick = { onSave(draftConfig) },
             ) {
                 Text("保存")
             }
