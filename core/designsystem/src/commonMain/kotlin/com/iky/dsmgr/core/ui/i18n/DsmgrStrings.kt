@@ -356,6 +356,21 @@ interface DsmgrStrings {
     val dockerImagePullHint: String
     val dockerDetailTitle: (String) -> String
 
+    val tabPhotos: String
+    val photosTitle: String
+    val photosSubtitle: String
+    val photosTabPersonal: String
+    val photosTabShared: String
+    val photosTabAlbums: String
+    val photosEmpty: String
+    val photosAlbumsEmpty: String
+    val photosLoadMore: String
+    val photosDownloadOriginal: String
+    val photosSavedTo: (String) -> String
+    val photosUnsupported: String
+    val photosItemCount: (Int) -> String
+    val photosBackToAlbums: String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

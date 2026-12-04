@@ -115,11 +115,20 @@ internal fun OpsHubScreen(
                 DsmgrSectionLabel(s.opsGroupStorage)
                 DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                     DsmgrListRow(
+                        icon = DsmgrIcons.Image,
+                        title = s.photosTitle,
+                        subtitle = s.photosSubtitle,
+                        iconTint = Color(0xFFEC4899),
+                        iconBg = Color(0xFFEC4899).copy(alpha = 0.12f),
+                        onClick = { onOpenTool(MainTab.Photos) },
+                    )
+                    DsmgrListRow(
                         icon = DsmgrIcons.Storage,
                         title = s.storageTitle,
                         subtitle = s.settingsToolStorageDesc,
                         iconTint = Color(0xFFD97706),
                         iconBg = Color(0xFFD97706).copy(alpha = 0.12f),
+                        showDivider = true,
                         onClick = { onOpenTool(MainTab.Storage) },
                     )
                     DsmgrListRow(

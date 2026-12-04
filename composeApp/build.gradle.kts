@@ -52,6 +52,7 @@ kotlin {
             implementation(projects.feature.vmm)
             implementation(projects.feature.logs)
             implementation(projects.feature.controlpanel)
+            implementation(projects.feature.photos)
             implementation(projects.feature.settings)
             implementation(libs.koin.core)
             implementation(libs.koin.compose)
