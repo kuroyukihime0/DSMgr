@@ -165,36 +165,77 @@ class ContainerManagerApi(
     }
 
     suspend fun fetchLogs(name: String, limit: Int = 100): DsmResult<List<DockerLogEntry>> {
-        val endpoint = client.registry.resolve(CoreApiSpecs.DockerLog)
-            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerLog.apiName))
+        val logEndpoint = client.registry.resolve(CoreApiSpecs.DockerLog)
+            ?: ResolvedEndpoint(CoreApiSpecs.DockerLog.apiName, "entry.cgi", 1)
+        val containerEndpoint = client.registry.resolve(CoreApiSpecs.DockerContainer)
+            ?: ResolvedEndpoint(CoreApiSpecs.DockerContainer.apiName, "entry.cgi", 1)
+
+        val candidates = listOf(
+            logEndpoint to "get",
+            containerEndpoint to "get_log",
+            logEndpoint to "list",
+        )
 
         return safeCall(CoreApiSpecs.DockerLog.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = "list",
-                extraParams = mapOf(
-                    "name" to name,
-                    "offset" to "0",
-                    "limit" to limit.toString(),
-                    "sort_dir" to "DESC",
-                ),
-            )
-            val envelope = DsmJson.decodeFromString(
-                SynoEnvelope.serializer(DockerLogDataDto.serializer()),
-                raw,
-            )
-            if (envelope.success && envelope.data != null) {
-                DsmResult.Success(
-                    envelope.data.logs.map {
-                        DockerLogEntry(
-                            timestamp = it.created,
-                            stream = it.stream,
-                            message = it.text,
-                        )
-                    },
+            var lastError: DsmError? = null
+            for ((endpoint, method) in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = method,
+                    extraParams = mapOf(
+                        "name" to name,
+                        "offset" to "0",
+                        "limit" to limit.toString(),
+                        "sort_dir" to "DESC",
+                    ),
                 )
-            } else {
-                DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DockerLog.apiName, envelope.error))
+                val envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(JsonElement.serializer()),
+                    raw,
+                )
+                if (envelope.success && envelope.data != null) {
+                    return@safeCall DsmResult.Success(parseDockerLogs(envelope.data))
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 102 && code != 103 && code != 104) {
+                    break
+                }
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.DockerLog.apiName))
+        }
+    }
+
+    private fun parseDockerLogs(data: JsonElement): List<DockerLogEntry> {
+        if (data is JsonPrimitive && data.isString) {
+            return data.content.lines()
+                .filter { it.isNotBlank() }
+                .map { DockerLogEntry(timestamp = "", stream = "stdout", message = it) }
+        }
+        val array = when (data) {
+            is JsonArray -> data
+            is JsonObject -> {
+                (data["logs"] as? JsonArray)
+                    ?: (data["rows"] as? JsonArray)
+                    ?: (data["log"] as? JsonPrimitive)?.contentOrNull?.let { rawText ->
+                        return rawText.lines()
+                            .filter { it.isNotBlank() }
+                            .map { DockerLogEntry(timestamp = "", stream = "stdout", message = it) }
+                    }
+                    ?: JsonArray(emptyList())
+            }
+            else -> JsonArray(emptyList())
+        }
+        return array.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> DockerLogEntry(timestamp = "", stream = "stdout", message = item.content)
+                is JsonObject -> {
+                    val ts = item.str("created").ifBlank { item.str("date") }
+                    val stream = item.str("stream").ifBlank { "stdout" }
+                    val msg = item.str("text").ifBlank { item.str("log") }.ifBlank { item.str("msg") }
+                    DockerLogEntry(timestamp = ts, stream = stream, message = msg)
+                }
+                else -> null
             }
         }
     }

@@ -146,4 +146,35 @@ class ContainerManagerApiTest {
         assertIs<DsmResult.Success<Unit>>(api.startProject("11223344-aaaa-bbbb-cccc-ddddeeeeffff"))
         assertEquals(listOf("list", "start", "start_stream"), methods)
     }
+
+    @Test
+    fun fetchLogsUsesGetAndFallsBackToContainerGetLog() = runTest {
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val api = form["api"].orEmpty()
+            val method = form["method"].orEmpty()
+            calls.add("$api:$method")
+            when {
+                api == "SYNO.Docker.Container.Log" && method == "get" -> respond(
+                    """{"success": false, "error": {"code": 103}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                api == "SYNO.Docker.Container" && method == "get_log" -> respond(
+                    """{"success": true, "data": {"logs": [{"date": "2026-12-04 10:00:00", "stream": "stdout", "text": "container ready"}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val logs = assertIs<DsmResult.Success<List<DockerLogEntry>>>(api.fetchLogs("nginx")).data
+        assertEquals(1, logs.size)
+        assertEquals("container ready", logs.first().message)
+        assertEquals(listOf("SYNO.Docker.Container.Log:get", "SYNO.Docker.Container:get_log"), calls)
+    }
 }
