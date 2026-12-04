@@ -4,6 +4,20 @@
 
 ---
 
+## [v1.2.0] - 2026-12-04
+
+### 新增功能
+- **内置 AI 运维助手（App 内 DSM 工具集）**：
+  - 按 MCP Tool 规范在进程内实现 `DsmToolRegistry` 与 **11 项 NAS 运维能力**：系统资源与存储巡检、容器列表/日志/详情/生命周期控制、Compose 项目列表/创建部署/启停构建、受控非交互式容器 Shell（基于原生 `/docker/ws`，自动捕获退出码与 ANSI 清洗）、以及 NAS 目录浏览与配置文件读取；
+  - 支持 **OpenAI 兼容接口（BYOK）**，内置 DeepSeek / OpenAI / OpenRouter / Gemini 兼容 / 本地 Ollama 一键预设与连接测试，API Key 经本地 `SecureStore` 加密存储，支持最多 8 轮自动 Tool Calling 推理、随时中止与会话切换自动隔离；
+  - **高危操作内联审批流（Human-in-the-Loop）**：只读工具自动执行，容器 Shell、容器控制、Compose 部署等变更操作在对话流内弹出高亮审批卡片预览完整命令/YAML，经人工允许后才执行；
+  - **多入口集成**：首页顶栏快捷按钮、运维中心置顶卡片、桌面端侧边栏入口，以及 Docker 容器更多菜单与日志弹窗中的一键 **「AI 诊断」**（自动带入容器名与最近报错日志）。
+
+### 问题修复
+- **修复 Android 端拉起软键盘时输入框下方大片空白**：在 `AndroidManifest.xml` 为 `MainActivity` 声明 `android:windowSoftInputMode="adjustResize"`，彻底消除系统默认 `adjustPan` 与 Compose `WindowInsets.ime` 叠加造成的双重位移及标题栏顶出问题。
+
+---
+
 ## [v1.1.0] - 2026-12-04
 
 ### 新增功能
