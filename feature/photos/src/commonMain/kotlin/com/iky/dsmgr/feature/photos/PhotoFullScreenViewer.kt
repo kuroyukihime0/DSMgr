@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,10 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,6 +59,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
@@ -360,135 +364,153 @@ internal fun PhotoFullScreenViewer(
                     }
 
                     // Action row: bottom-left View Original pill + bottom-right prev/next circular buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box {
-                            if (!currentItem.isVideo) {
-                                when {
-                                    isOriginalLoaded -> {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (isAppDark) {
-                                                Color(0xFF14532D).copy(alpha = 0.82f)
-                                            } else {
-                                                Color(0xFFDCFCE7)
-                                            },
-                                            border = BorderStroke(
-                                                0.8.dp,
-                                                if (isAppDark) Color.White.copy(alpha = 0.22f) else Color(0xFF16A34A).copy(alpha = 0.30f),
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = "✓ ${s.photosOriginalLoaded}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isAppDark) Color.White else Color(0xFF166534),
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            )
-                                        }
-                                    }
-
-                                    isLoadingOriginal -> {
-                                        Surface(
-                                            onClick = {
-                                                loadingOriginalJob?.cancel()
-                                                loadingOriginalKey = null
-                                                loadingOriginalProgressFlow.value = 0f
-                                            },
-                                            shape = CircleShape,
-                                            color = pillBg,
-                                            border = BorderStroke(0.8.dp, pillBorder),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (!currentItem.isVideo) {
+                                    when {
+                                        isOriginalLoaded -> {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (isAppDark) {
+                                                    Color(0xFF14532D).copy(alpha = 0.82f)
+                                                } else {
+                                                    Color(0xFFDCFCE7)
+                                                },
+                                                border = BorderStroke(
+                                                    0.8.dp,
+                                                    if (isAppDark) Color.White.copy(alpha = 0.22f) else Color(0xFF16A34A).copy(alpha = 0.30f),
+                                                ),
+                                                modifier = Modifier.height(34.dp),
                                             ) {
-                                                PieProgressIndicator(
-                                                    progress = loadingOriginalProgress,
-                                                    color = accentColor,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Text(
-                                                    text = "${(loadingOriginalProgress * 100).toInt()}%",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = chromeInk,
-                                                )
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 13.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "✓ ${s.photosOriginalLoaded}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (isAppDark) Color.White else Color(0xFF166534),
+                                                        maxLines = 1,
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
 
-                                    else -> {
-                                        val sizeLabel = if (currentItem.fileSizeBytes > 0L) {
-                                            " · ${formatPhotoFileSize(currentItem.fileSizeBytes)}"
-                                        } else {
-                                            ""
+                                        isLoadingOriginal -> {
+                                            Surface(
+                                                onClick = {
+                                                    loadingOriginalJob?.cancel()
+                                                    loadingOriginalKey = null
+                                                    loadingOriginalProgressFlow.value = 0f
+                                                },
+                                                shape = CircleShape,
+                                                color = pillBg,
+                                                border = BorderStroke(0.8.dp, pillBorder),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    PieProgressIndicator(
+                                                        progress = loadingOriginalProgress,
+                                                        color = accentColor,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Text(
+                                                        text = "${(loadingOriginalProgress * 100).toInt()}%",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = chromeInk,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
                                         }
-                                        Surface(
-                                            onClick = { startLoadOriginal(currentItem) },
-                                            shape = CircleShape,
-                                            color = pillBg,
-                                            border = BorderStroke(0.8.dp, pillBorder),
-                                        ) {
-                                            Text(
-                                                text = "${s.photosViewOriginal}$sizeLabel",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = chromeInk,
-                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                                            )
+
+                                        else -> {
+                                            val sizeLabel = if (currentItem.fileSizeBytes > 0L) {
+                                                " · ${formatPhotoFileSize(currentItem.fileSizeBytes)}"
+                                            } else {
+                                                ""
+                                            }
+                                            Surface(
+                                                onClick = { startLoadOriginal(currentItem) },
+                                                shape = CircleShape,
+                                                color = pillBg,
+                                                border = BorderStroke(0.8.dp, pillBorder),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 13.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "${s.photosViewOriginal}$sizeLabel",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = chromeInk,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        if (items.size > 1) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val canPrev = pagerState.currentPage > 0
-                                val canNext = pagerState.currentPage < items.lastIndex
-                                Surface(
-                                    onClick = {
-                                        if (canPrev) {
-                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                                        }
-                                    },
-                                    enabled = canPrev,
-                                    shape = CircleShape,
-                                    color = buttonBg,
-                                    modifier = Modifier.size(34.dp),
+                            if (items.size > 1) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = DsmgrIcons.ArrowBack,
-                                            contentDescription = s.photosPrev,
-                                            tint = if (canPrev) chromeInk else chromeInk.copy(alpha = 0.28f),
-                                            modifier = Modifier.size(17.dp),
-                                        )
+                                    val canPrev = pagerState.currentPage > 0
+                                    val canNext = pagerState.currentPage < items.lastIndex
+                                    Surface(
+                                        onClick = {
+                                            if (canPrev) {
+                                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                            }
+                                        },
+                                        enabled = canPrev,
+                                        shape = CircleShape,
+                                        color = buttonBg,
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = DsmgrIcons.ArrowBack,
+                                                contentDescription = s.photosPrev,
+                                                tint = if (canPrev) chromeInk else chromeInk.copy(alpha = 0.28f),
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
                                     }
-                                }
-                                Surface(
-                                    onClick = {
-                                        if (canNext) {
-                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                    Surface(
+                                        onClick = {
+                                            if (canNext) {
+                                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                            }
+                                        },
+                                        enabled = canNext,
+                                        shape = CircleShape,
+                                        color = buttonBg,
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = DsmgrIcons.ChevronRight,
+                                                contentDescription = s.photosNext,
+                                                tint = if (canNext) chromeInk else chromeInk.copy(alpha = 0.28f),
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
-                                    },
-                                    enabled = canNext,
-                                    shape = CircleShape,
-                                    color = buttonBg,
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = DsmgrIcons.ChevronRight,
-                                            contentDescription = s.photosNext,
-                                            tint = if (canNext) chromeInk else chromeInk.copy(alpha = 0.28f),
-                                            modifier = Modifier.size(20.dp),
-                                        )
                                     }
                                 }
                             }
