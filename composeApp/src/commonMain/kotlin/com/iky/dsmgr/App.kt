@@ -70,6 +70,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrListRow
 import com.iky.dsmgr.core.ui.components.FullScreenOverlayState
 import com.iky.dsmgr.core.ui.components.LocalFullScreenOverlay
+import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.LocalStrings
 import com.iky.dsmgr.core.ui.i18n.resolveStrings
@@ -216,6 +217,7 @@ private fun ThemedRoot(
         LocalFullScreenOverlay provides fullScreenOverlayState,
     ) {
         DsmgrTheme(darkTheme = darkTheme) {
+            PlatformDarkSystemBarsEffect(darkBackground = darkTheme)
             Box(modifier = Modifier.fillMaxSize()) {
                 RootRouter()
                 fullScreenOverlayState.content?.invoke()
@@ -381,10 +383,11 @@ private fun RootRouter(
 ) {
     val activeSession by authRepository.activeSession.collectAsState()
     val sessionToken = activeSession?.let { "${it.profile.id}::${it.sid}" }
-    LaunchedEffect(sessionToken) {
+    remember(sessionToken) {
         dashboardRepository.clearSessionCache()
         fileStationRepository.clearSessionCache()
         photosRepository.clearSessionCache()
+        sessionToken
     }
     var allowAutoConnect by remember { mutableStateOf(true) }
     if (activeSession == null) {
@@ -394,7 +397,7 @@ private fun RootRouter(
         )
     } else {
         LaunchedEffect(Unit) { allowAutoConnect = false }
-        AdaptiveMainShell(sessionKey = activeSession?.profile?.id.orEmpty())
+        AdaptiveMainShell(sessionKey = sessionToken.orEmpty())
     }
 }
 

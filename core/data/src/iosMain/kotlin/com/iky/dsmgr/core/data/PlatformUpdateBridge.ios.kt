@@ -7,13 +7,15 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSURL
 import platform.Foundation.timeIntervalSince1970
 import platform.UIKit.UIApplication
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 
 actual fun currentPlatform(): AppPlatform = AppPlatform.IOS
 
 actual fun currentAppVersion(): String =
     (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String)
         ?.takeIf { it.isNotBlank() }
-        ?: "0.5.3"
+        ?: "1.0.0"
 
 actual fun currentEpochMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 
@@ -21,11 +23,13 @@ actual val supportsInAppUpdateInstall: Boolean = false
 
 actual fun openExternalUrl(url: String): Boolean {
     val nsUrl = NSURL.URLWithString(url) ?: return false
-    UIApplication.sharedApplication.openURL(
-        url = nsUrl,
-        options = emptyMap<Any?, Any>(),
-        completionHandler = null,
-    )
+    dispatch_async(dispatch_get_main_queue()) {
+        UIApplication.sharedApplication.openURL(
+            url = nsUrl,
+            options = emptyMap<Any?, Any>(),
+            completionHandler = null,
+        )
+    }
     return true
 }
 

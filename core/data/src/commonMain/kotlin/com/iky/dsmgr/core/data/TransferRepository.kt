@@ -70,7 +70,10 @@ class DefaultTransferRepository(
                     is DsmResult.Failure -> {
                         sink?.abort()
                         sink = null
-                        if (res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired) {
+                        if (
+                            res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired &&
+                            authRepository.activeClient === client
+                        ) {
                             authRepository.handleSessionExpired()
                         }
                         finishTask(
@@ -122,12 +125,20 @@ class DefaultTransferRepository(
         return withContext(ioDispatcher) {
             when (val res = FileStationApi(client).uploadBytes(destFolderPath, fileName, bytes)) {
                 is DsmResult.Success -> finishTask(initial.copy(status = TransferStatus.COMPLETED))
-                is DsmResult.Failure -> finishTask(
-                    initial.copy(
-                        status = TransferStatus.FAILED,
-                        errorMessage = res.error.toLocalizedMessage(),
-                    ),
-                )
+                is DsmResult.Failure -> {
+                    if (
+                        res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired &&
+                        authRepository.activeClient === client
+                    ) {
+                        authRepository.handleSessionExpired()
+                    }
+                    finishTask(
+                        initial.copy(
+                            status = TransferStatus.FAILED,
+                            errorMessage = res.error.toLocalizedMessage(),
+                        ),
+                    )
+                }
             }
         }
     }

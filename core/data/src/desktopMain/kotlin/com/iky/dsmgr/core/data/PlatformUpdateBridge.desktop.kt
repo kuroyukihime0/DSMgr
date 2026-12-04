@@ -16,11 +16,8 @@ actual fun currentPlatform(): AppPlatform {
 
 actual fun currentAppVersion(): String {
     System.getProperty("dsmgr.app.version")?.takeIf { it.isNotBlank() }?.let { return it }
-    val jpkgVer = System.getProperty("jpackage.app-version")?.takeIf { it.isNotBlank() }
-    if (jpkgVer != null && jpkgVer.startsWith("1.")) {
-        return "0." + jpkgVer.removePrefix("1.")
-    }
-    return "0.5.3"
+    System.getProperty("jpackage.app-version")?.takeIf { it.isNotBlank() }?.let { return it }
+    return "1.0.0"
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()

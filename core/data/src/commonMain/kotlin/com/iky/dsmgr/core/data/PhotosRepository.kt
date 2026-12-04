@@ -197,10 +197,15 @@ class DefaultPhotosRepository(
         }
         return authRepository.withActiveClient { client ->
             withContext(ioDispatcher) {
+                val expectedTotal = item.fileSizeBytes
+                var directBuffer: ByteArray? = if (expectedTotal in 1L..MAX_ORIGINAL_PREVIEW_BYTES) {
+                    ByteArray(expectedTotal.toInt())
+                } else {
+                    null
+                }
                 val chunks = ArrayList<ByteArray>()
                 var totalLoaded = 0L
                 var lastReportedBytes = 0L
-                val expectedTotal = item.fileSizeBytes
                 var exceededLimit = false
                 val res = try {
                     PhotosApi(client).downloadOriginalStream(
@@ -208,12 +213,24 @@ class DefaultPhotosRepository(
                         unitId = item.unitId,
                         onChunk = { buffer, length ->
                             if (length > 0) {
-                                totalLoaded += length
-                                if (totalLoaded > MAX_ORIGINAL_PREVIEW_BYTES) {
+                                val nextTotal = totalLoaded + length
+                                if (nextTotal > MAX_ORIGINAL_PREVIEW_BYTES) {
                                     exceededLimit = true
                                     throw IllegalStateException("ORIGINAL_TOO_LARGE")
                                 }
-                                chunks.add(buffer.copyOf(length))
+                                val direct = directBuffer
+                                if (direct != null && nextTotal <= direct.size) {
+                                    buffer.copyInto(direct, destinationOffset = totalLoaded.toInt(), startIndex = 0, endIndex = length)
+                                } else {
+                                    if (direct != null) {
+                                        if (totalLoaded > 0L) {
+                                            chunks.add(direct.copyOf(totalLoaded.toInt()))
+                                        }
+                                        directBuffer = null
+                                    }
+                                    chunks.add(buffer.copyOf(length))
+                                }
+                                totalLoaded = nextTotal
                                 val minStep = if (expectedTotal > 0L) (expectedTotal / 60L).coerceAtLeast(64L * 1024L) else 128L * 1024L
                                 if (totalLoaded - lastReportedBytes >= minStep || (expectedTotal > 0L && totalLoaded >= expectedTotal)) {
                                     lastReportedBytes = totalLoaded
@@ -224,16 +241,17 @@ class DefaultPhotosRepository(
                     )
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
+                    directBuffer = null
+                    chunks.clear()
                     if (exceededLimit) {
-                        chunks.clear()
                         return@withContext DsmResult.Failure(
                             DsmError.ServerError(-1, "原图体积超过 50 MB，请点击右上角「下载原图」保存后查看"),
                         )
                     }
-                    chunks.clear()
                     return@withContext DsmResult.Failure(DsmError.Network(t.message ?: "Failed to load original photo", t))
                 }
                 if (exceededLimit) {
+                    directBuffer = null
                     chunks.clear()
                     return@withContext DsmResult.Failure(
                         DsmError.ServerError(-1, "原图体积超过 50 MB，请点击右上角「下载原图」保存后查看"),
@@ -241,17 +259,26 @@ class DefaultPhotosRepository(
                 }
                 when (res) {
                     is DsmResult.Success -> {
-                        val merged = ByteArray(totalLoaded.toInt())
-                        var pos = 0
-                        for (chunk in chunks) {
-                            chunk.copyInto(merged, pos)
-                            pos += chunk.size
+                        val direct = directBuffer
+                        val merged = if (direct != null) {
+                            directBuffer = null
+                            if (totalLoaded.toInt() == direct.size) direct else direct.copyOf(totalLoaded.toInt())
+                        } else {
+                            val out = ByteArray(totalLoaded.toInt())
+                            var pos = 0
+                            for (i in chunks.indices) {
+                                val chunk = chunks[i]
+                                chunk.copyInto(out, pos)
+                                pos += chunk.size
+                            }
+                            chunks.clear()
+                            out
                         }
-                        chunks.clear()
                         onProgress(totalLoaded, if (expectedTotal > 0L) expectedTotal else totalLoaded)
                         DsmResult.Success(merged)
                     }
                     is DsmResult.Failure -> {
+                        directBuffer = null
                         chunks.clear()
                         res
                     }

@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.LoginRequest
 import com.iky.dsmgr.core.model.NasProfile
+import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.network.createPlatformHttpClient
 import com.iky.dsmgr.core.security.NasProfileStore
 import com.iky.dsmgr.core.security.SavedCredentials
@@ -66,14 +67,19 @@ class DefaultAuthRepository(
 
         val cleanQuickConnectId = request.quickConnectId?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedBaseUrl = if (cleanQuickConnectId != null) {
-            val probeClient = createPlatformHttpClient(sslPolicy = request.sslPolicy)
+            val resolverClient = createPlatformHttpClient(sslPolicy = SslPolicy.STRICT_CA)
+            val probeClient = createPlatformHttpClient(
+                sslPolicy = request.sslPolicy,
+                pinnedCertSha256 = request.pinnedCertSha256,
+            )
             try {
-                when (val qcRes = QuickConnectResolver(probeClient).resolve(cleanQuickConnectId, request.useHttps)) {
+                when (val qcRes = QuickConnectResolver(resolverClient).resolve(cleanQuickConnectId, request.useHttps)) {
                     is DsmResult.Failure -> return qcRes
                     is DsmResult.Success -> probeFastestCandidate(qcRes.data.candidateBaseUrls, probeClient)
                 }
             } finally {
-                probeClient.close()
+                runCatching { resolverClient.close() }
+                runCatching { probeClient.close() }
             }
         } else {
             request.baseUrl
@@ -245,17 +251,21 @@ class DefaultAuthRepository(
     }
 
     override suspend fun logout() {
-        val clientToLogout = sessionMutex.withLock {
+        val (clientToLogout, httpClientToClose) = sessionMutex.withLock {
             ++sessionEpoch
             val client = activeClient
+            val httpClient = currentHttpClient
             activeClient = null
-            _activeSession.value = null
-            client
-        }
-        runCatching { clientToLogout?.logout() }
-        sessionMutex.withLock {
-            runCatching { currentHttpClient?.close() }
             currentHttpClient = null
+            _activeSession.value = null
+            client to httpClient
+        }
+        try {
+            clientToLogout?.logout()
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+        } finally {
+            runCatching { httpClientToClose?.close() }
         }
     }
 
