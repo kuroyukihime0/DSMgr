@@ -755,7 +755,11 @@ private fun TabContent(
                 PlatformBackHandler(enabled = enabled, onBack = onBack)
             },
         )
-        MainTab.Docker -> DockerScreen()
+        MainTab.Docker -> DockerScreen(
+            backHandler = { enabled, onBack ->
+                PlatformBackHandler(enabled = enabled, onBack = onBack)
+            },
+        )
         MainTab.Downloads -> DownloadStationScreen()
         MainTab.Storage -> StorageScreen()
         MainTab.Packages -> PackagesScreen()
