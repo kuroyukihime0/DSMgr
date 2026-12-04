@@ -249,7 +249,7 @@ class PhotosApi(
 
     suspend fun downloadOriginalStream(
         space: PhotoSpace,
-        itemId: Long,
+        unitId: Long,
         onChunk: suspend (ByteArray, Int) -> Unit,
     ): DsmResult<Long> {
         val spec = if (space == PhotoSpace.SHARED) {
@@ -264,7 +264,7 @@ class PhotosApi(
             client.downloadAuthenticatedStream(
                 endpoint = endpoint,
                 method = "download",
-                extraParams = mapOf("unit_id" to "[$itemId]"),
+                extraParams = mapOf("unit_id" to "[$unitId]"),
                 onChunk = onChunk,
             )
         }

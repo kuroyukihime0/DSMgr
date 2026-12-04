@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
+import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
@@ -83,12 +84,14 @@ private const val PAGE_SIZE = 60
 fun PhotosScreen(
     modifier: Modifier = Modifier,
     photosRepository: PhotosRepository = koinInject(),
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val s = strings
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
     val imageLoader = rememberPhotosImageLoader(photosRepository)
+    val cacheNamespace = photosRepository.activeCacheNamespace()
 
     var activeTabName by rememberSaveable { mutableStateOf(PhotosTab.PERSONAL.name) }
     val activeTab = runCatching { PhotosTab.valueOf(activeTabName) }.getOrDefault(PhotosTab.PERSONAL)
@@ -114,21 +117,38 @@ fun PhotosScreen(
     var viewingItem by remember { mutableStateOf<PhotoItem?>(null) }
     var isDownloadingOriginal by remember { mutableStateOf(false) }
 
+    backHandler(
+        viewingItem != null || folderStack.isNotEmpty() || selectedAlbum != null,
+    ) {
+        when {
+            viewingItem != null && !isDownloadingOriginal -> viewingItem = null
+            folderStack.isNotEmpty() -> folderStack = folderStack.dropLast(1)
+            selectedAlbum != null -> selectedAlbum = null
+        }
+    }
+
     fun mapError(error: DsmError): String = if (error is DsmError.ApiUnsupported) {
         s.photosUnsupported
     } else {
         s.errorMessage(error)
     }
 
-    suspend fun loadInitial() {
+    suspend fun loadInitial(clearExisting: Boolean = false) {
         val seq = ++reloadSeq
         isLoading = true
+        isLoadingMore = false
+        if (clearExisting) {
+            items = emptyList()
+            folders = emptyList()
+            hasMore = false
+            errorText = null
+        }
         try {
             when {
                 activeTab == PhotosTab.ALBUMS && selectedAlbum == null -> {
                     when (val res = photosRepository.listAlbums()) {
                         is DsmResult.Success -> if (seq == reloadSeq) {
-                            albums = res.data
+                            albums = res.data.distinctBy { it.id }
                             errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
@@ -145,23 +165,19 @@ fun PhotosScreen(
                             photosRepository.listFolders(space = space, parentId = parentId)
                         }
                         val itemsDeferred = async {
-                            if (parentId != null) {
-                                photosRepository.listItems(
-                                    space = space,
-                                    folderId = parentId,
-                                    offset = 0,
-                                    limit = PAGE_SIZE,
-                                )
-                            } else {
-                                DsmResult.Success(emptyList())
-                            }
+                            photosRepository.listItems(
+                                space = space,
+                                folderId = parentId ?: 0L,
+                                offset = 0,
+                                limit = PAGE_SIZE,
+                            )
                         }
                         val foldersRes = foldersDeferred.await()
                         val itemsRes = itemsDeferred.await()
                         if (seq == reloadSeq) {
                             when (foldersRes) {
                                 is DsmResult.Success -> {
-                                    folders = foldersRes.data
+                                    folders = foldersRes.data.distinctBy { it.id }
                                     errorText = null
                                 }
                                 is DsmResult.Failure -> {
@@ -171,13 +187,16 @@ fun PhotosScreen(
                             }
                             when (itemsRes) {
                                 is DsmResult.Success -> {
-                                    items = itemsRes.data
+                                    items = itemsRes.data.distinctBy { it.id }
                                     hasMore = itemsRes.data.size >= PAGE_SIZE
                                 }
                                 is DsmResult.Failure -> {
                                     items = emptyList()
                                     hasMore = false
-                                    if (errorText == null) errorText = mapError(itemsRes.error)
+                                    // Root folder_id=0 may be rejected on some DSM setups; only surface error inside a concrete folder.
+                                    if (parentId != null && errorText == null) {
+                                        errorText = mapError(itemsRes.error)
+                                    }
                                 }
                             }
                         }
@@ -190,7 +209,7 @@ fun PhotosScreen(
                     when (val res = photosRepository.listItems(space = space, albumId = albumId, offset = 0, limit = PAGE_SIZE)) {
                         is DsmResult.Success -> if (seq == reloadSeq) {
                             folders = emptyList()
-                            items = res.data
+                            items = res.data.distinctBy { it.id }
                             hasMore = res.data.size >= PAGE_SIZE
                             errorText = null
                         }
@@ -212,7 +231,11 @@ fun PhotosScreen(
         try {
             val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
             val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
-            val folderId = if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) currentFolder?.id else null
+            val folderId = if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
+                currentFolder?.id ?: 0L
+            } else {
+                null
+            }
             when (
                 val res = photosRepository.listItems(
                     space = space,
@@ -224,7 +247,7 @@ fun PhotosScreen(
             ) {
                 is DsmResult.Success -> if (seq == reloadSeq) {
                     val existingIds = items.map { it.id }.toSet()
-                    val appended = res.data.filter { it.id !in existingIds }
+                    val appended = res.data.distinctBy { it.id }.filter { it.id !in existingIds }
                     items = items + appended
                     hasMore = res.data.size >= PAGE_SIZE
                 }
@@ -233,12 +256,12 @@ fun PhotosScreen(
                 }
             }
         } finally {
-            isLoadingMore = false
+            if (seq == reloadSeq) isLoadingMore = false
         }
     }
 
     LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, currentFolder?.id) {
-        loadInitial()
+        loadInitial(clearExisting = true)
     }
 
     val subtitle = when {
@@ -246,7 +269,7 @@ fun PhotosScreen(
         activeTab == PhotosTab.ALBUMS -> s.photosItemCount(albums.size)
         viewMode == PhotosViewMode.FOLDERS && currentFolder != null ->
             folderStack.joinToString(" / ") { it.name }
-        viewMode == PhotosViewMode.FOLDERS -> s.photosItemCount(folders.size)
+        viewMode == PhotosViewMode.FOLDERS -> s.photosItemCount(folders.size + items.size)
         else -> s.photosItemCount(items.size)
     }
 
@@ -256,7 +279,7 @@ fun PhotosScreen(
         modifier = modifier,
         actions = {
             Surface(
-                onClick = { scope.launch { loadInitial() } },
+                onClick = { scope.launch { loadInitial(clearExisting = false) } },
                 enabled = !isLoading,
                 shape = CircleShape,
                 color = palette.iconBadgeBg,
@@ -442,6 +465,7 @@ fun PhotosScreen(
                                     AlbumCard(
                                         album = album,
                                         countLabel = s.photosItemCount(album.itemCount),
+                                        cacheNamespace = cacheNamespace,
                                         imageLoader = imageLoader,
                                         onClick = { selectedAlbum = album },
                                     )
@@ -469,6 +493,7 @@ fun PhotosScreen(
                                 items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
                                     FolderCard(
                                         folder = folder,
+                                        cacheNamespace = cacheNamespace,
                                         photosRepository = photosRepository,
                                         imageLoader = imageLoader,
                                         onClick = { folderStack = folderStack + folder },
@@ -477,6 +502,7 @@ fun PhotosScreen(
                                 items(items, key = { "item_${it.space}_${it.id}" }) { photo ->
                                     PhotoGridTile(
                                         item = photo,
+                                        cacheNamespace = cacheNamespace,
                                         imageLoader = imageLoader,
                                         onClick = { viewingItem = photo },
                                     )
@@ -514,6 +540,7 @@ fun PhotosScreen(
                             items(items, key = { "${it.space}_${it.id}" }) { photo ->
                                 PhotoGridTile(
                                     item = photo,
+                                    cacheNamespace = cacheNamespace,
                                     imageLoader = imageLoader,
                                     onClick = { viewingItem = photo },
                                 )
@@ -539,6 +566,7 @@ fun PhotosScreen(
         val currentIdx = items.indexOfFirst { it.id == item.id && it.space == item.space }
         PhotoLightboxDialog(
             item = item,
+            cacheNamespace = cacheNamespace,
             imageLoader = imageLoader,
             canGoPrev = currentIdx > 0,
             canGoNext = currentIdx in 0 until (items.size - 1),
@@ -598,11 +626,13 @@ private fun LoadMoreFooter(
 @Composable
 private fun PhotoGridTile(
     item: PhotoItem,
+    cacheNamespace: String,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    val request = remember(item.space, item.unitId, item.cacheKey) {
+    val request = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
         PhotoThumbnailRequest(
+            namespace = cacheNamespace,
             space = item.space,
             unitId = item.unitId,
             cacheKey = item.cacheKey,
@@ -618,32 +648,19 @@ private fun PhotoGridTile(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        SubcomposeAsyncImage(
+        Icon(
+            imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+            modifier = Modifier.size(26.dp),
+        )
+
+        AsyncImage(
             model = request,
             imageLoader = imageLoader,
             contentDescription = item.filename,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
-            loading = {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-            },
-            error = {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-            },
         )
 
         if (item.isVideo) {
@@ -668,16 +685,17 @@ private fun PhotoGridTile(
 @Composable
 private fun FolderCard(
     folder: PhotoFolder,
+    cacheNamespace: String,
     photosRepository: PhotosRepository,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    var coverRef by remember(folder.space, folder.id, folder.coverUnitId, folder.coverCacheKey) {
+    var coverRef by remember(cacheNamespace, folder.space, folder.id, folder.coverUnitId, folder.coverCacheKey) {
         mutableStateOf(
             folder.coverUnitId?.let { PhotoCoverRef(it, folder.coverCacheKey) },
         )
     }
-    LaunchedEffect(folder.space, folder.id, folder.coverUnitId) {
+    LaunchedEffect(cacheNamespace, folder.space, folder.id, folder.coverUnitId) {
         if (coverRef == null) {
             coverRef = photosRepository.resolveFolderCover(folder.space, folder.id)
         }
@@ -695,49 +713,30 @@ private fun FolderCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
+                Icon(
+                    imageVector = DsmgrIcons.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                    modifier = Modifier.size(36.dp),
+                )
+
                 val resolved = coverRef
                 if (resolved != null) {
-                    val request = remember(folder.space, resolved.unitId, resolved.cacheKey) {
+                    val request = remember(cacheNamespace, folder.space, resolved.unitId, resolved.cacheKey) {
                         PhotoThumbnailRequest(
+                            namespace = cacheNamespace,
                             space = folder.space,
                             unitId = resolved.unitId,
                             cacheKey = resolved.cacheKey,
                             size = "m",
                         )
                     }
-                    SubcomposeAsyncImage(
+                    AsyncImage(
                         model = request,
                         imageLoader = imageLoader,
                         contentDescription = folder.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        loading = {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = DsmgrIcons.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
-                        },
-                        error = {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = DsmgrIcons.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            }
-                        },
-                    )
-                } else {
-                    Icon(
-                        imageVector = DsmgrIcons.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                        modifier = Modifier.size(36.dp),
                     )
                 }
 
@@ -779,12 +778,14 @@ private fun FolderCard(
 private fun AlbumCard(
     album: PhotoAlbum,
     countLabel: String,
+    cacheNamespace: String,
     imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    val request = remember(album.coverUnitId, album.coverCacheKey) {
+    val request = remember(cacheNamespace, album.coverUnitId, album.coverCacheKey) {
         album.coverUnitId?.let { unitId ->
             PhotoThumbnailRequest(
+                namespace = cacheNamespace,
                 space = PhotoSpace.PERSONAL,
                 unitId = unitId,
                 cacheKey = album.coverCacheKey,
@@ -805,40 +806,20 @@ private fun AlbumCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
+                Icon(
+                    imageVector = DsmgrIcons.Image,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(32.dp),
+                )
+
                 if (request != null) {
-                    SubcomposeAsyncImage(
+                    AsyncImage(
                         model = request,
                         imageLoader = imageLoader,
                         contentDescription = album.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                        loading = {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = DsmgrIcons.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
-                        },
-                        error = {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = DsmgrIcons.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(32.dp),
-                                )
-                            }
-                        },
-                    )
-                } else {
-                    Icon(
-                        imageVector = DsmgrIcons.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.size(32.dp),
                     )
                 }
             }
@@ -865,6 +846,7 @@ private fun AlbumCard(
 @Composable
 private fun PhotoLightboxDialog(
     item: PhotoItem,
+    cacheNamespace: String,
     imageLoader: ImageLoader,
     canGoPrev: Boolean,
     canGoNext: Boolean,
@@ -875,8 +857,9 @@ private fun PhotoLightboxDialog(
     onDismiss: () -> Unit,
 ) {
     val s = strings
-    val request = remember(item.space, item.unitId, item.cacheKey) {
+    val request = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
         PhotoThumbnailRequest(
+            namespace = cacheNamespace,
             space = item.space,
             unitId = item.unitId,
             cacheKey = item.cacheKey,

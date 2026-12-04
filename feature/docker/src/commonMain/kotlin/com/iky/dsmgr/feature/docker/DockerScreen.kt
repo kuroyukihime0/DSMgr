@@ -127,6 +127,7 @@ fun DockerScreen(
     var editingProject by remember { mutableStateOf<DockerProject?>(null) }
     var editingYaml by remember { mutableStateOf("") }
     var isLoadingYaml by remember { mutableStateOf(false) }
+    var yamlLoadSeq by remember { mutableStateOf(0) }
 
     // Image pull dialog
     var showPullImageDialog by remember { mutableStateOf(false) }
@@ -487,21 +488,22 @@ fun DockerScreen(
                                             }
                                         },
                                         onEditYaml = {
+                                            val seq = ++yamlLoadSeq
                                             editingProject = project
                                             editingYaml = project.content
                                             isLoadingYaml = true
                                             scope.launch {
                                                 try {
                                                     when (val res = containerRepository.getProject(project.id)) {
-                                                        is DsmResult.Success -> if (editingProject?.id == project.id) {
+                                                        is DsmResult.Success -> if (seq == yamlLoadSeq && editingProject?.id == project.id) {
                                                             editingYaml = res.data.content
                                                         }
-                                                        is DsmResult.Failure -> if (editingProject?.id == project.id) {
+                                                        is DsmResult.Failure -> if (seq == yamlLoadSeq && editingProject?.id == project.id) {
                                                             errorText = s.errorMessage(res.error)
                                                         }
                                                     }
                                                 } finally {
-                                                    if (editingProject?.id == project.id) {
+                                                    if (seq == yamlLoadSeq && editingProject?.id == project.id) {
                                                         isLoadingYaml = false
                                                     }
                                                 }
@@ -816,9 +818,13 @@ fun DockerScreen(
                     enabled = imageSpec.isNotBlank(),
                     onClick = {
                         val trimmed = imageSpec.trim()
-                        val parts = trimmed.split(":", limit = 2)
-                        val repo = parts[0]
-                        val tag = parts.getOrNull(1)?.ifBlank { "latest" } ?: "latest"
+                        val lastColon = trimmed.lastIndexOf(':')
+                        val lastSlash = trimmed.lastIndexOf('/')
+                        val (repo, tag) = if (lastColon > lastSlash) {
+                            trimmed.substring(0, lastColon) to trimmed.substring(lastColon + 1).ifBlank { "latest" }
+                        } else {
+                            trimmed to "latest"
+                        }
                         showPullImageDialog = false
                         runBusyAction(trimmed, s.dockerImagePull) {
                             containerRepository.pullImage(repo, tag)

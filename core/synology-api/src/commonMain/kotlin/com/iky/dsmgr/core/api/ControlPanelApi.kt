@@ -67,6 +67,8 @@ private data class UserListDataDto(
 
 @Serializable
 private data class TerminalDataDto(
+    @SerialName("enable_telnet")
+    val enableTelnet: Boolean = false,
     @SerialName("enable_ssh")
     val enableSsh: Boolean = false,
     @SerialName("ssh_port")
@@ -285,6 +287,7 @@ class ControlPanelApi(
                     SshSettings(
                         enabled = envelope.data.enableSsh,
                         port = envelope.data.sshPort,
+                        enableTelnet = envelope.data.enableTelnet,
                     ),
                 )
             } else {

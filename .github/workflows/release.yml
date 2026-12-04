@@ -27,12 +27,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode Android Release Keystore (if configured)
-        if: env.KEYSTORE_B64 != ''
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/dsmgr-release.jks"
-          echo "DSMGR_KEYSTORE_PATH=$RUNNER_TEMP/dsmgr-release.jks" >> "$GITHUB_ENV"
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/dsmgr-release.jks"
+            echo "DSMGR_KEYSTORE_PATH=$RUNNER_TEMP/dsmgr-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not configured; falling back to debug keystore."
+          fi
 
       - name: Assemble Android Release APK
         env:
@@ -46,8 +49,9 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION=$(grep -E 'versionName\s*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            VERSION=$(grep -E 'versionName[[:space:]]*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           fi
+          VERSION="${VERSION:-dev}"
           mkdir -p build/release-apk
           APK_SRC=$(ls composeApp/build/outputs/apk/release/*.apk | head -n1)
           cp "$APK_SRC" "build/release-apk/DSMgr-${VERSION}.apk"
@@ -144,8 +148,9 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION=$(grep -E 'versionName\s*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            VERSION=$(grep -E 'versionName[[:space:]]*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           fi
+          VERSION="${VERSION:-dev}"
           mkdir -p build/ipa/Payload
           cp -R build/ios-release/Build/Products/Release-iphoneos/DSMgr.app build/ipa/Payload/
           cd build/ipa
@@ -220,7 +225,7 @@ jobs:
           pattern = rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
           m = re.search(pattern, content, flags=re.MULTILINE | re.DOTALL)
           if m:
-              body = m.group(1).strip().strip("-").strip()
+              body = re.sub(r"(?m)^\s*---+\s*$", "", m.group(1)).strip()
               if body:
                   Path("release_notes.md").write_text(body + "\n", encoding="utf-8")
           PY

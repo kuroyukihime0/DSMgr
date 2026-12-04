@@ -33,4 +33,5 @@ data class DsmUserInfo(
 data class SshSettings(
     val enabled: Boolean = false,
     val port: Int = 22,
+    val enableTelnet: Boolean = false,
 )

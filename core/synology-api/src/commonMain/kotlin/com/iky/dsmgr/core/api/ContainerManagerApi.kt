@@ -310,7 +310,8 @@ class ContainerManagerApi(
             )
             val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
             if (envelope.success && envelope.data != null) {
-                val rootObj = envelope.data.jsonObject
+                val rootObj = envelope.data as? JsonObject
+                    ?: return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "Unexpected project payload"))
                 val obj = (rootObj[id] as? JsonObject) ?: rootObj
                 val status = obj.str("status").ifBlank { "unknown" }
                 val yaml = obj.str("content")
@@ -402,8 +403,8 @@ class ContainerManagerApi(
                         ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                         ?.filter { it.isNotBlank() }
                         ?: emptyList()
-                    val size = img["size"]?.jsonPrimitive?.longOrNull
-                        ?: img["virtual_size"]?.jsonPrimitive?.longOrNull
+                    val size = (img["size"] as? JsonPrimitive)?.longOrNull
+                        ?: (img["virtual_size"] as? JsonPrimitive)?.longOrNull
                         ?: 0L
                     DockerImage(
                         id = img.str("id").ifBlank { "$repo:${tags.firstOrNull().orEmpty()}" },
@@ -483,15 +484,36 @@ class ContainerManagerApi(
                 return@safeCall DsmResult.Success(Unit)
             }
             // DSM 7.2+ Container Manager exposes stream variants (start_stream, stop_stream, build_stream, etc.)
+            // which return newline-delimited JSON (NDJSON) events rather than a single JSON envelope.
             if (first.error?.code == 103 && !method.endsWith("_stream")) {
                 val streamRaw = client.postAuthenticatedForm(
                     endpoint = endpoint,
                     method = "${method}_stream",
                     extraParams = mapOf("id" to id),
                 )
-                return@safeCall decodeUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
+                return@safeCall decodeStreamUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
             }
             DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DockerProject.apiName, first.error))
+        }
+    }
+
+    private fun decodeStreamUnit(apiName: String, raw: String): DsmResult<Unit> {
+        val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.isEmpty()) return DsmResult.Success(Unit)
+        var sawValidEvent = false
+        for (line in lines) {
+            val env = runCatching {
+                DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), line)
+            }.getOrNull() ?: continue
+            sawValidEvent = true
+            if (!env.success && env.error != null) {
+                return DsmResult.Failure(SynoErrorMapper.map(apiName, env.error))
+            }
+        }
+        return if (sawValidEvent) {
+            DsmResult.Success(Unit)
+        } else {
+            decodeUnit(apiName, raw)
         }
     }
 

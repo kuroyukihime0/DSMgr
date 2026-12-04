@@ -18,6 +18,8 @@ data class PhotoCoverRef(
 )
 
 interface PhotosRepository {
+    fun activeCacheNamespace(): String
+
     suspend fun listItems(
         space: PhotoSpace = PhotoSpace.PERSONAL,
         albumId: Long? = null,
@@ -57,6 +59,9 @@ class DefaultPhotosRepository(
     private val coverCacheMutex = Mutex()
     private val folderCoverCache = LinkedHashMap<String, PhotoCoverRef?>()
 
+    override fun activeCacheNamespace(): String =
+        authRepository.activeSession.value?.profile?.id?.ifBlank { "default" } ?: "default"
+
     override suspend fun listItems(
         space: PhotoSpace,
         albumId: Long?,
@@ -81,17 +86,19 @@ class DefaultPhotosRepository(
         space: PhotoSpace,
         folderId: Long,
     ): PhotoCoverRef? {
-        val key = "${space.name}_$folderId"
+        val ns = activeCacheNamespace()
+        val key = "${ns}_${space.name}_$folderId"
         coverCacheMutex.withLock {
             if (folderCoverCache.containsKey(key)) {
                 return folderCoverCache[key]
             }
         }
-        val firstItem = when (val res = listItems(space = space, folderId = folderId, offset = 0, limit = 1)) {
-            is DsmResult.Success -> res.data.firstOrNull()
-            is DsmResult.Failure -> null
+        val res = listItems(space = space, folderId = folderId, offset = 0, limit = 1)
+        if (res !is DsmResult.Success) {
+            // Do not cache transient network/auth errors so retries can succeed later.
+            return null
         }
-        val cover = firstItem?.let { PhotoCoverRef(unitId = it.unitId, cacheKey = it.cacheKey) }
+        val cover = res.data.firstOrNull()?.let { PhotoCoverRef(unitId = it.unitId, cacheKey = it.cacheKey) }
         coverCacheMutex.withLock {
             if (folderCoverCache.size >= MAX_COVER_CACHE_ENTRIES) {
                 val oldestKey = folderCoverCache.keys.firstOrNull()
@@ -119,7 +126,7 @@ class DefaultPhotosRepository(
                 try {
                     val res = PhotosApi(client).downloadOriginalStream(
                         space = item.space,
-                        itemId = item.id,
+                        unitId = item.unitId,
                         onChunk = { buffer, length ->
                             val target = sink ?: openDownloadedFileSink(item.filename).also { sink = it }
                             target.write(buffer, length)

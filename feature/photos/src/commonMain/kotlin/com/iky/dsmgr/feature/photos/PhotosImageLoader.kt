@@ -1,6 +1,7 @@
 package com.iky.dsmgr.feature.photos
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import coil3.ImageLoader
 import coil3.compose.LocalPlatformContext
@@ -16,16 +17,18 @@ import coil3.request.crossfade
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoSpace
+import kotlinx.coroutines.CancellationException
 import okio.Buffer
 
 data class PhotoThumbnailRequest(
+    val namespace: String,
     val space: PhotoSpace,
     val unitId: Long,
     val cacheKey: String,
     val size: String = "sm",
 ) {
     val stableKey: String
-        get() = "syno_photo_${space.name}_${unitId}_${size}_$cacheKey"
+        get() = "syno_photo_${namespace}_${space.name}_${unitId}_${size}_$cacheKey"
 }
 
 private class PhotoThumbnailKeyer : Keyer<PhotoThumbnailRequest> {
@@ -39,7 +42,7 @@ private class SynologyPhotoFetcher(
     private val diskCache: Lazy<DiskCache?>,
 ) : Fetcher {
 
-    override suspend fun fetch(): FetchResult? {
+    override suspend fun fetch(): FetchResult {
         val cache = diskCache.value
         val diskKey = data.stableKey
 
@@ -49,7 +52,7 @@ private class SynologyPhotoFetcher(
                 return SourceFetchResult(
                     source = ImageSource(
                         file = snapshot.data,
-                        fileSystem = options.fileSystem,
+                        fileSystem = cache.fileSystem,
                         diskCacheKey = diskKey,
                         closeable = snapshot,
                     ),
@@ -78,15 +81,24 @@ private class SynologyPhotoFetcher(
             primary
         }
 
-        val bytes = (resolved as? DsmResult.Success)?.data ?: return null
-        if (bytes.isEmpty()) return null
+        val bytes = when (resolved) {
+            is DsmResult.Success -> {
+                if (resolved.data.isEmpty()) {
+                    throw IllegalStateException("Empty thumbnail response for unit ${data.unitId}")
+                }
+                resolved.data
+            }
+            is DsmResult.Failure -> {
+                throw IllegalStateException("Failed to fetch thumbnail (${data.unitId}): ${resolved.error}")
+            }
+        }
 
         if (options.diskCachePolicy.writeEnabled && cache != null) {
             val editor = cache.openEditor(diskKey)
             if (editor != null) {
                 var committed = false
                 try {
-                    options.fileSystem.write(editor.data) {
+                    cache.fileSystem.write(editor.data) {
                         write(bytes)
                     }
                     val snapshot = editor.commitAndOpenSnapshot()
@@ -95,7 +107,7 @@ private class SynologyPhotoFetcher(
                         return SourceFetchResult(
                             source = ImageSource(
                                 file = snapshot.data,
-                                fileSystem = options.fileSystem,
+                                fileSystem = cache.fileSystem,
                                 diskCacheKey = diskKey,
                                 closeable = snapshot,
                             ),
@@ -103,7 +115,8 @@ private class SynologyPhotoFetcher(
                             dataSource = DataSource.NETWORK,
                         )
                     }
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
                     // Fall back to in-memory buffer if disk write fails.
                 } finally {
                     if (!committed) {
@@ -144,7 +157,7 @@ internal fun rememberPhotosImageLoader(
     photosRepository: PhotosRepository,
 ): ImageLoader {
     val platformContext = LocalPlatformContext.current
-    return remember(platformContext, photosRepository) {
+    val imageLoader = remember(platformContext, photosRepository) {
         ImageLoader.Builder(platformContext)
             .crossfade(true)
             .components {
@@ -153,4 +166,10 @@ internal fun rememberPhotosImageLoader(
             }
             .build()
     }
+    DisposableEffect(imageLoader) {
+        onDispose {
+            imageLoader.shutdown()
+        }
+    }
+    return imageLoader
 }
