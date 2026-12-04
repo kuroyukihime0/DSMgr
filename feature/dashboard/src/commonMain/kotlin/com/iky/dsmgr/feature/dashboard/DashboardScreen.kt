@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import kotlin.time.Duration.Companion.seconds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -124,8 +127,8 @@ fun DashboardScreen(
     val rxHistory = activeCache?.rxHistory?.takeIf { it.isNotEmpty() } ?: localRxHistory
     val txHistory = activeCache?.txHistory?.takeIf { it.isNotEmpty() } ?: localTxHistory
 
-    var isRefreshing by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var isRefreshing by remember(currentProfileId) { mutableStateOf(false) }
+    var errorText by remember(currentProfileId) { mutableStateOf<String?>(null) }
 
     suspend fun loadDashboard(includeProcesses: Boolean) {
         isRefreshing = true
@@ -157,9 +160,10 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(currentProfileId, selectedTab) {
-        val hasWarmData = activeCache?.snapshot != null &&
+        val hasFreshWarmData = activeCache?.snapshot != null &&
+            activeCache.updatedMark?.let { it.elapsedNow() < 3.seconds } == true &&
             (selectedTab != DashboardTab.MONITOR || activeCache.processes.isNotEmpty())
-        if (hasWarmData) {
+        if (hasFreshWarmData) {
             delay(3_000L)
         }
         while (isActive && session != null) {
@@ -172,7 +176,7 @@ fun DashboardScreen(
 
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
-    var revealEndpoint by remember { mutableStateOf(false) }
+    var revealEndpoint by remember(currentProfileId) { mutableStateOf(false) }
 
     DsmgrPageShell(
         title = s.dashTitle,
@@ -376,8 +380,41 @@ fun DashboardScreen(
                     }
 
                 if (snapshot == null) {
-                    UtilizationSkeletonCard()
-                    StorageSkeletonCard()
+                    if (errorText != null && !isRefreshing) {
+                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Refresh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = errorText.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) }
+                                    },
+                                ) {
+                                    Text(s.commonRefresh)
+                                }
+                            }
+                        }
+                    } else {
+                        val shimmerBrush = rememberDsmgrShimmerBrush()
+                        UtilizationSkeletonCard(shimmerBrush)
+                        StorageSkeletonCard(shimmerBrush)
+                    }
                 } else {
                     snapshot.utilization?.let { util ->
                         UtilizationCard(util, s)
@@ -716,8 +753,7 @@ private fun MetricProgressRow(
 }
 
 @Composable
-private fun UtilizationSkeletonCard() {
-    val brush = rememberDsmgrShimmerBrush()
+private fun UtilizationSkeletonCard(brush: Brush) {
     DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -754,8 +790,7 @@ private fun UtilizationSkeletonCard() {
 }
 
 @Composable
-private fun StorageSkeletonCard() {
-    val brush = rememberDsmgrShimmerBrush()
+private fun StorageSkeletonCard(brush: Brush) {
     DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),

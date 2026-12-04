@@ -57,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
+import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.data.coreDataModule
@@ -370,8 +373,19 @@ private fun ReleaseNotesContent(rawMarkdown: String) {
 }
 
 @Composable
-private fun RootRouter(authRepository: AuthRepository = koinInject()) {
+private fun RootRouter(
+    authRepository: AuthRepository = koinInject(),
+    dashboardRepository: DashboardRepository = koinInject(),
+    fileStationRepository: FileStationRepository = koinInject(),
+    photosRepository: PhotosRepository = koinInject(),
+) {
     val activeSession by authRepository.activeSession.collectAsState()
+    val sessionToken = activeSession?.let { "${it.profile.id}::${it.sid}" }
+    LaunchedEffect(sessionToken) {
+        dashboardRepository.clearSessionCache()
+        fileStationRepository.clearSessionCache()
+        photosRepository.clearSessionCache()
+    }
     var allowAutoConnect by remember { mutableStateOf(true) }
     if (activeSession == null) {
         AuthScreen(

@@ -16,27 +16,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
 fun rememberDsmgrShimmerBrush(): Brush {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f)
+    val highlightColor = if (isDark) {
+        lerp(baseColor, Color.White, 0.18f)
+    } else {
+        lerp(baseColor, Color.White, 0.72f)
+    }
+    val density = LocalDensity.current
+    val travelPx = with(density) { 520.dp.toPx() }
+    val bandWidthPx = with(density) { 180.dp.toPx() }
+    val bandHeightPx = with(density) { 120.dp.toPx() }
     val transition = rememberInfiniteTransition(label = "dsmgrShimmer")
     val translate by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 900f,
+        targetValue = travelPx,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "shimmerOffset",
     )
     return Brush.linearGradient(
         colors = listOf(baseColor, highlightColor, baseColor),
-        start = Offset(translate - 320f, 0f),
-        end = Offset(translate, 220f),
+        start = Offset(translate - bandWidthPx, 0f),
+        end = Offset(translate, bandHeightPx),
     )
 }
 
