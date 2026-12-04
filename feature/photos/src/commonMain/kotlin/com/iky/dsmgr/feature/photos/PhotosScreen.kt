@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,6 +119,41 @@ fun PhotosScreen(
     var isDownloadingOriginal by remember { mutableStateOf(false) }
     var viewerFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
+    val foldersGridState = rememberLazyGridState()
+    val albumsGridState = rememberLazyGridState()
+    val folderScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    var savedAlbumsScroll by remember { mutableStateOf(0 to 0) }
+    var pendingFolderRestoreKey by remember { mutableStateOf<String?>(null) }
+    var pendingAlbumGridRestore by remember { mutableStateOf(false) }
+
+    fun currentFolderScrollKey(): String = "${activeTab.name}_${currentFolder?.id ?: 0L}"
+
+    fun openFolder(folder: PhotoFolder) {
+        folderScrollPositions[currentFolderScrollKey()] =
+            foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
+        pendingFolderRestoreKey = "${activeTab.name}_${folder.id}"
+        folderStack = folderStack + folder
+    }
+
+    fun popFolder() {
+        if (folderStack.isEmpty()) return
+        folderScrollPositions[currentFolderScrollKey()] =
+            foldersGridState.firstVisibleItemIndex to foldersGridState.firstVisibleItemScrollOffset
+        val parent = folderStack.dropLast(1)
+        pendingFolderRestoreKey = "${activeTab.name}_${parent.lastOrNull()?.id ?: 0L}"
+        folderStack = parent
+    }
+
+    fun openAlbum(album: PhotoAlbum) {
+        savedAlbumsScroll = albumsGridState.firstVisibleItemIndex to albumsGridState.firstVisibleItemScrollOffset
+        selectedAlbum = album
+    }
+
+    fun closeAlbum() {
+        pendingAlbumGridRestore = true
+        selectedAlbum = null
+    }
+
     backHandler(
         viewingItemIndex != null || folderStack.isNotEmpty() || selectedAlbum != null,
     ) {
@@ -128,8 +164,8 @@ fun PhotosScreen(
                     viewerFeedback = null
                 }
             }
-            folderStack.isNotEmpty() -> folderStack = folderStack.dropLast(1)
-            selectedAlbum != null -> selectedAlbum = null
+            folderStack.isNotEmpty() -> popFolder()
+            selectedAlbum != null -> closeAlbum()
         }
     }
 
@@ -305,6 +341,24 @@ fun PhotosScreen(
         }
     }
 
+    LaunchedEffect(activeTab, viewMode, currentFolder?.id, folders.size, items.size, isLoading) {
+        if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
+            val key = currentFolderScrollKey()
+            if (pendingFolderRestoreKey == key && (!isLoading || folders.isNotEmpty() || items.isNotEmpty())) {
+                val saved = folderScrollPositions[key]
+                foldersGridState.scrollToItem(saved?.first ?: 0, saved?.second ?: 0)
+                pendingFolderRestoreKey = null
+            }
+        }
+    }
+
+    LaunchedEffect(activeTab, selectedAlbum?.id, albums.size, isLoading) {
+        if (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && pendingAlbumGridRestore && albums.isNotEmpty()) {
+            albumsGridState.scrollToItem(savedAlbumsScroll.first, savedAlbumsScroll.second)
+            pendingAlbumGridRestore = false
+        }
+    }
+
     val subtitle = when {
         activeTab == PhotosTab.ALBUMS && selectedAlbum != null -> selectedAlbum?.name ?: s.photosSubtitle
         activeTab == PhotosTab.ALBUMS -> s.photosItemCount(albums.size)
@@ -402,13 +456,13 @@ fun PhotosScreen(
                 SlimBreadcrumbStrip(
                     backLabel = s.photosBackToParent,
                     trail = folderStack.joinToString(" / ") { it.name },
-                    onBack = { folderStack = folderStack.dropLast(1) },
+                    onBack = { popFolder() },
                 )
             } else if (activeTab == PhotosTab.ALBUMS && selectedAlbum != null) {
                 SlimBreadcrumbStrip(
                     backLabel = s.photosBackToAlbums,
                     trail = selectedAlbum?.name.orEmpty(),
-                    onBack = { selectedAlbum = null },
+                    onBack = { closeAlbum() },
                 )
             }
 
@@ -447,6 +501,7 @@ fun PhotosScreen(
                             )
                         } else {
                             LazyVerticalGrid(
+                                state = albumsGridState,
                                 columns = GridCells.Adaptive(minSize = 156.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -459,7 +514,7 @@ fun PhotosScreen(
                                         countLabel = s.photosItemCount(album.itemCount),
                                         cacheNamespace = cacheNamespace,
                                         imageLoader = imageLoader,
-                                        onClick = { selectedAlbum = album },
+                                        onClick = { openAlbum(album) },
                                     )
                                 }
                             }
@@ -476,6 +531,7 @@ fun PhotosScreen(
                             )
                         } else {
                             LazyVerticalGrid(
+                                state = foldersGridState,
                                 columns = GridCells.Adaptive(minSize = 124.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -488,7 +544,7 @@ fun PhotosScreen(
                                         cacheNamespace = cacheNamespace,
                                         photosRepository = photosRepository,
                                         imageLoader = imageLoader,
-                                        onClick = { folderStack = folderStack + folder },
+                                        onClick = { openFolder(folder) },
                                     )
                                 }
                                 items(items, key = { "item_${it.space}_${it.id}" }) { photo ->

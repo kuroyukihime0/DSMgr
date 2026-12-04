@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,7 +61,9 @@ import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
+import com.iky.dsmgr.core.ui.components.DsmgrShimmerBlock
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
+import com.iky.dsmgr.core.ui.components.rememberDsmgrShimmerBrush
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -372,18 +375,23 @@ fun DashboardScreen(
                         }
                     }
 
-                snapshot?.utilization?.let { util ->
-                    UtilizationCard(util, s)
-                }
+                if (snapshot == null) {
+                    UtilizationSkeletonCard()
+                    StorageSkeletonCard()
+                } else {
+                    snapshot.utilization?.let { util ->
+                        UtilizationCard(util, s)
+                    }
 
-                val volumes = snapshot?.volumes.orEmpty()
-                if (volumes.isNotEmpty()) {
-                    StorageCard(volumes, s)
-                }
+                    val volumes = snapshot.volumes
+                    if (volumes.isNotEmpty()) {
+                        StorageCard(volumes, s)
+                    }
 
-                val connections = snapshot?.connections.orEmpty()
-                if (connections.isNotEmpty()) {
-                    ConnectionsCard(connections, s)
+                    val connections = snapshot.connections
+                    if (connections.isNotEmpty()) {
+                        ConnectionsCard(connections, s)
+                    }
                 }
 
                 session?.capabilities?.let { caps ->
@@ -704,6 +712,75 @@ private fun MetricProgressRow(
             progress = progress.coerceIn(0f, 1f),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun UtilizationSkeletonCard() {
+    val brush = rememberDsmgrShimmerBrush()
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.size(20.dp), brush = brush, cornerRadius = 6.dp)
+                DsmgrShimmerBlock(modifier = Modifier.width(88.dp).height(18.dp), brush = brush)
+            }
+            repeat(2) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        DsmgrShimmerBlock(modifier = Modifier.width(72.dp).height(13.dp), brush = brush)
+                        DsmgrShimmerBlock(modifier = Modifier.width(56.dp).height(13.dp), brush = brush)
+                    }
+                    DsmgrShimmerBlock(modifier = Modifier.fillMaxWidth().height(8.dp), brush = brush, cornerRadius = 4.dp)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.width(108.dp).height(12.dp), brush = brush)
+                DsmgrShimmerBlock(modifier = Modifier.width(108.dp).height(12.dp), brush = brush)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageSkeletonCard() {
+    val brush = rememberDsmgrShimmerBrush()
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.size(20.dp), brush = brush, cornerRadius = 6.dp)
+                DsmgrShimmerBlock(modifier = Modifier.width(84.dp).height(18.dp), brush = brush)
+            }
+            repeat(2) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        DsmgrShimmerBlock(modifier = Modifier.width(130.dp).height(13.dp), brush = brush)
+                        DsmgrShimmerBlock(modifier = Modifier.width(90.dp).height(13.dp), brush = brush)
+                    }
+                    DsmgrShimmerBlock(modifier = Modifier.fillMaxWidth().height(8.dp), brush = brush, cornerRadius = 4.dp)
+                }
+            }
+        }
     }
 }
 
