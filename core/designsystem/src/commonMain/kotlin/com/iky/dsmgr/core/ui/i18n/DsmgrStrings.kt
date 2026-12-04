@@ -301,6 +301,11 @@ interface DsmgrStrings {
     val settingsPowerFailed: (String) -> String
     val settingsConfirmExecute: String
     val settingsLogout: String
+    val settingsCacheTitle: String
+    val settingsCacheCalculating: String
+    val settingsCacheClearBtn: String
+    val settingsCacheClearing: String
+    val settingsCacheCleared: String
 
     // App Update
     val updateSectionTitle: String
