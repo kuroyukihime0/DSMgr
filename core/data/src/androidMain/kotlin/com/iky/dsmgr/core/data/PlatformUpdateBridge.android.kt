@@ -18,6 +18,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+
+private val activeAndroidUpdatePaths: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+internal fun protectedAndroidUpdatePaths(): Set<String> = activeAndroidUpdatePaths.toSet()
 
 actual fun currentPlatform(): AppPlatform = AppPlatform.ANDROID
 
@@ -51,6 +56,10 @@ actual suspend fun downloadAndInstallUpdate(
     val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
     val partFile = File(updatesDir, "$safeName.part")
     val apkFile = File(updatesDir, safeName)
+    val protectedPartPath = runCatching { partFile.canonicalPath }.getOrDefault(partFile.absolutePath)
+    val protectedApkPath = runCatching { apkFile.canonicalPath }.getOrDefault(apkFile.absolutePath)
+    activeAndroidUpdatePaths.add(protectedPartPath)
+    activeAndroidUpdatePaths.add(protectedApkPath)
 
     try {
         httpClient.prepareGet(downloadUrl) {
@@ -112,5 +121,8 @@ actual suspend fun downloadAndInstallUpdate(
         runCatching { partFile.delete() }
         if (t is CancellationException) throw t
         Result.failure(t)
+    } finally {
+        activeAndroidUpdatePaths.remove(protectedPartPath)
+        activeAndroidUpdatePaths.remove(protectedApkPath)
     }
 }

@@ -14,6 +14,7 @@ import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.request.crossfade
+import com.iky.dsmgr.core.data.AppCacheManager
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoSpace
@@ -191,6 +192,10 @@ private object PhotosImageLoaderHolder {
             .build()
         cachedRepo = photosRepository
         cachedLoader = created
+        AppCacheManager.registerPhotosCacheClearHook {
+            created.memoryCache?.clear()
+            created.diskCache?.clear()
+        }
         return created
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,8 +46,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.iky.dsmgr.core.data.AppCacheManager
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.model.AppLanguage
@@ -80,6 +83,7 @@ fun SettingsScreen(
     dashboardRepository: DashboardRepository = koinInject(),
     preferencesRepository: PreferencesRepository = koinInject(),
     updateRepository: UpdateRepository = koinInject(),
+    photosRepository: PhotosRepository = koinInject(),
 ) {
     val s = strings
     val palette = dsmgrColors
@@ -103,6 +107,13 @@ fun SettingsScreen(
     var otpTargetProfile by remember { mutableStateOf<NasProfile?>(null) }
     var otpInput by remember { mutableStateOf("") }
     var revealEndpoints by remember { mutableStateOf(false) }
+    var cacheSizeBytes by remember { mutableStateOf<Long?>(null) }
+    var isClearingCache by remember { mutableStateOf(false) }
+    var showCacheClearedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheSizeBytes = AppCacheManager.calculateCacheSizeBytes()
+    }
 
     fun switchToProfile(profile: NasProfile, otpCode: String? = null) {
         if (switchingProfileId != null) return
@@ -373,6 +384,81 @@ fun SettingsScreen(
                                 label = { Text(s.languageLabel(lang)) },
                                 shape = RoundedCornerShape(14.dp),
                             )
+                        }
+                    }
+                }
+            }
+
+            // Local cache card
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DsmgrSectionLabel(s.settingsCacheTitle)
+                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = s.settingsCacheTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = when {
+                                        isClearingCache -> s.settingsCacheClearing
+                                        cacheSizeBytes != null -> formatCacheSize(cacheSizeBytes!!)
+                                        else -> s.settingsCacheCalculating
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                enabled = !isClearingCache && cacheSizeBytes != null,
+                                shape = RoundedCornerShape(14.dp),
+                                onClick = {
+                                    if (isClearingCache) return@OutlinedButton
+                                    scope.launch {
+                                        isClearingCache = true
+                                        showCacheClearedFeedback = false
+                                        try {
+                                            cacheSizeBytes = AppCacheManager.clearAllCaches(photosRepository)
+                                            showCacheClearedFeedback = true
+                                        } finally {
+                                            isClearingCache = false
+                                        }
+                                    }
+                                },
+                            ) {
+                                if (isClearingCache) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text(s.settingsCacheClearBtn)
+                                }
+                            }
+                        }
+                        if (showCacheClearedFeedback) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = s.settingsCacheCleared,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -663,4 +749,18 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+private fun formatCacheSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes / 1024.0
+    var unitIdx = 0
+    while (unitIdx < units.lastIndex && kotlin.math.round(value * 10.0) / 10.0 >= 1024.0) {
+        value /= 1024.0
+        unitIdx++
+    }
+    val rounded = kotlin.math.round(value * 10.0) / 10.0
+    return "$rounded ${units[unitIdx]}"
 }
