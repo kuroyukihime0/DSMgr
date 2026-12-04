@@ -88,6 +88,7 @@ fun ControlPanelScreen(
     var users by remember { mutableStateOf<List<DsmUserInfo>>(emptyList()) }
     var sshEnabled by remember { mutableStateOf(false) }
     var sshPortText by remember { mutableStateOf("22") }
+    var telnetEnabled by remember { mutableStateOf(false) }
 
     suspend fun loadTab(tab: ControlPanelTab) {
         val seq = ++tabRequestSeq
@@ -131,6 +132,7 @@ fun ControlPanelScreen(
                     is DsmResult.Success -> if (seq == tabRequestSeq) {
                         sshEnabled = res.data.enabled
                         sshPortText = res.data.port.toString()
+                        telnetEnabled = res.data.enableTelnet
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
@@ -506,7 +508,7 @@ fun ControlPanelScreen(
                                             scope.launch {
                                                 isSavingSsh = true
                                                 try {
-                                                    when (val res = repository.setSshSettings(sshEnabled, port)) {
+                                                    when (val res = repository.setSshSettings(sshEnabled, port, telnetEnabled)) {
                                                         is DsmResult.Success -> {
                                                             errorText = null
                                                             statusMessage = s.cpSshSaved

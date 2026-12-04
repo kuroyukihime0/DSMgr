@@ -720,7 +720,11 @@ private fun TabContent(
             },
         )
         MainTab.OpsHub -> OpsHubScreen(onOpenTool = onSelectTab)
-        MainTab.Photos -> PhotosScreen()
+        MainTab.Photos -> PhotosScreen(
+            backHandler = { enabled, onBack ->
+                PlatformBackHandler(enabled = enabled, onBack = onBack)
+            },
+        )
         MainTab.Docker -> DockerScreen()
         MainTab.Downloads -> DownloadStationScreen()
         MainTab.Storage -> StorageScreen()
