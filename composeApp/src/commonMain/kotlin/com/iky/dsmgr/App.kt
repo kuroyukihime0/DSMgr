@@ -695,6 +695,7 @@ private fun TabContent(
         MainTab.Dashboard -> DashboardScreen(
             onOpenQuickTool = { tool ->
                 val target = when (tool) {
+                    DashboardQuickTool.FILES -> MainTab.Files
                     DashboardQuickTool.DOCKER -> MainTab.Docker
                     DashboardQuickTool.DOWNLOADS -> MainTab.Downloads
                     DashboardQuickTool.STORAGE -> MainTab.Storage
