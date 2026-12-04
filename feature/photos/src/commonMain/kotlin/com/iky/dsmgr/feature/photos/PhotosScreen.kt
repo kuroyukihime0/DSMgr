@@ -319,6 +319,9 @@ fun PhotosScreen(
             activeTab == PhotosTab.ALBUMS && selectedAlbum == null -> {
                 val cached = photosRepository.getCachedAlbums()
                 if (cached != null) {
+                    reloadSeq++
+                    isLoading = false
+                    isLoadingMore = false
                     albums = cached.distinctBy { it.id }
                     loadedAlbums = true
                     errorText = null
@@ -332,6 +335,9 @@ fun PhotosScreen(
                 val cachedFolders = photosRepository.getCachedFolders(space, parentId)
                 val cachedItems = photosRepository.getCachedItems(space, albumId = null, folderId = parentId ?: 0L)
                 if (cachedFolders != null && cachedItems != null) {
+                    reloadSeq++
+                    isLoading = false
+                    isLoadingMore = false
                     folders = cachedFolders.distinctBy { it.id }
                     items = cachedItems.distinctBy { it.id }
                     hasMore = cachedItems.size >= PAGE_SIZE
@@ -345,6 +351,9 @@ fun PhotosScreen(
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
                 val cachedItems = photosRepository.getCachedItems(space, albumId = albumId, folderId = null)
                 if (cachedItems != null) {
+                    reloadSeq++
+                    isLoading = false
+                    isLoadingMore = false
                     folders = emptyList()
                     items = cachedItems.distinctBy { it.id }
                     hasMore = cachedItems.size >= PAGE_SIZE

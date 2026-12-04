@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -213,7 +213,7 @@ fun PackagesScreen(
                             contentPadding = PaddingValues(bottom = bottomDockPadding),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(filtered, key = { it.id }) { pkg ->
+                            itemsIndexed(filtered, key = { idx, it -> "${it.id}_$idx" }) { _, pkg ->
                                 PackageCard(
                                     pkg = pkg,
                                     s = s,

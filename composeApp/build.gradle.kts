@@ -79,8 +79,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 15
-        versionName = "0.5.3"
+        versionCode = providers.gradleProperty("dsmgr.versionCode").get().toInt()
+        versionName = providers.gradleProperty("dsmgr.versionName").get()
     }
 
     packaging {
@@ -119,13 +119,15 @@ dependencies {
 }
 
 compose.desktop {
+    val dsmgrVersionName = providers.gradleProperty("dsmgr.versionName").get()
     application {
         mainClass = "com.iky.dsmgr.MainKt"
+        jvmArgs("-Ddsmgr.app.version=$dsmgrVersionName")
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.5.2"
+            packageVersion = dsmgrVersionName
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(

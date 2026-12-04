@@ -58,7 +58,12 @@ class DashboardApi(
         val compoundResult = client.executeCompound(requests = requests, mode = "parallel", stopWhenError = false)
         return when (compoundResult) {
             is DsmResult.Failure -> compoundResult
-            is DsmResult.Success -> DsmResult.Success(parseSnapshot(compoundResult.data))
+            is DsmResult.Success -> runCatching {
+                parseSnapshot(compoundResult.data)
+            }.fold(
+                onSuccess = { DsmResult.Success(it) },
+                onFailure = { DsmResult.Failure(DsmError.Network(it.message ?: "Failed to parse dashboard", it)) },
+            )
         }
     }
 
@@ -107,6 +112,7 @@ class DashboardApi(
                             temperature = dto.temperature,
                             temperatureWarn = dto.temperatureWarn,
                             uptimeSeconds = dto.uptime,
+                            hostname = dto.hostname?.takeIf { it.isNotBlank() },
                         )
                     }
                 }
@@ -136,12 +142,12 @@ class DashboardApi(
     }
 
     private fun parseUtilization(obj: JsonObject): SystemUtilization {
-        val cpu = obj["cpu"]?.jsonObject
+        val cpu = obj["cpu"] as? JsonObject
         val userLoad = cpu?.intValue("user_load") ?: 0
         val systemLoad = cpu?.intValue("system_load") ?: 0
         val totalCpu = (userLoad + systemLoad).coerceIn(0, 100)
 
-        val mem = obj["memory"]?.jsonObject
+        val mem = obj["memory"] as? JsonObject
         val memUsage = mem?.intValue("real_usage") ?: 0
         val memTotal = mem?.longValue("memory_size") ?: 0L
         val memUsed = if (memTotal > 0) (memTotal * memUsage) / 100L else 0L

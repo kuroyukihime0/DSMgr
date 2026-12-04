@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -221,7 +221,7 @@ fun DownloadStationScreen(
                             contentPadding = PaddingValues(bottom = bottomDockPadding),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(filtered, key = { it.id }) { task ->
+                            itemsIndexed(filtered, key = { idx, it -> "${it.id}_$idx" }) { _, task ->
                                 DownloadTaskCard(
                                     task = task,
                                     s = s,
