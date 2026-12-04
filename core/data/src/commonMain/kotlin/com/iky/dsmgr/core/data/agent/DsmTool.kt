@@ -10,6 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 data class DsmToolResult(
@@ -132,6 +133,17 @@ internal fun JsonObject.intOrNull(key: String): Int? {
     val dbl = prim.doubleOrNull ?: return null
     return if (dbl.isFinite() && dbl % 1.0 == 0.0 && dbl in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) {
         dbl.toInt()
+    } else {
+        null
+    }
+}
+
+internal fun JsonObject.longOrNull(key: String): Long? {
+    val prim = this[key] as? JsonPrimitive ?: return null
+    prim.longOrNull?.let { return it }
+    val dbl = prim.doubleOrNull ?: return null
+    return if (dbl.isFinite() && dbl % 1.0 == 0.0 && dbl in Long.MIN_VALUE.toDouble()..Long.MAX_VALUE.toDouble()) {
+        dbl.toLong()
     } else {
         null
     }
