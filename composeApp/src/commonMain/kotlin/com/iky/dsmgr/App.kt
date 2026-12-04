@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.iky.dsmgr.agent.AgentOverlayScreen
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.UpdateRepository
@@ -65,6 +66,7 @@ import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.UpdateInstallState
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrListRow
+import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.FullScreenOverlayState
 import com.iky.dsmgr.core.ui.components.LocalFullScreenOverlay
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
@@ -399,6 +401,17 @@ private fun AdaptiveMainShell(sessionKey: String) {
     var selectedTabName by rememberSaveable { mutableStateOf(MainTab.Dashboard.name) }
     var lastRootTabName by rememberSaveable { mutableStateOf(MainTab.OpsHub.name) }
     var showToolSwitcher by remember { mutableStateOf(false) }
+    var showAgentOverlay by remember { mutableStateOf(false) }
+    var agentInitialPrompt by remember { mutableStateOf<String?>(null) }
+
+    val openAgent: (String?) -> Unit = { prompt ->
+        agentInitialPrompt = prompt
+        showAgentOverlay = true
+    }
+
+    PlatformBackHandler(enabled = showAgentOverlay) {
+        showAgentOverlay = false
+    }
 
     val selectedTab = runCatching { MainTab.valueOf(selectedTabName) }.getOrDefault(MainTab.Dashboard)
     val lastRootTab = runCatching { MainTab.valueOf(lastRootTabName) }.getOrDefault(MainTab.OpsHub)
@@ -469,6 +482,18 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                 },
                             )
                         }
+                        NavigationRailItem(
+                            selected = showAgentOverlay,
+                            onClick = { openAgent(null) },
+                            icon = { Icon(DsmgrIcons.Bolt, contentDescription = "AI 助手") },
+                            label = {
+                                Text(
+                                    text = "AI 助手",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
                     }
                     VerticalDivider(thickness = 1.dp, color = palette.cardBorder)
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
@@ -476,6 +501,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
                             TabContent(
                                 tab = effectiveDesktopTab,
                                 onSelectTab = selectTab,
+                                onOpenAgent = openAgent,
                             )
                         }
                     }
@@ -510,6 +536,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                         TabContent(
                                             tab = selectedTab,
                                             onSelectTab = selectTab,
+                                            onOpenAgent = openAgent,
                                         )
                                     }
                                 }
@@ -520,6 +547,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                     TabContent(
                                         tab = selectedTab,
                                         onSelectTab = selectTab,
+                                        onOpenAgent = openAgent,
                                     )
                                 }
                             }
@@ -581,6 +609,15 @@ private fun AdaptiveMainShell(sessionKey: String) {
                     }
                 }
             }
+        }
+    }
+    if (showAgentOverlay) {
+        FullScreenOverlay {
+            AgentOverlayScreen(
+                initialPrompt = agentInitialPrompt,
+                onInitialPromptConsumed = { agentInitialPrompt = null },
+                onDismiss = { showAgentOverlay = false },
+            )
         }
     }
 }
@@ -726,6 +763,7 @@ private fun FloatingBottomDock(
 private fun TabContent(
     tab: MainTab,
     onSelectTab: (MainTab) -> Unit,
+    onOpenAgent: (String?) -> Unit,
 ) {
     when (tab) {
         MainTab.Dashboard -> DashboardScreen(
@@ -743,19 +781,24 @@ private fun TabContent(
                 }
                 onSelectTab(target)
             },
+            onOpenAiAssistant = { onOpenAgent(null) },
         )
         MainTab.Files -> FilesScreen(
             backHandler = { enabled, onBack ->
                 PlatformBackHandler(enabled = enabled, onBack = onBack)
             },
         )
-        MainTab.OpsHub -> OpsHubScreen(onOpenTool = onSelectTab)
+        MainTab.OpsHub -> OpsHubScreen(
+            onOpenTool = onSelectTab,
+            onOpenAiAssistant = { onOpenAgent(null) },
+        )
         MainTab.Photos -> PhotosScreen(
             backHandler = { enabled, onBack ->
                 PlatformBackHandler(enabled = enabled, onBack = onBack)
             },
         )
         MainTab.Docker -> DockerScreen(
+            onAskAi = { prompt -> onOpenAgent(prompt) },
             backHandler = { enabled, onBack ->
                 PlatformBackHandler(enabled = enabled, onBack = onBack)
             },
