@@ -407,11 +407,13 @@ internal class PreviewPreferencesRepository : PreferencesRepository {
     override val language = MutableStateFlow(AppLanguage.ZH_HANS)
     override val autoCheckUpdates = MutableStateFlow(true)
     override val defaultProfileId = MutableStateFlow<String?>(PreviewMockData.homeNas.id)
+    override val photosViewMode = MutableStateFlow("ALL")
 
     override fun setThemeMode(mode: AppThemeMode) { themeMode.value = mode }
     override fun setLanguage(language: AppLanguage) { this.language.value = language }
     override fun setAutoCheckUpdates(enabled: Boolean) { autoCheckUpdates.value = enabled }
     override fun setDefaultProfileId(profileId: String?) { defaultProfileId.value = profileId }
+    override fun setPhotosViewMode(mode: String) { photosViewMode.value = mode }
     override fun getLastUpdateCheckEpochMs() = 0L
     override fun setLastUpdateCheckEpochMs(epochMs: Long) = Unit
     override fun getIgnoredUpdateVersion(): String? = null

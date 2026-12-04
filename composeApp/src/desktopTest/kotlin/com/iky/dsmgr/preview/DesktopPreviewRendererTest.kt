@@ -128,6 +128,7 @@ class DesktopPreviewRendererTest {
         renderPng(File(outDir, "06_photos.png"), 390, 844, darkTheme = false, isCompact = true, settleFrames = 8, sleepMs = 40L) {
             PhotosScreen(
                 photosRepository = remember { MockPhotosRepo() },
+                preferencesRepository = remember { MockPrefsRepo() },
             )
         }
         renderPng(File(outDir, "07_docker.png"), 390, 844, darkTheme = false, isCompact = true) {
@@ -434,10 +435,12 @@ private class MockPrefsRepo : PreferencesRepository {
     override val language = MutableStateFlow(AppLanguage.ZH_HANS)
     override val autoCheckUpdates = MutableStateFlow(true)
     override val defaultProfileId = MutableStateFlow<String?>(DesktopMockData.homeNas.id)
+    override val photosViewMode = MutableStateFlow("ALL")
     override fun setThemeMode(mode: AppThemeMode) { themeMode.value = mode }
     override fun setLanguage(language: AppLanguage) { this.language.value = language }
     override fun setAutoCheckUpdates(enabled: Boolean) { autoCheckUpdates.value = enabled }
     override fun setDefaultProfileId(profileId: String?) { defaultProfileId.value = profileId }
+    override fun setPhotosViewMode(mode: String) { photosViewMode.value = mode }
     override fun getLastUpdateCheckEpochMs() = 0L
     override fun setLastUpdateCheckEpochMs(epochMs: Long) = Unit
     override fun getIgnoredUpdateVersion(): String? = null
