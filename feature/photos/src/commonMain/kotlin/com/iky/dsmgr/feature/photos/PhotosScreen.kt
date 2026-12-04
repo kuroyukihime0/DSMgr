@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
@@ -80,6 +82,7 @@ private const val PAGE_SIZE = 60
 fun PhotosScreen(
     modifier: Modifier = Modifier,
     photosRepository: PhotosRepository = koinInject(),
+    preferencesRepository: PreferencesRepository = koinInject(),
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val s = strings
@@ -93,7 +96,7 @@ fun PhotosScreen(
     var activeTabName by rememberSaveable { mutableStateOf(PhotosTab.PERSONAL.name) }
     val activeTab = runCatching { PhotosTab.valueOf(activeTabName) }.getOrDefault(PhotosTab.PERSONAL)
 
-    var viewModeName by rememberSaveable { mutableStateOf(PhotosViewMode.ALL.name) }
+    val viewModeName by preferencesRepository.photosViewMode.collectAsState()
     val viewMode = runCatching { PhotosViewMode.valueOf(viewModeName) }.getOrDefault(PhotosViewMode.ALL)
 
     var selectedAlbum by remember { mutableStateOf<PhotoAlbum?>(null) }
@@ -272,9 +275,9 @@ fun PhotosScreen(
 
     val toggleViewMode: () -> Unit = {
         if (viewMode == PhotosViewMode.ALL) {
-            viewModeName = PhotosViewMode.FOLDERS.name
+            preferencesRepository.setPhotosViewMode(PhotosViewMode.FOLDERS.name)
         } else {
-            viewModeName = PhotosViewMode.ALL.name
+            preferencesRepository.setPhotosViewMode(PhotosViewMode.ALL.name)
             folderStack = emptyList()
         }
     }

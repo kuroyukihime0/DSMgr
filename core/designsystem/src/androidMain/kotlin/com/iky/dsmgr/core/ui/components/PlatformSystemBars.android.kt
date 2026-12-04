@@ -15,16 +15,16 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-actual fun PlatformDarkSystemBarsEffect() {
+actual fun PlatformDarkSystemBarsEffect(darkBackground: Boolean) {
     val view = LocalView.current
-    DisposableEffect(view) {
+    DisposableEffect(view, darkBackground) {
         val window = view.context.findActivity()?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         val prevLightStatus = controller?.isAppearanceLightStatusBars
         val prevLightNav = controller?.isAppearanceLightNavigationBars
         if (controller != null) {
-            controller.isAppearanceLightStatusBars = false
-            controller.isAppearanceLightNavigationBars = false
+            controller.isAppearanceLightStatusBars = !darkBackground
+            controller.isAppearanceLightNavigationBars = !darkBackground
         }
         onDispose {
             if (controller != null) {

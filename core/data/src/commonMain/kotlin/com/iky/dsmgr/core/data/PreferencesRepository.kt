@@ -13,10 +13,12 @@ interface PreferencesRepository {
     val language: StateFlow<AppLanguage>
     val autoCheckUpdates: StateFlow<Boolean>
     val defaultProfileId: StateFlow<String?>
+    val photosViewMode: StateFlow<String>
     fun setThemeMode(mode: AppThemeMode)
     fun setLanguage(language: AppLanguage)
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setDefaultProfileId(profileId: String?)
+    fun setPhotosViewMode(mode: String)
     fun getLastUpdateCheckEpochMs(): Long
     fun setLastUpdateCheckEpochMs(epochMs: Long)
     fun getIgnoredUpdateVersion(): String?
@@ -39,6 +41,9 @@ class DefaultPreferencesRepository(
 
     private val _defaultProfileId = MutableStateFlow(loadDefaultProfileId())
     override val defaultProfileId: StateFlow<String?> = _defaultProfileId.asStateFlow()
+
+    private val _photosViewMode = MutableStateFlow(loadPhotosViewMode())
+    override val photosViewMode: StateFlow<String> = _photosViewMode.asStateFlow()
 
     override fun setThemeMode(mode: AppThemeMode) {
         store.putString(KEY_THEME_MODE, mode.name)
@@ -63,6 +68,12 @@ class DefaultPreferencesRepository(
             store.putString(KEY_DEFAULT_PROFILE_ID, profileId)
             _defaultProfileId.value = profileId
         }
+    }
+
+    override fun setPhotosViewMode(mode: String) {
+        val clean = mode.ifBlank { "ALL" }
+        store.putString(KEY_PHOTOS_VIEW_MODE, clean)
+        _photosViewMode.value = clean
     }
 
     override fun getLastUpdateCheckEpochMs(): Long =
@@ -110,11 +121,15 @@ class DefaultPreferencesRepository(
     private fun loadDefaultProfileId(): String? =
         store.getString(KEY_DEFAULT_PROFILE_ID)?.takeIf { it.isNotBlank() }
 
+    private fun loadPhotosViewMode(): String =
+        store.getString(KEY_PHOTOS_VIEW_MODE)?.takeIf { it.isNotBlank() } ?: "ALL"
+
     companion object {
         private const val KEY_THEME_MODE = "app_theme_mode_v1"
         private const val KEY_LANGUAGE = "app_language_v1"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_v1"
         private const val KEY_DEFAULT_PROFILE_ID = "default_profile_id_v1"
+        private const val KEY_PHOTOS_VIEW_MODE = "photos_view_mode_v1"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
         private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version_v1"
         private const val KEY_UPDATE_ETAG = "update_etag_v1"

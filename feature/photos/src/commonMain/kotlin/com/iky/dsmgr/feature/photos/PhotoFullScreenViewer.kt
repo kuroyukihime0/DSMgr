@@ -1,6 +1,7 @@
 package com.iky.dsmgr.feature.photos
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -27,11 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -92,6 +92,22 @@ internal fun PhotoFullScreenViewer(
 
     var showChrome by remember { mutableStateOf(true) }
     var currentPageZoomed by remember { mutableStateOf(false) }
+
+    // Follow app light/dark theme when chrome is visible; fade to pure black when immersive chrome is hidden
+    val isAppDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val useDarkSurface = isAppDark || !showChrome
+    val canvasColor by animateColorAsState(
+        targetValue = if (useDarkSurface) Color.Black else Color.White,
+        label = "viewerCanvas",
+    )
+
+    val chromeInk = if (isAppDark) Color.White else Color(0xFF0F172A)
+    val chromeSubInk = if (isAppDark) Color.White.copy(alpha = 0.72f) else Color(0xFF475569)
+    val buttonBg = if (isAppDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    val pillBg = if (isAppDark) Color.Black.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.88f)
+    val pillBorder = if (isAppDark) Color.White.copy(alpha = 0.28f) else Color(0xFF0F172A).copy(alpha = 0.14f)
+    val scrimColor = if (isAppDark) Color.Black else Color.White
+    val accentColor = if (isAppDark) Color.White else MaterialTheme.colorScheme.primary
 
     // Per-photo loaded original image bytes (cleared when viewer closes)
     val originalBytesMap = remember { mutableStateMapOf<String, ByteArray>() }
@@ -138,7 +154,6 @@ internal fun PhotoFullScreenViewer(
                 ) {
                     is DsmResult.Success -> {
                         if (res.data.isNotEmpty()) {
-                            // Keep at most 3 full-res originals in memory to avoid OOM on mobile
                             if (originalBytesMap.size >= 3) {
                                 val oldest = originalBytesMap.keys.firstOrNull { it != key }
                                 if (oldest != null) originalBytesMap.remove(oldest)
@@ -162,11 +177,11 @@ internal fun PhotoFullScreenViewer(
     }
 
     FullScreenOverlay {
-        PlatformDarkSystemBarsEffect()
+        PlatformDarkSystemBarsEffect(darkBackground = useDarkSurface)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black),
+                .background(canvasColor),
         ) {
             HorizontalPager(
                 state = pagerState,
@@ -180,6 +195,8 @@ internal fun PhotoFullScreenViewer(
                     cacheNamespace = cacheNamespace,
                     imageLoader = imageLoader,
                     originalBytes = originalBytesMap[pageKey],
+                    spinnerColor = if (useDarkSurface) Color.White else MaterialTheme.colorScheme.primary,
+                    placeholderTint = if (useDarkSurface) Color.White.copy(alpha = 0.55f) else Color(0xFF64748B),
                     isActivePage = page == pagerState.currentPage,
                     onTap = { showChrome = !showChrome },
                     onZoomStateChanged = { zoomed ->
@@ -203,55 +220,66 @@ internal fun PhotoFullScreenViewer(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.72f),
-                                    Color.Black.copy(alpha = 0.25f),
+                                    scrimColor.copy(alpha = if (isAppDark) 0.78f else 0.94f),
+                                    scrimColor.copy(alpha = if (isAppDark) 0.36f else 0.72f),
                                     Color.Transparent,
                                 ),
                             ),
                         )
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        IconButton(
+                        Surface(
+                            onClick = { if (!isDownloading) onDismiss() },
                             enabled = !isDownloading,
-                            onClick = onDismiss,
+                            shape = CircleShape,
+                            color = buttonBg,
+                            modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(
-                                imageVector = DsmgrIcons.ArrowBack,
-                                contentDescription = s.commonClose,
-                                tint = Color.White,
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = DsmgrIcons.ArrowBack,
+                                    contentDescription = s.commonClose,
+                                    tint = chromeInk,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
                             Text(
                                 text = currentItem.filename,
                                 style = MaterialTheme.typography.titleSmall,
-                                color = Color.White,
+                                color = chromeInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${pagerState.currentPage + 1} / ${items.size}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f),
+                                color = chromeSubInk,
                             )
                         }
+
                         Surface(
                             onClick = { if (!isDownloading) onDownload(currentItem) },
                             enabled = !isDownloading,
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.16f),
-                            modifier = Modifier.size(40.dp),
+                            color = buttonBg,
+                            modifier = Modifier.size(38.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 if (isDownloading) {
                                     CircularProgressIndicator(
-                                        color = Color.White,
+                                        color = accentColor,
                                         strokeWidth = 2.dp,
                                         modifier = Modifier.size(18.dp),
                                     )
@@ -259,7 +287,7 @@ internal fun PhotoFullScreenViewer(
                                     Icon(
                                         imageVector = DsmgrIcons.Download,
                                         contentDescription = s.photosDownloadOriginal,
-                                        tint = Color.White,
+                                        tint = chromeInk,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -269,7 +297,7 @@ internal fun PhotoFullScreenViewer(
                 }
             }
 
-            // Bottom overlay bar (View Original pie pill + metadata + prev/next + feedback)
+            // Bottom overlay bar (action row: View Original pie pill + prev/next icons, plus metadata caption)
             AnimatedVisibility(
                 visible = showChrome,
                 enter = fadeIn(),
@@ -283,14 +311,14 @@ internal fun PhotoFullScreenViewer(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.35f),
-                                    Color.Black.copy(alpha = 0.80f),
+                                    scrimColor.copy(alpha = if (isAppDark) 0.42f else 0.78f),
+                                    scrimColor.copy(alpha = if (isAppDark) 0.84f else 0.96f),
                                 ),
                             ),
                         )
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     val activeBannerText = originalLoadError ?: feedbackMessage
                     val activeBannerIsError = originalLoadError != null || feedbackIsError
@@ -298,7 +326,7 @@ internal fun PhotoFullScreenViewer(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (activeBannerIsError) {
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f)
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f)
                             } else {
                                 Color(0xFF14532D).copy(alpha = 0.92f)
                             },
@@ -319,75 +347,135 @@ internal fun PhotoFullScreenViewer(
                         }
                     }
 
-                    // Bottom-left "View Original" button -> Pie Progress Indicator -> Loaded badge
-                    if (!currentItem.isVideo) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            when {
-                                isOriginalLoaded -> {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color(0xFF14532D).copy(alpha = 0.78f),
-                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.25f)),
-                                    ) {
-                                        Text(
-                                            text = "✓ ${s.photosOriginalLoaded}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        )
-                                    }
-                                }
-
-                                isLoadingOriginal -> {
-                                    Surface(
-                                        onClick = {
-                                            loadingOriginalJob?.cancel()
-                                            loadingOriginalKey = null
-                                            loadingOriginalProgress = 0f
-                                        },
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.58f),
-                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.35f)),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Action row: bottom-left View Original pill + bottom-right prev/next circular buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            if (!currentItem.isVideo) {
+                                when {
+                                    isOriginalLoaded -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isAppDark) {
+                                                Color(0xFF14532D).copy(alpha = 0.82f)
+                                            } else {
+                                                Color(0xFFDCFCE7)
+                                            },
+                                            border = BorderStroke(
+                                                0.8.dp,
+                                                if (isAppDark) Color.White.copy(alpha = 0.22f) else Color(0xFF16A34A).copy(alpha = 0.30f),
+                                            ),
                                         ) {
-                                            PieProgressIndicator(
-                                                progress = loadingOriginalProgress,
-                                                modifier = Modifier.size(18.dp),
-                                            )
                                             Text(
-                                                text = "${(loadingOriginalProgress * 100).toInt()}%",
+                                                text = "✓ ${s.photosOriginalLoaded}",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = Color.White,
+                                                color = if (isAppDark) Color.White else Color(0xFF166534),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            )
+                                        }
+                                    }
+
+                                    isLoadingOriginal -> {
+                                        Surface(
+                                            onClick = {
+                                                loadingOriginalJob?.cancel()
+                                                loadingOriginalKey = null
+                                                loadingOriginalProgress = 0f
+                                            },
+                                            shape = CircleShape,
+                                            color = pillBg,
+                                            border = BorderStroke(0.8.dp, pillBorder),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                PieProgressIndicator(
+                                                    progress = loadingOriginalProgress,
+                                                    color = accentColor,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Text(
+                                                    text = "${(loadingOriginalProgress * 100).toInt()}%",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = chromeInk,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    else -> {
+                                        val sizeLabel = if (currentItem.fileSizeBytes > 0L) {
+                                            " · ${formatPhotoFileSize(currentItem.fileSizeBytes)}"
+                                        } else {
+                                            ""
+                                        }
+                                        Surface(
+                                            onClick = { startLoadOriginal(currentItem) },
+                                            shape = CircleShape,
+                                            color = pillBg,
+                                            border = BorderStroke(0.8.dp, pillBorder),
+                                        ) {
+                                            Text(
+                                                text = "${s.photosViewOriginal}$sizeLabel",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = chromeInk,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
                                             )
                                         }
                                     }
                                 }
+                            }
+                        }
 
-                                else -> {
-                                    val sizeLabel = if (currentItem.fileSizeBytes > 0L) {
-                                        " (${formatPhotoFileSize(currentItem.fileSizeBytes)})"
-                                    } else {
-                                        ""
+                        if (items.size > 1) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val canPrev = pagerState.currentPage > 0
+                                val canNext = pagerState.currentPage < items.lastIndex
+                                Surface(
+                                    onClick = {
+                                        if (canPrev) {
+                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                        }
+                                    },
+                                    enabled = canPrev,
+                                    shape = CircleShape,
+                                    color = buttonBg,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = DsmgrIcons.ArrowBack,
+                                            contentDescription = s.photosPrev,
+                                            tint = if (canPrev) chromeInk else chromeInk.copy(alpha = 0.28f),
+                                            modifier = Modifier.size(17.dp),
+                                        )
                                     }
-                                    Surface(
-                                        onClick = { startLoadOriginal(currentItem) },
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.52f),
-                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.35f)),
-                                    ) {
-                                        Text(
-                                            text = "${s.photosViewOriginal}$sizeLabel",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (canNext) {
+                                            scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                        }
+                                    },
+                                    enabled = canNext,
+                                    shape = CircleShape,
+                                    color = buttonBg,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = DsmgrIcons.ChevronRight,
+                                            contentDescription = s.photosNext,
+                                            tint = if (canNext) chromeInk else chromeInk.copy(alpha = 0.28f),
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
                                 }
@@ -404,59 +492,13 @@ internal fun PhotoFullScreenViewer(
                         }
                         add(currentItem.type.uppercase())
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = metaParts.joinToString("  ·  "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (items.size > 1) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(
-                                    enabled = pagerState.currentPage > 0,
-                                    onClick = {
-                                        scope.launch {
-                                            pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        text = "← ${s.photosPrev}",
-                                        color = if (pagerState.currentPage > 0) {
-                                            Color.White
-                                        } else {
-                                            Color.White.copy(alpha = 0.35f)
-                                        },
-                                    )
-                                }
-                                TextButton(
-                                    enabled = pagerState.currentPage < items.lastIndex,
-                                    onClick = {
-                                        scope.launch {
-                                            pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        text = "${s.photosNext} →",
-                                        color = if (pagerState.currentPage < items.lastIndex) {
-                                            Color.White
-                                        } else {
-                                            Color.White.copy(alpha = 0.35f)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = metaParts.joinToString("  ·  "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = chromeSubInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -466,6 +508,7 @@ internal fun PhotoFullScreenViewer(
 @Composable
 private fun PieProgressIndicator(
     progress: Float,
+    color: Color,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
@@ -473,7 +516,7 @@ private fun PieProgressIndicator(
         val radius = (size.minDimension - strokePx) / 2f
         val center = Offset(size.width / 2f, size.height / 2f)
         drawCircle(
-            color = Color.White.copy(alpha = 0.90f),
+            color = color.copy(alpha = 0.88f),
             radius = radius,
             center = center,
             style = Stroke(width = strokePx),
@@ -481,7 +524,7 @@ private fun PieProgressIndicator(
         val inset = strokePx + 1.8.dp.toPx()
         val pieDiameter = (size.minDimension - inset * 2f).coerceAtLeast(0f)
         drawArc(
-            color = Color.White,
+            color = color,
             startAngle = -90f,
             sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
             useCenter = true,
@@ -497,6 +540,8 @@ private fun ZoomablePhotoPage(
     cacheNamespace: String,
     imageLoader: ImageLoader,
     originalBytes: ByteArray?,
+    spinnerColor: Color,
+    placeholderTint: Color,
     isActivePage: Boolean,
     onTap: () -> Unit,
     onZoomStateChanged: (Boolean) -> Unit,
@@ -601,7 +646,7 @@ private fun ZoomablePhotoPage(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = Color.White)
+                    CircularProgressIndicator(color = spinnerColor)
                 }
             },
             error = {
@@ -612,7 +657,7 @@ private fun ZoomablePhotoPage(
                     Icon(
                         imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.55f),
+                        tint = placeholderTint,
                         modifier = Modifier.size(56.dp),
                     )
                 }

@@ -124,6 +124,7 @@ fun PhotosScreenLightPreview() {
     DsmgrPreviewShell(darkTheme = false) {
         PhotosScreen(
             photosRepository = remember { PreviewPhotosRepository() },
+            preferencesRepository = remember { PreviewPreferencesRepository() },
         )
     }
 }
@@ -134,6 +135,7 @@ fun PhotosScreenDarkPreview() {
     DsmgrPreviewShell(darkTheme = true) {
         PhotosScreen(
             photosRepository = remember { PreviewPhotosRepository() },
+            preferencesRepository = remember { PreviewPreferencesRepository() },
         )
     }
 }
