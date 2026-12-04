@@ -9,6 +9,8 @@ import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
 
 interface FileStationRepository {
+    fun getCachedDirectory(path: String?): List<FileEntry>? = null
+
     suspend fun listDirectory(
         path: String?,
         sortBy: FileSortBy = FileSortBy.NAME,
@@ -28,17 +30,38 @@ class DefaultFileStationRepository(
     private val authRepository: AuthRepository,
 ) : FileStationRepository {
 
+    private val dirCache = LinkedHashMap<String, List<FileEntry>>()
+
+    private fun cacheKey(path: String?): String {
+        val profileId = authRepository.activeSession.value?.profile?.id ?: "default"
+        val normPath = path?.takeIf { it.isNotBlank() } ?: "/"
+        return "${profileId}::$normPath"
+    }
+
+    override fun getCachedDirectory(path: String?): List<FileEntry>? = dirCache[cacheKey(path)]
+
     override suspend fun listDirectory(
         path: String?,
         sortBy: FileSortBy,
         sortDirection: SortDirection,
-    ): DsmResult<List<FileEntry>> = authRepository.withActiveClient { client ->
-        val api = FileStationApi(client)
-        if (path.isNullOrBlank() || path == "/") {
-            api.listShares(sortBy, sortDirection)
-        } else {
-            api.listFolder(path, sortBy, sortDirection)
+    ): DsmResult<List<FileEntry>> {
+        val key = cacheKey(path)
+        val res = authRepository.withActiveClient { client ->
+            val api = FileStationApi(client)
+            if (path.isNullOrBlank() || path == "/") {
+                api.listShares(sortBy, sortDirection)
+            } else {
+                api.listFolder(path, sortBy, sortDirection)
+            }
         }
+        if (res is DsmResult.Success) {
+            if (dirCache.size >= 24) {
+                val oldest = dirCache.keys.firstOrNull()
+                if (oldest != null) dirCache.remove(oldest)
+            }
+            dirCache[key] = res.data
+        }
+        return res
     }
 
     override suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit> =
