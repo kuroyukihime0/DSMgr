@@ -182,7 +182,7 @@ class AgentContextAndSessionTest {
             assertNotNull(loaded12)
             val asst = loaded12.uiMessages.last()
             assertEquals(false, asst.isRunning)
-            assertEquals(AgentToolCallStatus.FAILED, asst.toolCalls.first().status)
+            assertEquals(AgentToolCallStatus.CANCELLED, asst.toolCalls.first().status)
             assertTrue((asst.toolCalls.first().resultText?.length ?: 0) < 9_000)
 
             // Verify cross-session search with multi-keyword AND matching (title + body) & snippet extraction
@@ -291,6 +291,83 @@ class AgentContextAndSessionTest {
         assertEquals(20, obj.intOrNull("floatIntVal"))
         assertEquals(30, obj.intOrNull("strVal"))
         assertNull(obj.intOrNull("fractionalVal"))
+    }
+
+    @Test
+    fun agentMessageHasPartialProgressDistinguishesRetryVsContinue() {
+        val zeroProgress = AgentMessage(
+            id = "a1",
+            role = AgentRole.ASSISTANT,
+            text = "",
+            isInterrupted = true,
+            errorText = "HTTP 502",
+        )
+        assertEquals(false, zeroProgress.hasPartialProgress)
+
+        val partialText = AgentMessage(
+            id = "a2",
+            role = AgentRole.ASSISTANT,
+            text = "正在分析日志...",
+            isInterrupted = true,
+            errorText = "Socket closed",
+        )
+        assertTrue(partialText.hasPartialProgress)
+
+        val completedTool = AgentMessage(
+            id = "a3",
+            role = AgentRole.ASSISTANT,
+            text = "",
+            toolCalls = listOf(
+                AgentToolCallRecord(
+                    id = "tc1",
+                    toolName = "list_containers",
+                    displayTitle = "List containers",
+                    argumentsSummary = "",
+                    argumentsPreview = "{}",
+                    risk = AgentToolRisk.READ_ONLY,
+                    status = AgentToolCallStatus.SUCCEEDED,
+                    resultText = "ok",
+                ),
+            ),
+            isInterrupted = true,
+            errorText = "Rate limit",
+        )
+        assertTrue(completedTool.hasPartialProgress)
+
+        val rejectedTool = completedTool.copy(
+            id = "a4",
+            toolCalls = listOf(completedTool.toolCalls.first().copy(status = AgentToolCallStatus.REJECTED)),
+        )
+        assertTrue(rejectedTool.hasPartialProgress)
+    }
+
+    @Test
+    fun sqlitePersistsInterruptedFlagAndClosesTrailingToolHistory() = runTest {
+        val store = AgentSessionStore(dbPathProvider = { ":memory:" })
+        try {
+            val s = PersistedAgentSession(
+                id = "s_interrupted",
+                title = "中断恢复测试",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 2_000L,
+                uiMessages = listOf(
+                    AgentMessage(id = "u1", role = AgentRole.USER, text = "检查容器", createdAtEpochMs = 1_000L),
+                    AgentMessage(id = "a1", role = AgentRole.ASSISTANT, text = "", isRunning = true, createdAtEpochMs = 1_500L),
+                ),
+                llmHistory = listOf(
+                    buildJsonObject { put("role", "user"); put("content", "检查容器") },
+                ),
+            )
+            store.saveSession("nas_1", s, estimatedTokens = 100, markAsActive = true)
+            val loaded = store.loadSession("nas_1", "s_interrupted")
+            assertNotNull(loaded)
+            val asst = loaded.uiMessages.last()
+            assertEquals(false, asst.isRunning)
+            assertEquals(true, asst.isInterrupted)
+            assertEquals(0, loaded.llmHistory.size)
+        } finally {
+            store.close()
+        }
     }
 
     @Test

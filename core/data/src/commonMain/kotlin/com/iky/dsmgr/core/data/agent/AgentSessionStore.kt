@@ -134,10 +134,15 @@ internal class AgentSessionStore(
                 searchable_text TEXT NOT NULL DEFAULT '',
                 error_text TEXT,
                 created_at INTEGER NOT NULL,
+                is_interrupted INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(session_id) REFERENCES agent_sessions(id) ON DELETE CASCADE
             );
             """.trimIndent(),
         )
+
+        if (!hasColumn(conn, "agent_messages", "is_interrupted")) {
+            conn.execSQL("ALTER TABLE agent_messages ADD COLUMN is_interrupted INTEGER NOT NULL DEFAULT 0;")
+        }
 
         conn.execSQL(
             """
@@ -245,7 +250,7 @@ internal class AgentSessionStore(
                 val msgs = mutableListOf<AgentMessage>()
                 conn.prepare(
                     """
-                    SELECT id, role, text, tool_calls_json, error_text, created_at
+                    SELECT id, role, text, tool_calls_json, error_text, created_at, is_interrupted
                     FROM agent_messages
                     WHERE session_id = ?
                     ORDER BY seq ASC
@@ -267,6 +272,7 @@ internal class AgentSessionStore(
                                 text = stmt.getText(2),
                                 toolCalls = toolCalls,
                                 isRunning = false,
+                                isInterrupted = stmt.getLong(6) != 0L,
                                 errorText = err,
                                 createdAtEpochMs = stmt.getLong(5),
                             ),
@@ -349,8 +355,8 @@ internal class AgentSessionStore(
                         """
                         INSERT INTO agent_messages(
                             id, session_id, namespace_key, seq, role, text,
-                            tool_calls_json, searchable_text, error_text, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            tool_calls_json, searchable_text, error_text, created_at, is_interrupted
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                     ).useStmt { stmt ->
                         clean.uiMessages.forEachIndexed { idx, msg ->
@@ -374,6 +380,7 @@ internal class AgentSessionStore(
                             val err = msg.errorText
                             if (err == null) stmt.bindNull(9) else stmt.bindText(9, err)
                             stmt.bindLong(10, msg.createdAtEpochMs)
+                            stmt.bindLong(11, if (msg.isInterrupted) 1L else 0L)
                             stmt.step()
                             stmt.reset()
                             stmt.clearBindings()
@@ -592,11 +599,12 @@ internal class AgentSessionStore(
             messages.map { msg ->
                 msg.copy(
                     isRunning = false,
+                    isInterrupted = msg.isInterrupted || (msg.role == AgentRole.ASSISTANT && msg.isRunning),
                     toolCalls = msg.toolCalls.map { tc ->
                         val safeStatus = when (tc.status) {
                             AgentToolCallStatus.RUNNING,
                             AgentToolCallStatus.PENDING_APPROVAL,
-                            -> AgentToolCallStatus.FAILED
+                            -> AgentToolCallStatus.CANCELLED
                             else -> tc.status
                         }
                         tc.copy(
@@ -629,9 +637,47 @@ internal class AgentSessionStore(
             } else {
                 repairedHistory
             }
+            val reconciledHistory = cleanHistory.toMutableList()
+            val lastRole = (reconciledHistory.lastOrNull()?.get("role") as? JsonPrimitive)?.contentOrNull
+            if (lastRole == "tool") {
+                reconciledHistory.add(
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("role", kotlinx.serialization.json.JsonPrimitive("assistant"))
+                        put(
+                            "content",
+                            kotlinx.serialization.json.JsonPrimitive(
+                                "[Response interrupted after tool execution before final reply]",
+                            ),
+                        )
+                    },
+                )
+            } else if (lastRole == "user") {
+                val lastNonSystem = cleanUi.lastOrNull { it.role != AgentRole.SYSTEM }
+                if (lastNonSystem != null &&
+                    lastNonSystem.role == AgentRole.ASSISTANT &&
+                    (lastNonSystem.isInterrupted || lastNonSystem.errorText != null)
+                ) {
+                    if (!lastNonSystem.hasPartialProgress) {
+                        reconciledHistory.removeAt(reconciledHistory.lastIndex)
+                    } else {
+                        val partial = lastNonSystem.text.trim()
+                        val closingText = if (partial.isNotEmpty()) {
+                            "$partial\n\n[Response interrupted before completion]"
+                        } else {
+                            "[Response interrupted before completion]"
+                        }
+                        reconciledHistory.add(
+                            kotlinx.serialization.json.buildJsonObject {
+                                put("role", kotlinx.serialization.json.JsonPrimitive("assistant"))
+                                put("content", kotlinx.serialization.json.JsonPrimitive(closingText))
+                            },
+                        )
+                    }
+                }
+            }
             return session.copy(
                 uiMessages = cleanUi,
-                llmHistory = cleanHistory,
+                llmHistory = reconciledHistory,
             )
         }
 

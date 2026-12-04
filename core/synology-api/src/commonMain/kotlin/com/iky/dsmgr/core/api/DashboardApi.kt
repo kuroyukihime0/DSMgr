@@ -23,7 +23,7 @@ import kotlinx.serialization.json.longOrNull
 class DashboardApi(
     private val client: SynologyApiClient,
 ) {
-    suspend fun fetchSnapshot(): DsmResult<DashboardSnapshot> {
+    suspend fun fetchSnapshot(includeStorageAndConnections: Boolean = true): DsmResult<DashboardSnapshot> {
         val requests = buildList {
             client.registry.resolve(CoreApiSpecs.DsmInfo)?.let {
                 add(CompoundSubRequest(it.apiName, "getinfo", it.version))
@@ -43,11 +43,13 @@ class DashboardApi(
                     ),
                 )
             }
-            client.registry.resolve(CoreApiSpecs.StorageOverview)?.let {
-                add(CompoundSubRequest(it.apiName, "load_info", it.version))
-            }
-            client.registry.resolve(CoreApiSpecs.CurrentConnection)?.let {
-                add(CompoundSubRequest(it.apiName, "list", it.version))
+            if (includeStorageAndConnections) {
+                client.registry.resolve(CoreApiSpecs.StorageOverview)?.let {
+                    add(CompoundSubRequest(it.apiName, "load_info", it.version))
+                }
+                client.registry.resolve(CoreApiSpecs.CurrentConnection)?.let {
+                    add(CompoundSubRequest(it.apiName, "list", it.version))
+                }
             }
         }
 

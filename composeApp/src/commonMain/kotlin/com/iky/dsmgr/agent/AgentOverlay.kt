@@ -152,7 +152,12 @@ internal fun AgentOverlayScreen(
             listState.scrollToItem(messages.size)
         }
     }
-    LaunchedEffect(messages.lastOrNull()?.text?.length, messages.lastOrNull()?.toolCalls?.size) {
+    LaunchedEffect(
+        messages.lastOrNull()?.text?.length,
+        messages.lastOrNull()?.toolCalls?.size,
+        messages.lastOrNull()?.errorText,
+        messages.lastOrNull()?.isInterrupted,
+    ) {
         if (messages.isNotEmpty()) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = listState.layoutInfo.totalItemsCount
@@ -441,6 +446,9 @@ internal fun AgentOverlayScreen(
                         agentService.approveToolCall(callId, approved)
                     }
                 }
+                val lastAssistantId = messages.lastOrNull { it.role != AgentRole.SYSTEM }
+                    ?.takeIf { it.role == AgentRole.ASSISTANT }
+                    ?.id
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -450,7 +458,23 @@ internal fun AgentOverlayScreen(
                     items(messages, key = { it.id }) { message ->
                         AgentMessageItem(
                             message = message,
+                            canRecover = !isBusy && message.id == lastAssistantId && !message.isRunning &&
+                                (message.errorText != null || message.isInterrupted),
                             onApproveTool = approveHandler,
+                            onRetry = {
+                                if (!aiConfig.isConfigured) {
+                                    showConfigDialog = true
+                                } else {
+                                    agentService.retryLastTurn()
+                                }
+                            },
+                            onContinue = {
+                                if (!aiConfig.isConfigured) {
+                                    showConfigDialog = true
+                                } else {
+                                    agentService.continueInterruptedTurn()
+                                }
+                            },
                         )
                     }
                     item(key = "bottom_spacer") {
@@ -620,7 +644,10 @@ internal fun AgentOverlayScreen(
 @Composable
 private fun AgentMessageItem(
     message: AgentMessage,
+    canRecover: Boolean,
     onApproveTool: (callId: String, approved: Boolean) -> Unit,
+    onRetry: () -> Unit,
+    onContinue: () -> Unit,
 ) {
     val s = strings
     val palette = dsmgrColors
@@ -728,6 +755,34 @@ private fun AgentMessageItem(
                     )
                 }
             }
+
+            if (canRecover) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    val isContinue = message.hasPartialProgress
+                    OutlinedButton(
+                        onClick = if (isContinue) onContinue else onRetry,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 32.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isContinue) DsmgrIcons.Play else DsmgrIcons.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isContinue) s.agentContinueAction else s.agentRetryAction,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -823,6 +878,7 @@ private fun ToolCallItemCard(
         AgentToolCallStatus.SUCCEEDED -> palette.statusSuccess to s.agentStatusSucceeded
         AgentToolCallStatus.REJECTED -> palette.statusWarning to s.agentStatusRejected
         AgentToolCallStatus.FAILED -> MaterialTheme.colorScheme.error to s.agentStatusFailed
+        AgentToolCallStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant to s.commonCancel
         AgentToolCallStatus.PENDING_APPROVAL -> palette.statusWarning to s.agentStatusPending
     }
 
@@ -1031,6 +1087,7 @@ internal fun AiProviderConfigDialog(
                         "128k" to 128_000,
                         "200k" to 200_000,
                         "272k" to 272_000,
+                        "512k" to 512_000,
                         "1M" to 1_000_000,
                     ).forEach { (label, tokens) ->
                         FilterChip(
