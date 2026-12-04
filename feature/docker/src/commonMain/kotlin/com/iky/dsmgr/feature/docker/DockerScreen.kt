@@ -59,11 +59,13 @@ import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
+import com.iky.dsmgr.core.ui.components.YamlVisualTransformation
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -679,6 +681,9 @@ fun DockerScreen(
         )
     }
 
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val yamlTransformation = remember(isDarkSurface) { YamlVisualTransformation(darkTheme = isDarkSurface) }
+
     // Edit Compose YAML dialog
     editingProject?.let { project ->
         AlertDialog(
@@ -695,7 +700,9 @@ fun DockerScreen(
                         onValueChange = { editingYaml = it },
                         label = { Text(s.dockerProjectYamlLabel) },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 340.dp),
+                        visualTransformation = yamlTransformation,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp),
                     )
                 }
             },
@@ -762,7 +769,9 @@ fun DockerScreen(
                         onValueChange = { newYaml = it },
                         label = { Text(s.dockerProjectYamlLabel) },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp),
+                        visualTransformation = yamlTransformation,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 280.dp),
                     )
                 }
             },
