@@ -1,0 +1,110 @@
+package com.iky.dsmgr.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class AiProviderConfig(
+    val baseUrl: String = "https://api.deepseek.com/v1",
+    val apiKey: String = "",
+    val model: String = "deepseek-chat",
+) {
+    val normalizedBaseUrl: String
+        get() = baseUrl.trim().trimEnd('/')
+
+    val chatCompletionsUrl: String
+        get() = if (normalizedBaseUrl.endsWith("/chat/completions", ignoreCase = true)) {
+            normalizedBaseUrl
+        } else {
+            "$normalizedBaseUrl/chat/completions"
+        }
+
+    val isConfigured: Boolean
+        get() = normalizedBaseUrl.isNotBlank() && model.trim().isNotBlank() && (
+            apiKey.trim().isNotBlank() || isLocalEndpoint
+        )
+
+    val isLocalEndpoint: Boolean
+        get() {
+            val raw = normalizedBaseUrl.lowercase()
+            val afterScheme = raw.substringAfter("://", missingDelimiterValue = "")
+            if (afterScheme.isEmpty()) return false
+            val authority = afterScheme
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringAfter('@')
+            val host = if (authority.startsWith('[')) {
+                authority.substringAfter('[').substringBefore(']')
+            } else {
+                authority.substringBefore(':')
+            }
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) {
+                return true
+            }
+            val octets = host.split('.')
+            if (octets.size == 4) {
+                val a = octets[0].toIntOrNull()
+                val b = octets[1].toIntOrNull()
+                if (a != null && b != null && octets[2].toIntOrNull() != null && octets[3].toIntOrNull() != null) {
+                    if (a == 10) return true
+                    if (a == 192 && b == 168) return true
+                    if (a == 172 && b in 16..31) return true
+                }
+            }
+            return false
+        }
+}
+
+data class AiProviderPreset(
+    val name: String,
+    val baseUrl: String,
+    val defaultModel: String,
+)
+
+val BuiltinAiProviderPresets: List<AiProviderPreset> = listOf(
+    AiProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    AiProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    AiProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+    AiProviderPreset("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    AiProviderPreset("Ollama", "http://127.0.0.1:11434/v1", "qwen2.5:14b"),
+)
+
+enum class AgentToolRisk {
+    READ_ONLY,
+    MUTATION,
+    DANGEROUS,
+}
+
+enum class AgentToolCallStatus {
+    PENDING_APPROVAL,
+    RUNNING,
+    SUCCEEDED,
+    REJECTED,
+    FAILED,
+}
+
+data class AgentToolCallRecord(
+    val id: String,
+    val toolName: String,
+    val displayTitle: String,
+    val argumentsSummary: String,
+    val argumentsPreview: String,
+    val risk: AgentToolRisk,
+    val status: AgentToolCallStatus,
+    val resultText: String? = null,
+)
+
+enum class AgentRole {
+    USER,
+    ASSISTANT,
+}
+
+data class AgentMessage(
+    val id: String,
+    val role: AgentRole,
+    val text: String = "",
+    val toolCalls: List<AgentToolCallRecord> = emptyList(),
+    val isRunning: Boolean = false,
+    val errorText: String? = null,
+)

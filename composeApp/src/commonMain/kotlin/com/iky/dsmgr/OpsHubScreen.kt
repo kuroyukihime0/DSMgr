@@ -31,6 +31,7 @@ import org.koin.compose.koinInject
 @Composable
 internal fun OpsHubScreen(
     onOpenTool: (MainTab) -> Unit,
+    onOpenAiAssistant: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
 ) {
     val s = strings
@@ -49,6 +50,20 @@ internal fun OpsHubScreen(
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
+            // AI Ops Assistant hero card
+            if (onOpenAiAssistant != null) {
+                DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                    DsmgrListRow(
+                        icon = DsmgrIcons.Bolt,
+                        title = "AI 运维助手",
+                        subtitle = "自然语言巡检 NAS、排查容器日志、部署 Compose 与受控执行 Shell",
+                        iconTint = Color(0xFF7C3AED),
+                        iconBg = Color(0xFF7C3AED).copy(alpha = 0.14f),
+                        onClick = onOpenAiAssistant,
+                    )
+                }
+            }
+
             // Top 3-column Bento Quick Launchers (matching modern soft-tonal layout)
             Row(
                 modifier = Modifier.fillMaxWidth(),

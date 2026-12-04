@@ -96,6 +96,7 @@ private data class PendingConfirm(
 fun DockerScreen(
     modifier: Modifier = Modifier,
     containerRepository: ContainerRepository = koinInject(),
+    onAskAi: ((String) -> Unit)? = null,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val s = strings
@@ -440,6 +441,12 @@ fun DockerScreen(
                                         },
                                         onRestart = { runBusyAction(container.name, s.dockerActionRestart) { containerRepository.restart(container.name) } },
                                         onOpenTerminal = { terminalEntryTarget = container.name },
+                                        onAskAi = onAskAi?.let { ask ->
+                                            {
+                                                val status = if (container.isRunning) "运行中" else "已停止"
+                                                ask("请帮我诊断容器 ${container.name}（镜像 ${container.image}，状态 $status），查看其最近日志与配置，排查是否有异常并给出建议。")
+                                            }
+                                        },
                                         onViewLogs = { scope.launch { loadLogs(container.name) } },
                                         onViewDetail = { scope.launch { loadDetail(container.name) } },
                                         onDelete = {
@@ -659,8 +666,21 @@ fun DockerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { logTarget = null }) {
-                    Text(s.commonClose)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (onAskAi != null && !isLoadingLogs) {
+                        TextButton(
+                            onClick = {
+                                val snippet = logs.takeLast(30).joinToString("\n") { "[${it.timestamp}] ${it.message}" }.take(2400)
+                                logTarget = null
+                                onAskAi("请帮我分析容器 $target 的最近日志是否有异常或报错，并给出排查和修复建议：\n```\n$snippet\n```")
+                            },
+                        ) {
+                            Text("AI 诊断")
+                        }
+                    }
+                    TextButton(onClick = { logTarget = null }) {
+                        Text(s.commonClose)
+                    }
                 }
             },
         )
@@ -918,6 +938,7 @@ private fun ContainerCard(
     onForceStop: () -> Unit,
     onRestart: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onAskAi: (() -> Unit)? = null,
     onViewLogs: () -> Unit,
     onViewDetail: () -> Unit,
     onDelete: () -> Unit,
@@ -1076,6 +1097,22 @@ private fun ContainerCard(
                                         onClick = {
                                             menuExpanded = false
                                             onForceStop()
+                                        },
+                                    )
+                                }
+                                if (onAskAi != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("AI 诊断") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = DsmgrIcons.Bolt,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onAskAi()
                                         },
                                     )
                                 }

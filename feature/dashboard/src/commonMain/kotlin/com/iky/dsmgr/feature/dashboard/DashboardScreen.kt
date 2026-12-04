@@ -99,6 +99,7 @@ private enum class DashboardTab {
 fun DashboardScreen(
     modifier: Modifier = Modifier,
     onOpenQuickTool: ((DashboardQuickTool) -> Unit)? = null,
+    onOpenAiAssistant: (() -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
 ) {
@@ -183,6 +184,23 @@ fun DashboardScreen(
         subtitle = session?.serverName ?: s.dashPollingSubtitle,
         modifier = modifier,
         actions = {
+            if (onOpenAiAssistant != null) {
+                Surface(
+                    onClick = onOpenAiAssistant,
+                    shape = CircleShape,
+                    color = palette.headerButtonBg,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = DsmgrIcons.Bolt,
+                            contentDescription = "AI 运维助手",
+                            tint = palette.headerTitle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
             Surface(
                 onClick = { scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) } },
                 enabled = !isRefreshing,
