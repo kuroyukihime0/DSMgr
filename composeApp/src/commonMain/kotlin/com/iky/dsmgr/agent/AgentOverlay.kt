@@ -900,7 +900,7 @@ internal fun AiProviderConfigDialog(
                 ) {
                     BuiltinAiProviderPresets.forEach { preset ->
                         FilterChip(
-                            selected = baseUrl.trim().trimEnd('/') == preset.baseUrl,
+                            selected = baseUrl.trim().trimEnd('/').equals(preset.baseUrl, ignoreCase = true),
                             onClick = {
                                 baseUrl = preset.baseUrl
                                 model = preset.defaultModel
