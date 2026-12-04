@@ -4,6 +4,26 @@
 
 ---
 
+## 界面预览
+
+### 移动端（浅色 / 深色）
+
+| 登录与节点管理 | 首页概览（浅色） | 首页概览（深色） | Synology Photos |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/previews/01_auth_light.png" width="200" alt="登录页" /> | <img src="docs/previews/02_dashboard_light.png" width="200" alt="首页概览浅色" /> | <img src="docs/previews/03_dashboard_dark.png" width="200" alt="首页概览深色" /> | <img src="docs/previews/06_photos.png" width="200" alt="Synology Photos" /> |
+
+| 文件管理 | Docker 容器管理 | 控制面板 | 运维中心 & 设置 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/previews/05_files.png" width="200" alt="文件管理" /> | <img src="docs/previews/07_docker.png" width="200" alt="Docker 容器管理" /> | <img src="docs/previews/08_controlpanel.png" width="200" alt="控制面板" /> | <img src="docs/previews/09_opshub.png" width="200" alt="运维中心" /> |
+
+### 桌面宽屏（macOS / Windows / Linux）
+
+<p align="center">
+  <img src="docs/previews/04_dashboard_desktop.png" width="760" alt="桌面宽屏首页概览" />
+</p>
+
+---
+
 ## 核心特性
 
 ### 认证与安全连接
@@ -21,7 +41,8 @@
 | --- | --- |
 | **控制台 & 资源监控** | Compound 复合请求实时采样（3s 周期）、CPU / 内存 / 网络 Canvas 实时折线趋势图、存储卷概览、在线连接用户、Top 进程任务管理器 |
 | **文件管理 (File Station)** | 共享文件夹与层级目录浏览、面包屑导航、文件名实时筛选、新建/重命名/删除、共享链接管理、流式文本预览（防大文件 OOM）、流式分块下载与文本上传传输队列 |
-| **容器管理 (Container Manager)** | 容器列表与运行状态筛选、启动/停止/重启控制、实时 CPU/内存占用查看、容器日志检索 |
+| **相册 (Synology Photos)** | 个人空间 / 共享空间 / 相册 / 多级文件夹浏览与封面加载（Coil 3 内存+磁盘二级缓存）、全屏沉浸式大图滑动与捏合缩放预览、流式原图下载 |
+| **容器管理 (Container Manager)** | 容器列表与状态筛选、启停/重启/强制停止/删除/详情/日志；Compose 项目管理与 **YAML 实时语法高亮编辑**；本地镜像列表/拉取/删除 |
 | **下载中心 (Download Station)** | 自动适配 v2/v1 接口、任务进度与速率监控、新建 HTTP/HTTPS/Magnet 任务、暂停/恢复/删除 |
 | **存储空间管理员** | 存储卷使用率、存储池 RAID 状态、物理硬盘温度与 S.M.A.R.T. 健康详情 |
 | **套件中心 (Package Center)** | 已安装套件搜索与状态筛选、一键启动与停用 |
@@ -38,8 +59,8 @@
 
 | 平台 | 产物文件 | 说明 |
 | --- | --- | --- |
-| **Android** | `composeApp-release.apk` | 支持 Android 8.0 (API 26)+ |
-| **iOS** | `DSMgr-unsigned.ipa` | 未签名 IPA（arm64），需使用自签工具（AltStore / SideStore / TrollStore 等）安装 |
+| **Android** | `DSMgr-x.y.z.apk` | 支持 Android 8.0 (API 26)+ |
+| **iOS** | `DSMgr-x.y.z.ipa` | 未签名 IPA（arm64），需使用自签工具（AltStore / SideStore / TrollStore 等）安装 |
 | **macOS** | `DSMgr-1.x.x.dmg` | Apple Silicon / macOS 桌面端（内置精简 JRE） |
 | **Windows** | `DSMgr-1.x.x.msi` | Windows x64 安装包 |
 | **Linux** | `dsmgr_1.x.x_amd64.deb` | Debian / Ubuntu x64 安装包 |
