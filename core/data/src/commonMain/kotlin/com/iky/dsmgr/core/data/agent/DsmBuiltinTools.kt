@@ -9,7 +9,9 @@ import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.data.PackageRepository
+import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.StorageRepository
+import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.data.currentEpochMillis
 import com.iky.dsmgr.core.model.AgentToolRisk
@@ -31,15 +33,18 @@ fun createBuiltinDsmTools(
     dashboardRepository: DashboardRepository,
     containerRepository: ContainerRepository,
     fileStationRepository: FileStationRepository,
+    transferRepository: TransferRepository,
     storageRepository: StorageRepository,
     packageRepository: PackageRepository,
     logCenterRepository: LogCenterRepository,
     controlPanelRepository: ControlPanelRepository,
     vmmRepository: VmmRepository,
     downloadStationRepository: DownloadStationRepository,
+    photosRepository: PhotosRepository,
 ): List<DsmTool> = buildList {
-    // 系统概览与等待工具
+    // 系统概览、进程监控与等待工具
     add(GetNasOverviewTool(authRepository, dashboardRepository))
+    add(ListSystemProcessesTool(dashboardRepository))
     add(WaitSecondsTool())
     // Docker 容器、Compose 与镜像
     add(ListContainersTool(containerRepository))
@@ -57,7 +62,9 @@ fun createBuiltinDsmTools(
     // File Station（读/写/分享链接）
     add(ListFilesTool(fileStationRepository))
     add(ReadTextFileTool(fileStationRepository))
-    addAll(createFileStationExtraTools(fileStationRepository))
+    addAll(createFileStationExtraTools(fileStationRepository, transferRepository))
+    // Synology Photos 相册
+    addAll(createPhotosTools(photosRepository))
     // 存储健康、套件中心、日志中心、控制面板、VMM 虚拟机、Download Station
     addAll(
         createSystemOpsTools(
@@ -148,6 +155,61 @@ private class GetNasOverviewTool(
                     appendLine("Active connections: ${snap.connections.size}")
                 }
                 DsmToolResult.ok(text.trim())
+            }
+        }
+    }
+}
+
+private class ListSystemProcessesTool(
+    private val dashboardRepository: DashboardRepository,
+) : DsmTool {
+    override val name = "list_system_processes"
+    override val displayTitle = "查询系统进程"
+    override val description = "List active NAS system processes with PID, command name, CPU%, and memory usage to diagnose high CPU or RAM load."
+    override val inputSchema = jsonSchema(
+        properties = mapOf(
+            "sort_by" to stringProp("Sort order (default: cpu)", enumValues = listOf("cpu", "memory")),
+            "limit" to intProp("Max processes to return (default 25, max 100)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+
+    override fun summaryFor(args: JsonObject): String {
+        val sort = args.str("sort_by").ifBlank { "cpu" }
+        val limit = args.intOr("limit", 25).coerceIn(1, 100)
+        return "查询系统进程（按 $sort 排序，前 $limit 项）"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val rawSort = args.str("sort_by").lowercase().ifBlank { "cpu" }
+        val normalizedSort = when (rawSort) {
+            "cpu" -> "cpu"
+            "memory", "mem" -> "memory"
+            else -> return DsmToolResult.error("Invalid 'sort_by'. Use 'cpu' or 'memory'.")
+        }
+        val limit = args.intOr("limit", 25).coerceIn(1, 100)
+        return when (val res = dashboardRepository.listProcesses()) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                if (res.data.isEmpty()) {
+                    DsmToolResult.ok("No running processes reported.")
+                } else {
+                    val sorted = when (normalizedSort) {
+                        "memory" -> res.data.sortedByDescending { it.memoryKb }
+                        else -> res.data.sortedByDescending { it.cpuPermille }
+                    }
+                    val top = sorted.take(limit)
+                    val text = buildString {
+                        appendLine("System processes (total=${res.data.size}, showing top ${top.size} by $normalizedSort):")
+                        top.forEach { p ->
+                            val mem = formatByteSize(p.memoryKb * 1024L)
+                            val st = if (p.status.isNotBlank()) " | status=${p.status}" else ""
+                            appendLine("- pid=${p.pid} | ${p.command} | cpu=${p.cpuPercent}% | mem=$mem$st")
+                        }
+                    }
+                    DsmToolResult.ok(truncateOutput(text.trim()))
+                }
             }
         }
     }

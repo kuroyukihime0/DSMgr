@@ -159,8 +159,34 @@ internal object AgentToolLocalizer {
             }
             "list_files" -> args.str("path").ifBlank { "/" }
             "read_text_file", "delete_file" -> args.str("path")
+            "write_text_file" -> "${args.str("dest_folder_path").trimEnd('/')}/${args.str("filename")}"
             "create_folder" -> "${args.str("parent_path").trimEnd('/')}/${args.str("name")}"
             "rename_file" -> "${args.str("path")} → ${args.str("new_name")}"
+            "list_system_processes" -> "${args.str("sort_by").ifBlank { "cpu" }} (${args.intOr("limit", 25).coerceIn(1, 100)})"
+            "list_photo_albums" -> args.str("system_category").lowercase()
+            "list_photo_folders" -> {
+                val sp = args.str("space").ifBlank { "personal" }
+                val pid = args.longOrNull("parent_id")
+                if (pid != null) "$sp #$pid" else sp
+            }
+            "list_photos" -> {
+                val sys = args.str("system_album")
+                val aid = args.longOrNull("album_id")
+                val fid = args.longOrNull("folder_id")
+                when {
+                    sys.isNotBlank() -> sys
+                    aid != null -> "album #$aid"
+                    fid != null -> "folder #$fid"
+                    else -> args.str("space").ifBlank { "personal" }
+                }
+            }
+            "get_photo_detail" -> "#${args.longOrNull("photo_id") ?: "?"} (${args.str("space").ifBlank { "personal" }})"
+            "delete_photo" -> {
+                val id = args.longOrNull("photo_id") ?: "?"
+                val fn = args.str("filename")
+                val sp = args.str("space").ifBlank { "personal" }
+                if (fn.isNotBlank()) "$fn (#$id, $sp)" else "#$id ($sp)"
+            }
             "manage_sharing_link" -> {
                 val act = args.str("action").lowercase()
                 val target = if (act == "delete") args.str("link_id") else args.str("path")
@@ -191,6 +217,7 @@ internal object AgentToolLocalizer {
     private val zhHantTitles = mapOf(
         "wait_seconds" to "等待指定時間",
         "get_nas_overview" to "查詢 NAS 概覽與儲存狀態",
+        "list_system_processes" to "查詢系統行程",
         "list_containers" to "列出 Docker 容器",
         "get_container_logs" to "檢視容器日誌",
         "get_container_detail" to "檢視容器詳細設定",
@@ -205,6 +232,7 @@ internal object AgentToolLocalizer {
         "exec_container_shell" to "容器內執行 Shell 指令",
         "list_files" to "瀏覽 NAS 目錄",
         "read_text_file" to "讀取 NAS 文字檔",
+        "write_text_file" to "寫入 NAS 文字檔",
         "create_folder" to "新增資料夾",
         "rename_file" to "重新命名檔案/資料夾",
         "delete_file" to "刪除檔案/資料夾",
@@ -223,11 +251,17 @@ internal object AgentToolLocalizer {
         "list_download_tasks" to "列出 Download Station 任務",
         "create_download_task" to "新增下載任務",
         "control_download_task" to "控制下載任務",
+        "list_photo_albums" to "列出相簿與分類",
+        "list_photo_folders" to "列出相簿資料夾",
+        "list_photos" to "列出相片與影片",
+        "get_photo_detail" to "查詢相片詳細資訊",
+        "delete_photo" to "刪除相片/影片",
     )
 
     private val enTitles = mapOf(
         "wait_seconds" to "Wait",
         "get_nas_overview" to "Inspect NAS Overview & Storage",
+        "list_system_processes" to "List System Processes",
         "list_containers" to "List Docker Containers",
         "get_container_logs" to "Read Container Logs",
         "get_container_detail" to "Inspect Container Details",
@@ -242,6 +276,7 @@ internal object AgentToolLocalizer {
         "exec_container_shell" to "Run Container Shell Command",
         "list_files" to "Browse NAS Directory",
         "read_text_file" to "Read NAS Text File",
+        "write_text_file" to "Write NAS Text File",
         "create_folder" to "Create Folder",
         "rename_file" to "Rename File / Folder",
         "delete_file" to "Delete File / Folder",
@@ -260,11 +295,17 @@ internal object AgentToolLocalizer {
         "list_download_tasks" to "List Download Tasks",
         "create_download_task" to "Create Download Task",
         "control_download_task" to "Control Download Task",
+        "list_photo_albums" to "List Photo Albums & Categories",
+        "list_photo_folders" to "List Photo Folders",
+        "list_photos" to "List Photos & Videos",
+        "get_photo_detail" to "Inspect Photo Details & EXIF",
+        "delete_photo" to "Delete Photo / Video",
     )
 
     private val esTitles = mapOf(
         "wait_seconds" to "Esperar",
         "get_nas_overview" to "Consultar estado del NAS",
+        "list_system_processes" to "Listar procesos del sistema",
         "list_containers" to "Listar contenedores Docker",
         "get_container_logs" to "Ver registros del contenedor",
         "get_container_detail" to "Detalles del contenedor",
@@ -279,6 +320,7 @@ internal object AgentToolLocalizer {
         "exec_container_shell" to "Ejecutar comando Shell en contenedor",
         "list_files" to "Explorar directorio NAS",
         "read_text_file" to "Leer archivo de texto NAS",
+        "write_text_file" to "Escribir archivo de texto NAS",
         "create_folder" to "Crear carpeta",
         "rename_file" to "Renombrar archivo / carpeta",
         "delete_file" to "Eliminar archivo / carpeta",
@@ -297,11 +339,17 @@ internal object AgentToolLocalizer {
         "list_download_tasks" to "Listar descargas",
         "create_download_task" to "Crear tarea de descarga",
         "control_download_task" to "Controlar tarea de descarga",
+        "list_photo_albums" to "Listar álbumes y categorías",
+        "list_photo_folders" to "Listar carpetas de fotos",
+        "list_photos" to "Listar fotos y vídeos",
+        "get_photo_detail" to "Ver detalles y EXIF de foto",
+        "delete_photo" to "Eliminar foto / vídeo",
     )
 
     private val deTitles = mapOf(
         "wait_seconds" to "Warten",
         "get_nas_overview" to "NAS-Übersicht & Speicher prüfen",
+        "list_system_processes" to "Systemprozesse auflisten",
         "list_containers" to "Docker-Container auflisten",
         "get_container_logs" to "Container-Logs lesen",
         "get_container_detail" to "Container-Details prüfen",
@@ -316,6 +364,7 @@ internal object AgentToolLocalizer {
         "exec_container_shell" to "Shell-Befehl im Container ausführen",
         "list_files" to "NAS-Verzeichnis durchsuchen",
         "read_text_file" to "NAS-Textdatei lesen",
+        "write_text_file" to "NAS-Textdatei schreiben",
         "create_folder" to "Ordner erstellen",
         "rename_file" to "Datei / Ordner umbenennen",
         "delete_file" to "Datei / Ordner löschen",
@@ -334,5 +383,10 @@ internal object AgentToolLocalizer {
         "list_download_tasks" to "Download-Aufgaben auflisten",
         "create_download_task" to "Download-Aufgabe erstellen",
         "control_download_task" to "Download-Aufgabe steuern",
+        "list_photo_albums" to "Fotoalben & Kategorien auflisten",
+        "list_photo_folders" to "Fotoordner auflisten",
+        "list_photos" to "Fotos & Videos auflisten",
+        "get_photo_detail" to "Foto-Details & EXIF abrufen",
+        "delete_photo" to "Foto / Video löschen",
     )
 }

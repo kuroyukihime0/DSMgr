@@ -1,20 +1,108 @@
 package com.iky.dsmgr.core.data.agent
 
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.toLocalizedMessage
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 internal fun createFileStationExtraTools(
     fileStationRepository: FileStationRepository,
+    transferRepository: TransferRepository,
 ): List<DsmTool> = listOf(
+    WriteTextFileTool(fileStationRepository, transferRepository),
     CreateFolderTool(fileStationRepository),
     RenameFileTool(fileStationRepository),
     DeleteFileTool(fileStationRepository),
     ListSharingLinksTool(fileStationRepository),
     ManageSharingLinkTool(fileStationRepository),
 )
+
+private fun validateNasEntryName(
+    name: String,
+    forbidQuotes: Boolean = false,
+): String? {
+    if (name.isBlank()) return "Name cannot be blank."
+    if (name == "." || name == "..") return "Name cannot be '.' or '..'."
+    if (name.contains('/') || name.contains('\\')) return "Name cannot contain '/' or '\\'."
+    if (name.any { it.code < 0x20 || it == '\u007F' }) return "Name cannot contain control characters."
+    if (forbidQuotes && name.contains('"')) return "Filename cannot contain double quotes ('\"')."
+    return null
+}
+
+private class WriteTextFileTool(
+    private val fileStationRepository: FileStationRepository,
+    private val transferRepository: TransferRepository,
+) : DsmTool {
+    override val name = "write_text_file"
+    override val displayTitle = "写入 NAS 文本文件"
+    override val description = "Create or overwrite a UTF-8 text file (such as .env, nginx.conf, scripts, or YAML configs, up to 256 KB) in a Synology File Station directory."
+    override val inputSchema = jsonSchema(
+        required = listOf("dest_folder_path", "filename", "content"),
+        properties = mapOf(
+            "dest_folder_path" to stringProp("Existing destination folder path on NAS, e.g. /docker/myapp"),
+            "filename" to stringProp("Target file name (basename only, no slashes), e.g. .env or nginx.conf"),
+            "content" to stringProp("UTF-8 text content to write"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String {
+        val dir = args.str("dest_folder_path").trimEnd('/')
+        val file = args.str("filename")
+        return "写入文本文件：$dir/$file"
+    }
+
+    override fun previewFor(args: JsonObject): String {
+        val dir = args.str("dest_folder_path").trimEnd('/')
+        val file = args.str("filename")
+        val contentPrim = args["content"] as? JsonPrimitive
+        val content = if (contentPrim != null && contentPrim !is JsonNull && contentPrim.isString) {
+            contentPrim.content
+        } else {
+            "<invalid or missing string content>"
+        }
+        val preview = if (content.length > 600) content.take(600) + "\n... (${content.length} chars)" else content
+        return "target: $dir/$file\n---\n$preview"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val destDir = args.str("dest_folder_path")
+        val filename = args.str("filename")
+        val contentPrim = args["content"] as? JsonPrimitive
+        if (contentPrim == null || contentPrim is JsonNull || !contentPrim.isString) {
+            return DsmToolResult.error("Parameter 'content' (string) is required.")
+        }
+        val content = contentPrim.content
+        validateNasAbsolutePath(destDir, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid 'dest_folder_path': $it")
+        }
+        validateNasEntryName(filename, forbidQuotes = true)?.let {
+            return DsmToolResult.error("Invalid 'filename': $it")
+        }
+        val sizeBytes = content.encodeToByteArray().size
+        if (sizeBytes > MAX_WRITE_TEXT_BYTES) {
+            return DsmToolResult.error("Text content exceeds 256 KB limit ($sizeBytes bytes).")
+        }
+        val normalizedDir = destDir.trimEnd('/')
+        val task = transferRepository.uploadTextFile(normalizedDir, filename, content)
+        return if (task.status == TransferStatus.COMPLETED) {
+            fileStationRepository.invalidateDirectory(normalizedDir)
+            DsmToolResult.ok("Wrote ${formatByteSize(sizeBytes.toLong())} to '$normalizedDir/$filename'.")
+        } else {
+            DsmToolResult.error(task.errorMessage ?: "Failed to write '$normalizedDir/$filename'.")
+        }
+    }
+
+    companion object {
+        private const val MAX_WRITE_TEXT_BYTES = 256 * 1024
+    }
+}
 
 private class CreateFolderTool(
     private val fileStationRepository: FileStationRepository,
@@ -40,8 +128,8 @@ private class CreateFolderTool(
         validateNasAbsolutePath(parentPath, minSegments = 1)?.let {
             return DsmToolResult.error("Invalid 'parent_path': $it")
         }
-        if (name.isBlank() || name.contains('/') || name.contains('\\') || name == "." || name == "..") {
-            return DsmToolResult.error("Parameter 'name' must be a valid folder name without '/'.")
+        validateNasEntryName(name)?.let {
+            return DsmToolResult.error("Invalid 'name': $it")
         }
         return when (val res = fileStationRepository.createFolder(parentPath, name)) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
@@ -74,8 +162,8 @@ private class RenameFileTool(
         validateNasAbsolutePath(path, minSegments = 2)?.let {
             return DsmToolResult.error("Invalid 'path': $it")
         }
-        if (newName.isBlank() || newName.contains('/') || newName.contains('\\') || newName == "." || newName == "..") {
-            return DsmToolResult.error("Parameter 'new_name' must be a valid filename without '/'.")
+        validateNasEntryName(newName)?.let {
+            return DsmToolResult.error("Invalid 'new_name': $it")
         }
         return when (val res = fileStationRepository.rename(path, newName)) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
