@@ -27,9 +27,10 @@ data class PhotoThumbnailRequest(
     val unitId: Long,
     val cacheKey: String,
     val size: String = "sm",
+    val thumbnailType: String = "unit",
 ) {
     val stableKey: String
-        get() = "syno_photo_${namespace}_${space.name}_${unitId}_${size}_$cacheKey"
+        get() = "syno_photo_${namespace}_${space.name}_${thumbnailType}_${unitId}_${size}_$cacheKey"
 }
 
 private class PhotoThumbnailKeyer : Keyer<PhotoThumbnailRequest> {
@@ -63,20 +64,22 @@ private class SynologyPhotoFetcher(
             }
         }
 
-        val primary = photosRepository.fetchThumbnailBytes(
+        val primary = photosRepository.fetchTypedThumbnailBytes(
             space = data.space,
             unitId = data.unitId,
             cacheKey = data.cacheKey,
             size = data.size,
+            thumbnailType = data.thumbnailType,
         )
         val resolved = if (primary is DsmResult.Success && primary.data.isNotEmpty()) {
             primary
         } else if (data.size == "xl") {
-            photosRepository.fetchThumbnailBytes(
+            photosRepository.fetchTypedThumbnailBytes(
                 space = data.space,
                 unitId = data.unitId,
                 cacheKey = data.cacheKey,
                 size = "m",
+                thumbnailType = data.thumbnailType,
             )
         } else {
             primary

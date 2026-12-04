@@ -3,9 +3,12 @@ package com.iky.dsmgr.core.api
 import com.iky.dsmgr.core.model.ApiDescriptor
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
+import com.iky.dsmgr.core.model.PhotoCategoryItem
+import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
+import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -29,6 +32,8 @@ class PhotosApiTest {
             "SYNO.Foto.Browse.Folder" to ApiDescriptor("SYNO.Foto.Browse.Folder", "entry.cgi", 1, 2),
             "SYNO.FotoTeam.Browse.Folder" to ApiDescriptor("SYNO.FotoTeam.Browse.Folder", "entry.cgi", 1, 2),
             "SYNO.Foto.Thumbnail" to ApiDescriptor("SYNO.Foto.Thumbnail", "entry.cgi", 1, 2),
+            "SYNO.Foto.Browse.RecentlyAdded" to ApiDescriptor("SYNO.Foto.Browse.RecentlyAdded", "entry.cgi", 1, 4),
+            "SYNO.Foto.Browse.Person" to ApiDescriptor("SYNO.Foto.Browse.Person", "entry.cgi", 1, 4),
         ),
     )
 
@@ -142,5 +147,133 @@ class PhotosApiTest {
             api.fetchThumbnailBytes(PhotoSpace.PERSONAL, 10874L, "10874_1652165051", "sm"),
         ).data
         assertEquals(3, thumb.size)
+    }
+
+    @Test
+    fun resolvesSharedRootFolderIdAndListsSystemAlbumsAndCategories() = runTest {
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val form = assertIs<FormDataContent>(request.body).formData
+            when {
+                form["api"] == "SYNO.FotoTeam.Browse.Folder" && form["method"] == "get" -> respond(
+                    """{"success": true, "data": {"folder": {"id": 12, "name": "/"}}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.RecentlyAdded" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 501, "filename": "clip.mp4", "type": "video", "filesize": 1024}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.Person" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 8, "name": "Alice", "item_count": 15, "additional": {"thumbnail": {"person_id": 8, "cache_key": "ck"}}}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.Item" && form["type"] == "video" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 777, "filename": "demo.mp4", "type": "video"}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = PhotosApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        assertEquals(12L, api.resolveRootFolderId(PhotoSpace.SHARED))
+
+        val recent = assertIs<DsmResult.Success<List<PhotoItem>>>(
+            api.listSystemAlbumItems(PhotoSystemAlbumKind.RECENTLY_ADDED),
+        ).data
+        assertEquals(1, recent.size)
+        assertEquals("clip.mp4", recent[0].filename)
+
+        val videos = assertIs<DsmResult.Success<List<PhotoItem>>>(
+            api.listSystemAlbumItems(PhotoSystemAlbumKind.VIDEOS),
+        ).data
+        assertEquals(1, videos.size)
+        assertTrue(videos[0].isVideo)
+
+        val people = assertIs<DsmResult.Success<List<PhotoCategoryItem>>>(
+            api.listSystemCategories(PhotoSystemAlbumKind.PEOPLE),
+        ).data
+        assertEquals(1, people.size)
+        assertEquals("Alice", people[0].name)
+        assertEquals(15, people[0].itemCount)
+        assertEquals(8L, people[0].coverUnitId)
+        assertEquals("person", people[0].coverThumbnailType)
+    }
+
+    @Test
+    fun getsItemDetailAndDeletesPersonalOrSharedItem() = runTest {
+        val deletedCalls = mutableListOf<Pair<String, String>>()
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val form = assertIs<FormDataContent>(request.body).formData
+            when {
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "get" -> respond(
+                    """
+                    {
+                      "success": true,
+                      "data": {
+                        "list": [
+                          {
+                            "id": 42,
+                            "filename": "IMG_0042.HEIC",
+                            "type": "photo",
+                            "filesize": 3145728,
+                            "time": 1711958400,
+                            "additional": {
+                              "resolution": {"width": 4032, "height": 3024},
+                              "description": "Night skyline",
+                              "exif": {
+                                "camera": "iPhone 15 Pro",
+                                "lens": "24mm f/1.78",
+                                "aperture": "f/1.78",
+                                "exposure_time": "1/60",
+                                "iso": "125",
+                                "focal_length": "24 mm"
+                              },
+                              "address": {"country": "Japan", "city": "Tokyo", "district": "Shibuya"},
+                              "gps": {"latitude": 35.6595, "longitude": 139.7005},
+                              "tag": [{"id": 1, "name": "Travel"}, {"id": 2, "name": "Night"}]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent(),
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["method"] == "delete" -> {
+                    deletedCalls += (form["api"].orEmpty() to form["id"].orEmpty())
+                    respond("""{"success": true}""", HttpStatusCode.OK, headers)
+                }
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = PhotosApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val personalItem = PhotoItem(id = 42L, filename = "IMG_0042.HEIC", type = "photo", space = PhotoSpace.PERSONAL)
+        val sharedItem = PhotoItem(id = 99L, filename = "team.jpg", type = "photo", space = PhotoSpace.SHARED)
+
+        val detail = assertIs<DsmResult.Success<PhotoDetailInfo>>(api.getItemDetail(personalItem)).data
+        assertEquals("iPhone 15 Pro", detail.camera)
+        assertEquals("f/1.78", detail.aperture)
+        assertEquals("Japan · Tokyo · Shibuya", detail.address)
+        assertEquals(listOf("Travel", "Night"), detail.tags)
+        assertEquals("Night skyline", detail.description)
+        assertEquals(35.6595, detail.latitude)
+
+        assertIs<DsmResult.Success<Unit>>(api.deleteItem(personalItem))
+        assertIs<DsmResult.Success<Unit>>(api.deleteItem(sharedItem))
+        assertEquals(
+            listOf(
+                "SYNO.Foto.Browse.Item" to "[42]",
+                "SYNO.FotoTeam.Browse.Item" to "[99]",
+            ),
+            deletedCalls,
+        )
     }
 }
