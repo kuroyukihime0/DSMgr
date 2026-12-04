@@ -33,12 +33,10 @@ private class AndroidKeystoreKeyValueStore(
         return runCatching { decrypt(encoded) }.getOrNull()
     }
 
-    override fun putString(key: String, value: String) {
+    override fun putString(key: String, value: String) = synchronized(keyLock) {
         val encrypted = runCatching { encrypt(value) }.getOrElse {
-            synchronized(keyLock) {
-                resetKeyAndClearPrefs()
-                encrypt(value)
-            }
+            resetKeyAndClearPrefs()
+            encrypt(value)
         }
         prefs.edit().putString(key, encrypted).apply()
     }

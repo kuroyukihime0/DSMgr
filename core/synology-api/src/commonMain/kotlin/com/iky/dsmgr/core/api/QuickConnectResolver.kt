@@ -92,11 +92,14 @@ class QuickConnectResolver(
             (iface as? JsonObject)?.stringValue("ip")?.takeIf { it.isNotBlank() }
         }
 
+        fun formatHost(host: String): String =
+            if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+
         val urls = linkedSetOf<String>()
-        lanIps.forEach { ip -> urls.add("$scheme://$ip:$localPort") }
-        if (ddns != null) urls.add("$scheme://$ddns:$extPort")
-        if (externalIp != null) urls.add("$scheme://$externalIp:$extPort")
-        if (relayIp != null && relayPort != null) urls.add("$scheme://$relayIp:$relayPort")
+        lanIps.forEach { ip -> urls.add("$scheme://${formatHost(ip)}:$localPort") }
+        if (ddns != null) urls.add("$scheme://${formatHost(ddns)}:$extPort")
+        if (externalIp != null) urls.add("$scheme://${formatHost(externalIp)}:$extPort")
+        if (relayIp != null && relayPort != null) urls.add("$scheme://${formatHost(relayIp)}:$relayPort")
         if (relayRegion != null) urls.add("https://$serverId.$relayRegion.quickconnect.to")
         urls.add("https://$serverId.quickconnect.to")
         return urls.toList()

@@ -166,11 +166,12 @@ class DefaultUpdateRepository(
         }
 
         if (!installMutex.tryLock()) return
-        val client = httpClientFactory()
+        var client: HttpClient? = null
         _installState.value = UpdateInstallState.Downloading(0L, info.assetSizeBytes)
         try {
+            val activeClient = httpClientFactory().also { client = it }
             val result = downloadAndInstallUpdate(
-                httpClient = client,
+                httpClient = activeClient,
                 downloadUrl = info.downloadUrl,
                 fileName = apkName,
                 onProgress = { downloaded, total ->
@@ -189,7 +190,7 @@ class DefaultUpdateRepository(
             }
             _installState.value = UpdateInstallState.Error(t.message ?: "Download failed")
         } finally {
-            runCatching { client.close() }
+            runCatching { client?.close() }
             installMutex.unlock()
         }
     }

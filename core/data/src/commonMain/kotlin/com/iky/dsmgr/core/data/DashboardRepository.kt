@@ -45,6 +45,10 @@ class DefaultDashboardRepository(
     private val _cachedState = MutableStateFlow<DashboardCachedState?>(null)
     override val cachedState: StateFlow<DashboardCachedState?> = _cachedState.asStateFlow()
 
+    init {
+        authRepository.addSessionChangeListener { clearSessionCache() }
+    }
+
     private fun currentSessionKey(): Pair<String, String>? {
         val session = authRepository.activeSession.value ?: return null
         val profileId = session.profile.id

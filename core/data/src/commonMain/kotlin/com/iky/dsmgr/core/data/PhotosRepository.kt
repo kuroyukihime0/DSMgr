@@ -70,6 +70,10 @@ class DefaultPhotosRepository(
     private val foldersCache = MutableStateFlow<Map<String, List<PhotoFolder>>>(emptyMap())
     private val albumsCache = MutableStateFlow<Map<String, List<PhotoAlbum>>>(emptyMap())
 
+    init {
+        authRepository.addSessionChangeListener { clearSessionCache() }
+    }
+
     private fun currentSessionNamespace(): String? {
         val session = authRepository.activeSession.value ?: return null
         val profileId = session.profile.id

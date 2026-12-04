@@ -163,14 +163,16 @@ val syncIosVersion = tasks.register("syncIosVersion") {
     doLast {
         if (!plistFile.exists()) return@doLast
         val original = plistFile.readText()
+        val safeVersionName = Regex.escapeReplacement(versionName)
+        val safeVersionCode = Regex.escapeReplacement(versionCode)
         val updated = original
             .replace(
                 Regex("(<key>CFBundleShortVersionString</key>\\s*<string>)[^<]*(</string>)"),
-                "$1$versionName$2",
+                "$1$safeVersionName$2",
             )
             .replace(
                 Regex("(<key>CFBundleVersion</key>\\s*<string>)[^<]*(</string>)"),
-                "$1$versionCode$2",
+                "$1$safeVersionCode$2",
             )
         if (updated != original) {
             plistFile.writeText(updated)

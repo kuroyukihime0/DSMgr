@@ -44,14 +44,17 @@ data class LoginRequest(
     val baseUrl: String
         get() {
             val cleaned = host.trim()
-                .removePrefix("https://")
-                .removePrefix("http://")
+                .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
                 .substringBefore('/')
                 .trim()
-            val formattedHost = if (cleaned.contains(':') && !cleaned.startsWith('[')) {
-                "[$cleaned]"
-            } else {
-                cleaned
+            val formattedHost = when {
+                cleaned.startsWith('[') -> {
+                    val closingIdx = cleaned.indexOf(']')
+                    if (closingIdx > 0) cleaned.substring(0, closingIdx + 1) else cleaned
+                }
+                cleaned.count { it == ':' } > 1 -> "[$cleaned]"
+                cleaned.contains(':') -> cleaned.substringBefore(':')
+                else -> cleaned
             }
             return "${if (useHttps) "https" else "http"}://$formattedHost:$port"
         }
