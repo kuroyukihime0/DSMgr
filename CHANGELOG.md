@@ -4,6 +4,13 @@
 
 ---
 
+## [v1.4.2] - 2026-12-04
+
+### 优化与修复
+- **修复 iOS CI/CD 链接失败问题**：在 [iosApp/project.yml](iosApp/project.yml) 与 [composeApp/build.gradle.kts](composeApp/build.gradle.kts) 补充系统库链接参数 `-lsqlite3`，修复 `v1.4.1` 切换至 `NativeSQLiteDriver` 后静态 `ComposeApp.framework` 在 Xcode 最终链接阶段报 `_sqlite3_*` 未定义符号的问题。
+
+---
+
 ## [v1.4.1] - 2026-12-04
 
 ### 优化与修复
