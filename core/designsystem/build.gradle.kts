@@ -30,6 +30,9 @@ kotlin {
             api(compose.material3)
             api(compose.ui)
         }
+        androidMain.dependencies {
+            implementation(libs.androidx.core.ktx)
+        }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }

@@ -65,6 +65,8 @@ import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.UpdateInstallState
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrListRow
+import com.iky.dsmgr.core.ui.components.FullScreenOverlayState
+import com.iky.dsmgr.core.ui.components.LocalFullScreenOverlay
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.LocalStrings
 import com.iky.dsmgr.core.ui.i18n.resolveStrings
@@ -204,9 +206,17 @@ private fun ThemedRoot(
         updateRepository.checkForUpdates(manual = false)
     }
 
-    CompositionLocalProvider(LocalStrings provides resolvedStrings) {
+    val fullScreenOverlayState = remember { FullScreenOverlayState() }
+
+    CompositionLocalProvider(
+        LocalStrings provides resolvedStrings,
+        LocalFullScreenOverlay provides fullScreenOverlayState,
+    ) {
         DsmgrTheme(darkTheme = darkTheme) {
-            RootRouter()
+            Box(modifier = Modifier.fillMaxSize()) {
+                RootRouter()
+                fullScreenOverlayState.content?.invoke()
+            }
             availableUpdate?.let { update ->
                 UpdateAvailableDialog(
                     info = update,

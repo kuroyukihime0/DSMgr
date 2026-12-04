@@ -51,11 +51,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil3.ImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import com.iky.dsmgr.core.model.PhotoItem
+import com.iky.dsmgr.core.ui.components.FullScreenOverlay
+import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.launch
@@ -89,14 +89,8 @@ internal fun PhotoFullScreenViewer(
 
     val currentItem = items.getOrNull(pagerState.currentPage) ?: items[safeInitial]
 
-    Dialog(
-        onDismissRequest = { if (!isDownloading) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = !isDownloading,
-            dismissOnClickOutside = false,
-        ),
-    ) {
+    FullScreenOverlay {
+        PlatformDarkSystemBarsEffect()
         Box(
             modifier = Modifier
                 .fillMaxSize()
