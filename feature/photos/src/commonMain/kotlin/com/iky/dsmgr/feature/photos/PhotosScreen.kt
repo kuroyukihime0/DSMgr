@@ -1,6 +1,5 @@
 package com.iky.dsmgr.feature.photos
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -40,34 +40,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import coil3.compose.SubcomposeAsyncImage
+import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
+import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
-import com.iky.dsmgr.core.ui.components.decodeImageBitmap
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 private enum class PhotosTab {
     PERSONAL,
     SHARED,
     ALBUMS,
+}
+
+private enum class PhotosViewMode {
+    ALL,
+    FOLDERS,
 }
 
 private const val PAGE_SIZE = 60
@@ -81,12 +88,20 @@ fun PhotosScreen(
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
+    val imageLoader = rememberPhotosImageLoader(photosRepository)
 
     var activeTabName by rememberSaveable { mutableStateOf(PhotosTab.PERSONAL.name) }
     val activeTab = runCatching { PhotosTab.valueOf(activeTabName) }.getOrDefault(PhotosTab.PERSONAL)
 
+    var viewModeName by rememberSaveable { mutableStateOf(PhotosViewMode.ALL.name) }
+    val viewMode = runCatching { PhotosViewMode.valueOf(viewModeName) }.getOrDefault(PhotosViewMode.ALL)
+
     var selectedAlbum by remember { mutableStateOf<PhotoAlbum?>(null) }
+    var folderStack by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
+    val currentFolder = folderStack.lastOrNull()
+
     var items by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
 
@@ -98,6 +113,12 @@ fun PhotosScreen(
 
     var viewingItem by remember { mutableStateOf<PhotoItem?>(null) }
     var isDownloadingOriginal by remember { mutableStateOf(false) }
+
+    fun mapError(error: DsmError): String = if (error is DsmError.ApiUnsupported) {
+        s.photosUnsupported
+    } else {
+        s.errorMessage(error)
+    }
 
     suspend fun loadInitial() {
         val seq = ++reloadSeq
@@ -111,10 +132,53 @@ fun PhotosScreen(
                             errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
-                            errorText = if (res.error is DsmError.ApiUnsupported) {
-                                s.photosUnsupported
+                            errorText = mapError(res.error)
+                        }
+                    }
+                }
+
+                activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS -> {
+                    val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+                    val parentId = currentFolder?.id
+                    coroutineScope {
+                        val foldersDeferred = async {
+                            photosRepository.listFolders(space = space, parentId = parentId)
+                        }
+                        val itemsDeferred = async {
+                            if (parentId != null) {
+                                photosRepository.listItems(
+                                    space = space,
+                                    folderId = parentId,
+                                    offset = 0,
+                                    limit = PAGE_SIZE,
+                                )
                             } else {
-                                s.errorMessage(res.error)
+                                DsmResult.Success(emptyList())
+                            }
+                        }
+                        val foldersRes = foldersDeferred.await()
+                        val itemsRes = itemsDeferred.await()
+                        if (seq == reloadSeq) {
+                            when (foldersRes) {
+                                is DsmResult.Success -> {
+                                    folders = foldersRes.data
+                                    errorText = null
+                                }
+                                is DsmResult.Failure -> {
+                                    folders = emptyList()
+                                    errorText = mapError(foldersRes.error)
+                                }
+                            }
+                            when (itemsRes) {
+                                is DsmResult.Success -> {
+                                    items = itemsRes.data
+                                    hasMore = itemsRes.data.size >= PAGE_SIZE
+                                }
+                                is DsmResult.Failure -> {
+                                    items = emptyList()
+                                    hasMore = false
+                                    if (errorText == null) errorText = mapError(itemsRes.error)
+                                }
                             }
                         }
                     }
@@ -125,16 +189,13 @@ fun PhotosScreen(
                     val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
                     when (val res = photosRepository.listItems(space = space, albumId = albumId, offset = 0, limit = PAGE_SIZE)) {
                         is DsmResult.Success -> if (seq == reloadSeq) {
+                            folders = emptyList()
                             items = res.data
                             hasMore = res.data.size >= PAGE_SIZE
                             errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
-                            errorText = if (res.error is DsmError.ApiUnsupported) {
-                                s.photosUnsupported
-                            } else {
-                                s.errorMessage(res.error)
-                            }
+                            errorText = mapError(res.error)
                         }
                     }
                 }
@@ -151,7 +212,16 @@ fun PhotosScreen(
         try {
             val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
             val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
-            when (val res = photosRepository.listItems(space = space, albumId = albumId, offset = items.size, limit = PAGE_SIZE)) {
+            val folderId = if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) currentFolder?.id else null
+            when (
+                val res = photosRepository.listItems(
+                    space = space,
+                    albumId = albumId,
+                    folderId = folderId,
+                    offset = items.size,
+                    limit = PAGE_SIZE,
+                )
+            ) {
                 is DsmResult.Success -> if (seq == reloadSeq) {
                     val existingIds = items.map { it.id }.toSet()
                     val appended = res.data.filter { it.id !in existingIds }
@@ -167,13 +237,16 @@ fun PhotosScreen(
         }
     }
 
-    LaunchedEffect(activeTab, selectedAlbum?.id) {
+    LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, currentFolder?.id) {
         loadInitial()
     }
 
     val subtitle = when {
         activeTab == PhotosTab.ALBUMS && selectedAlbum != null -> selectedAlbum?.name ?: s.photosSubtitle
         activeTab == PhotosTab.ALBUMS -> s.photosItemCount(albums.size)
+        viewMode == PhotosViewMode.FOLDERS && currentFolder != null ->
+            folderStack.joinToString(" / ") { it.name }
+        viewMode == PhotosViewMode.FOLDERS -> s.photosItemCount(folders.size)
         else -> s.photosItemCount(items.size)
     }
 
@@ -208,7 +281,7 @@ fun PhotosScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             DsmgrSegmentedControl(
                 options = PhotosTab.entries,
@@ -216,6 +289,7 @@ fun PhotosScreen(
                 onSelect = { tab ->
                     activeTabName = tab.name
                     if (tab != PhotosTab.ALBUMS) selectedAlbum = null
+                    folderStack = emptyList()
                 },
                 label = { tab ->
                     when (tab) {
@@ -226,6 +300,74 @@ fun PhotosScreen(
                 },
             )
 
+            // View mode switch (All Photos vs Folders) for Personal & Shared spaces
+            if (activeTab != PhotosTab.ALBUMS) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = viewMode == PhotosViewMode.ALL,
+                        onClick = {
+                            viewModeName = PhotosViewMode.ALL.name
+                            folderStack = emptyList()
+                        },
+                        label = { Text(s.photosViewAll) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = DsmgrIcons.Image,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                    FilterChip(
+                        selected = viewMode == PhotosViewMode.FOLDERS,
+                        onClick = { viewModeName = PhotosViewMode.FOLDERS.name },
+                        label = { Text(s.photosViewFolders) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = DsmgrIcons.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                    )
+                }
+            }
+
+            // Folder breadcrumb bar
+            if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS && folderStack.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { folderStack = folderStack.dropLast(1) },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = DsmgrIcons.ArrowBack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = " ${s.photosBackToParent}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    Text(
+                        text = folderStack.joinToString(" / ") { it.name },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Album back bar
             if (activeTab == PhotosTab.ALBUMS && selectedAlbum != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -271,7 +413,12 @@ fun PhotosScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    isLoading && ((activeTab == PhotosTab.ALBUMS && selectedAlbum == null && albums.isEmpty()) || items.isEmpty()) -> {
+                    isLoading && (
+                        (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && albums.isEmpty()) ||
+                            (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS && folders.isEmpty() && items.isEmpty()) ||
+                            (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.ALL && items.isEmpty()) ||
+                            (activeTab == PhotosTab.ALBUMS && selectedAlbum != null && items.isEmpty())
+                        ) -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     }
 
@@ -295,9 +442,53 @@ fun PhotosScreen(
                                     AlbumCard(
                                         album = album,
                                         countLabel = s.photosItemCount(album.itemCount),
-                                        photosRepository = photosRepository,
+                                        imageLoader = imageLoader,
                                         onClick = { selectedAlbum = album },
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS -> {
+                        if (folders.isEmpty() && items.isEmpty()) {
+                            Text(
+                                text = if (currentFolder == null) s.photosFoldersEmpty else s.photosEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 132.dp),
+                                contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
+                                    FolderCard(
+                                        folder = folder,
+                                        photosRepository = photosRepository,
+                                        imageLoader = imageLoader,
+                                        onClick = { folderStack = folderStack + folder },
+                                    )
+                                }
+                                items(items, key = { "item_${it.space}_${it.id}" }) { photo ->
+                                    PhotoGridTile(
+                                        item = photo,
+                                        imageLoader = imageLoader,
+                                        onClick = { viewingItem = photo },
+                                    )
+                                }
+                                if (hasMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        LoadMoreFooter(
+                                            isLoadingMore = isLoadingMore,
+                                            label = s.photosLoadMore,
+                                            onLoadMore = { scope.launch { loadMore() } },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -323,28 +514,17 @@ fun PhotosScreen(
                             items(items, key = { "${it.space}_${it.id}" }) { photo ->
                                 PhotoGridTile(
                                     item = photo,
-                                    photosRepository = photosRepository,
+                                    imageLoader = imageLoader,
                                     onClick = { viewingItem = photo },
                                 )
                             }
                             if (hasMore) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        OutlinedButton(
-                                            enabled = !isLoadingMore,
-                                            shape = RoundedCornerShape(14.dp),
-                                            onClick = { scope.launch { loadMore() } },
-                                        ) {
-                                            if (isLoadingMore) {
-                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            } else {
-                                                Text(s.photosLoadMore)
-                                            }
-                                        }
-                                    }
+                                    LoadMoreFooter(
+                                        isLoadingMore = isLoadingMore,
+                                        label = s.photosLoadMore,
+                                        onLoadMore = { scope.launch { loadMore() } },
+                                    )
                                 }
                             }
                         }
@@ -354,11 +534,16 @@ fun PhotosScreen(
         }
     }
 
-    // Lightbox high-res preview & download dialog
+    // Lightbox high-res preview & download dialog with prev/next navigation
     viewingItem?.let { item ->
+        val currentIdx = items.indexOfFirst { it.id == item.id && it.space == item.space }
         PhotoLightboxDialog(
             item = item,
-            photosRepository = photosRepository,
+            imageLoader = imageLoader,
+            canGoPrev = currentIdx > 0,
+            canGoNext = currentIdx in 0 until (items.size - 1),
+            onPrev = { if (currentIdx > 0) viewingItem = items[currentIdx - 1] },
+            onNext = { if (currentIdx in 0 until (items.size - 1)) viewingItem = items[currentIdx + 1] },
             isDownloading = isDownloadingOriginal,
             onDownload = {
                 if (isDownloadingOriginal) return@PhotoLightboxDialog
@@ -387,22 +572,42 @@ fun PhotosScreen(
 }
 
 @Composable
+private fun LoadMoreFooter(
+    isLoadingMore: Boolean,
+    label: String,
+    onLoadMore: () -> Unit,
+) {
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        OutlinedButton(
+            enabled = !isLoadingMore,
+            shape = RoundedCornerShape(14.dp),
+            onClick = onLoadMore,
+        ) {
+            if (isLoadingMore) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Text(label)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PhotoGridTile(
     item: PhotoItem,
-    photosRepository: PhotosRepository,
+    imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    var bitmap by remember(item.space, item.unitId, item.cacheKey) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(item.space, item.unitId, item.cacheKey) {
-        val res = photosRepository.fetchThumbnailBytes(
+    val request = remember(item.space, item.unitId, item.cacheKey) {
+        PhotoThumbnailRequest(
             space = item.space,
             unitId = item.unitId,
             cacheKey = item.cacheKey,
             size = "sm",
         )
-        if (res is DsmResult.Success) {
-            bitmap = withContext(Dispatchers.Default) { decodeImageBitmap(res.data) }
-        }
     }
 
     Box(
@@ -413,22 +618,33 @@ private fun PhotoGridTile(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        val loaded = bitmap
-        if (loaded != null) {
-            Image(
-                bitmap = loaded,
-                contentDescription = item.filename,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.size(28.dp),
-            )
-        }
+        SubcomposeAsyncImage(
+            model = request,
+            imageLoader = imageLoader,
+            contentDescription = item.filename,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+            loading = {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            },
+            error = {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            },
+        )
 
         if (item.isVideo) {
             Surface(
@@ -450,23 +666,130 @@ private fun PhotoGridTile(
 }
 
 @Composable
+private fun FolderCard(
+    folder: PhotoFolder,
+    photosRepository: PhotosRepository,
+    imageLoader: ImageLoader,
+    onClick: () -> Unit,
+) {
+    var coverRef by remember(folder.space, folder.id, folder.coverUnitId, folder.coverCacheKey) {
+        mutableStateOf(
+            folder.coverUnitId?.let { PhotoCoverRef(it, folder.coverCacheKey) },
+        )
+    }
+    LaunchedEffect(folder.space, folder.id, folder.coverUnitId) {
+        if (coverRef == null) {
+            coverRef = photosRepository.resolveFolderCover(folder.space, folder.id)
+        }
+    }
+
+    DsmgrCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.25f)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                val resolved = coverRef
+                if (resolved != null) {
+                    val request = remember(folder.space, resolved.unitId, resolved.cacheKey) {
+                        PhotoThumbnailRequest(
+                            space = folder.space,
+                            unitId = resolved.unitId,
+                            cacheKey = resolved.cacheKey,
+                            size = "m",
+                        )
+                    }
+                    SubcomposeAsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = folder.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        },
+                        error = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        },
+                    )
+                } else {
+                    Icon(
+                        imageVector = DsmgrIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+
+                // Subtle folder badge in top-start corner
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                ) {
+                    Icon(
+                        imageVector = DsmgrIcons.Folder,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.padding(4.dp).size(13.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AlbumCard(
     album: PhotoAlbum,
     countLabel: String,
-    photosRepository: PhotosRepository,
+    imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    var coverBitmap by remember(album.coverUnitId, album.coverCacheKey) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(album.coverUnitId, album.coverCacheKey) {
-        val unitId = album.coverUnitId ?: return@LaunchedEffect
-        val res = photosRepository.fetchThumbnailBytes(
-            space = PhotoSpace.PERSONAL,
-            unitId = unitId,
-            cacheKey = album.coverCacheKey,
-            size = "m",
-        )
-        if (res is DsmResult.Success) {
-            coverBitmap = withContext(Dispatchers.Default) { decodeImageBitmap(res.data) }
+    val request = remember(album.coverUnitId, album.coverCacheKey) {
+        album.coverUnitId?.let { unitId ->
+            PhotoThumbnailRequest(
+                space = PhotoSpace.PERSONAL,
+                unitId = unitId,
+                cacheKey = album.coverCacheKey,
+                size = "m",
+            )
         }
     }
 
@@ -482,13 +805,33 @@ private fun AlbumCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                val loaded = coverBitmap
-                if (loaded != null) {
-                    Image(
-                        bitmap = loaded,
+                if (request != null) {
+                    SubcomposeAsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
                         contentDescription = album.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(32.dp),
+                                )
+                            }
+                        },
+                        error = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(32.dp),
+                                )
+                            }
+                        },
                     )
                 } else {
                     Icon(
@@ -522,35 +865,23 @@ private fun AlbumCard(
 @Composable
 private fun PhotoLightboxDialog(
     item: PhotoItem,
-    photosRepository: PhotosRepository,
+    imageLoader: ImageLoader,
+    canGoPrev: Boolean,
+    canGoNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     isDownloading: Boolean,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val s = strings
-    var bitmap by remember(item.space, item.unitId, item.cacheKey) { mutableStateOf<ImageBitmap?>(null) }
-    var isLoadingPreview by remember(item.space, item.unitId, item.cacheKey) { mutableStateOf(true) }
-
-    LaunchedEffect(item.space, item.unitId, item.cacheKey) {
-        isLoadingPreview = true
-        try {
-            val res = photosRepository.fetchThumbnailBytes(
-                space = item.space,
-                unitId = item.unitId,
-                cacheKey = item.cacheKey,
-                size = "xl",
-            )
-            val fallback = if (res is DsmResult.Success) {
-                res
-            } else {
-                photosRepository.fetchThumbnailBytes(item.space, item.unitId, item.cacheKey, size = "m")
-            }
-            if (fallback is DsmResult.Success) {
-                bitmap = withContext(Dispatchers.Default) { decodeImageBitmap(fallback.data) }
-            }
-        } finally {
-            isLoadingPreview = false
-        }
+    val request = remember(item.space, item.unitId, item.cacheKey) {
+        PhotoThumbnailRequest(
+            space = item.space,
+            unitId = item.unitId,
+            cacheKey = item.cacheKey,
+            size = "xl",
+        )
     }
 
     AlertDialog(
@@ -570,34 +901,55 @@ private fun PhotoLightboxDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 380.dp)
+                        .heightIn(min = 200.dp, max = 380.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color.Black.copy(alpha = 0.90f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val loaded = bitmap
-                    when {
-                        loaded != null -> {
-                            Image(
-                                bitmap = loaded,
-                                contentDescription = item.filename,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                    SubcomposeAsyncImage(
+                        model = request,
+                        imageLoader = imageLoader,
+                        contentDescription = item.filename,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(),
+                        loading = {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = Color.White)
+                            }
+                        },
+                        error = {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(48.dp),
+                                )
+                            }
+                        },
+                    )
+                }
+
+                if (canGoPrev || canGoNext) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TextButton(enabled = canGoPrev && !isDownloading, onClick = onPrev) {
+                            Text("← ${s.photosPrev}")
                         }
-                        isLoadingPreview -> {
-                            CircularProgressIndicator(color = Color.White)
-                        }
-                        else -> {
-                            Icon(
-                                imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.6f),
-                                modifier = Modifier.size(48.dp),
-                            )
+                        TextButton(enabled = canGoNext && !isDownloading, onClick = onNext) {
+                            Text("${s.photosNext} →")
                         }
                     }
                 }
+
                 val metaParts = buildList {
                     if (item.width > 0 && item.height > 0) add("${item.width} × ${item.height}")
                     if (item.fileSizeBytes > 0) add(formatPhotoSize(item.fileSizeBytes))

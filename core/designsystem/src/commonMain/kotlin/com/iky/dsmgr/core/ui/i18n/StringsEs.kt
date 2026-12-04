@@ -350,4 +350,10 @@ object StringsEs : DsmgrStrings {
     override val photosUnsupported = "Synology Photos no está instalado o habilitado en este NAS"
     override val photosItemCount: (Int) -> String = { "$it elementos" }
     override val photosBackToAlbums = "Volver a álbumes"
+    override val photosViewAll = "Todas"
+    override val photosViewFolders = "Carpetas"
+    override val photosFoldersEmpty = "No hay carpetas"
+    override val photosBackToParent = "Subir"
+    override val photosPrev = "Anterior"
+    override val photosNext = "Siguiente"
 }

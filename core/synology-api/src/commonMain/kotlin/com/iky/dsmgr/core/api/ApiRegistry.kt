@@ -201,6 +201,16 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 4
     }
+    val PhotosFolder = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Folder"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val PhotosTeamFolder = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Browse.Folder"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
     val PhotosThumbnail = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Thumbnail"
         override val minSupportedVersion = 1
