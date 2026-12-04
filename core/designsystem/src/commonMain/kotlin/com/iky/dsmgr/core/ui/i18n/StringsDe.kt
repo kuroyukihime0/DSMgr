@@ -282,6 +282,11 @@ object StringsDe : DsmgrStrings {
     override val settingsPowerFailed: (String) -> String = { "Vorgang fehlgeschlagen: $it" }
     override val settingsConfirmExecute = "Ausführen"
     override val settingsLogout = "Trennen & Abmelden"
+    override val settingsCacheTitle = "Lokaler Cache"
+    override val settingsCacheCalculating = "Wird berechnet..."
+    override val settingsCacheClearBtn = "Cache leeren"
+    override val settingsCacheClearing = "Wird geleert..."
+    override val settingsCacheCleared = "Cache geleert"
 
     override val updateSectionTitle = "App-Updates"
     override val updateCurrentVersion: (String) -> String = { "Aktuelle Version: v$it" }

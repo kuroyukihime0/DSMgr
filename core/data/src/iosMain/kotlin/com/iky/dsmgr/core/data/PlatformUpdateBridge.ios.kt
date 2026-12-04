@@ -22,6 +22,7 @@ import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSLock
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.create
@@ -76,6 +77,7 @@ actual suspend fun downloadAndInstallUpdate(
     val ipaPath = "$runDir/$safeName"
     val fileManager = NSFileManager.defaultManager
     var handedToPicker = false
+    withExportLock { activeDownloadDirPaths.add(runDir) }
 
     try {
         val dirOk = fileManager.createDirectoryAtPath(
@@ -87,8 +89,8 @@ actual suspend fun downloadAndInstallUpdate(
         if (!dirOk && !fileManager.fileExistsAtPath(runDir)) {
             error("Failed to create updates directory: $runDir")
         }
-        // Clean up stale cached .ipa/.part files and directories from previous update runs, skipping active exports
-        val protectedPaths = activeExportDelegates.map { it.tempDirPath }.toSet() + runDir
+        // Clean up stale cached .ipa/.part files and directories from previous update runs, skipping active exports/downloads
+        val protectedPaths = protectedIosExportDirPaths() + runDir
         runCatching {
             val existing = fileManager.contentsOfDirectoryAtPath(updatesDir, error = null)
             existing?.forEach { entry ->
@@ -174,10 +176,30 @@ actual suspend fun downloadAndInstallUpdate(
         }
         if (t is CancellationException) throw t
         Result.failure(t)
+    } finally {
+        withExportLock { activeDownloadDirPaths.remove(runDir) }
     }
 }
 
+private val exportStateLock = NSLock()
 private val activeExportDelegates = mutableSetOf<IosExportPickerDelegate>()
+private val activeDownloadDirPaths = mutableSetOf<String>()
+
+private inline fun <T> withExportLock(block: () -> T): T {
+    exportStateLock.lock()
+    return try {
+        block()
+    } finally {
+        exportStateLock.unlock()
+    }
+}
+
+internal fun protectedIosExportDirPaths(): Set<String> = withExportLock {
+    buildSet {
+        activeExportDelegates.forEach { add(it.tempDirPath) }
+        addAll(activeDownloadDirPaths)
+    }
+}
 
 @OptIn(ExperimentalForeignApi::class)
 private class IosExportPickerDelegate(
@@ -188,7 +210,7 @@ private class IosExportPickerDelegate(
         runCatching {
             NSFileManager.defaultManager.removeItemAtPath(tempDirPath, error = null)
         }
-        activeExportDelegates.remove(this)
+        withExportLock { activeExportDelegates.remove(this) }
     }
 
     override fun documentPicker(
@@ -218,7 +240,7 @@ private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: St
                 asCopy = true,
             )
             val delegate = IosExportPickerDelegate(tempDirPath)
-            activeExportDelegates.add(delegate)
+            withExportLock { activeExportDelegates.add(delegate) }
             picker.delegate = delegate
             picker.shouldShowFileExtensions = true
             topController.presentViewController(picker, animated = true, completion = null)

@@ -282,6 +282,11 @@ object StringsZhHans : DsmgrStrings {
     override val settingsPowerFailed: (String) -> String = { "操作失败：$it" }
     override val settingsConfirmExecute = "确认执行"
     override val settingsLogout = "断开连接并退出登录"
+    override val settingsCacheTitle = "本地缓存"
+    override val settingsCacheCalculating = "正在计算..."
+    override val settingsCacheClearBtn = "清除缓存"
+    override val settingsCacheClearing = "清理中..."
+    override val settingsCacheCleared = "缓存已清除"
 
     override val updateSectionTitle = "应用更新"
     override val updateCurrentVersion: (String) -> String = { "当前版本：v$it" }
