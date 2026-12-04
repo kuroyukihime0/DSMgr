@@ -37,6 +37,7 @@ interface AuthRepository {
     suspend fun handleSessionExpired(message: String = "登录会话已过期，请重新连接")
     fun clearSessionExpiredMessage()
     suspend fun logout()
+    fun addSessionChangeListener(listener: () -> Unit) {}
 }
 
 class DefaultAuthRepository(
@@ -52,8 +53,19 @@ class DefaultAuthRepository(
     override val sessionExpiredMessage: StateFlow<String?> = _sessionExpiredMessage.asStateFlow()
 
     private val sessionMutex = Mutex()
+    private val sessionChangeListeners = kotlinx.coroutines.flow.MutableStateFlow<List<() -> Unit>>(emptyList())
     private var sessionEpoch: Long = 0L
     private var currentHttpClient: HttpClient? = null
+
+    override fun addSessionChangeListener(listener: () -> Unit) {
+        sessionChangeListeners.value = sessionChangeListeners.value + listener
+    }
+
+    private fun notifySessionChanged() {
+        sessionChangeListeners.value.forEach { listener ->
+            runCatching { listener() }
+        }
+    }
 
     @Volatile
     override var activeClient: SynologyApiClient? = null
@@ -166,7 +178,7 @@ class DefaultAuthRepository(
                 if (sessionEpoch != attemptEpoch) {
                     false
                 } else {
-                    currentHttpClient?.close()
+                    runCatching { currentHttpClient?.close() }
                     currentHttpClient = httpClient
                     activeClient = client
                     if (legacyQcProfileId != null && legacyQcProfileId != profileId) {
@@ -181,6 +193,7 @@ class DefaultAuthRepository(
                         ),
                     )
                     _activeSession.value = session
+                    notifySessionChanged()
                     committed = true
                     true
                 }
@@ -243,6 +256,7 @@ class DefaultAuthRepository(
             activeClient = null
             _activeSession.value = null
             _sessionExpiredMessage.value = message
+            notifySessionChanged()
         }
     }
 
@@ -258,6 +272,7 @@ class DefaultAuthRepository(
             activeClient = null
             currentHttpClient = null
             _activeSession.value = null
+            notifySessionChanged()
             client to httpClient
         }
         try {
