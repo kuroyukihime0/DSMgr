@@ -41,11 +41,22 @@ jobs:
           DSMGR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew :composeApp:assembleRelease --no-daemon
 
+      - name: Rename Android Release APK
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(grep -E 'versionName\s*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
+          mkdir -p build/release-apk
+          APK_SRC=$(ls composeApp/build/outputs/apk/release/*.apk | head -n1)
+          cp "$APK_SRC" "build/release-apk/DSMgr-${VERSION}.apk"
+
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: release-android
-          path: composeApp/build/outputs/apk/release/*.apk
+          path: build/release-apk/DSMgr-*.apk
 
   build-desktop:
     name: Package Desktop (${{ matrix.platform }})
@@ -130,16 +141,21 @@ jobs:
 
       - name: Package Unsigned IPA
         run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(grep -E 'versionName\s*=' composeApp/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
           mkdir -p build/ipa/Payload
           cp -R build/ios-release/Build/Products/Release-iphoneos/DSMgr.app build/ipa/Payload/
           cd build/ipa
-          zip -r DSMgr-unsigned.ipa Payload
+          zip -r "DSMgr-${VERSION}.ipa" Payload
 
       - name: Upload Unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: release-ios-unsigned-ipa
-          path: build/ipa/DSMgr-unsigned.ipa
+          path: build/ipa/DSMgr-*.ipa
 
   publish-release:
     name: Publish GitHub Release
