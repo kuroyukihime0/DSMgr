@@ -259,6 +259,12 @@ class SynologyContainerTerminalSession(
                 _state.value = TerminalConnectionState.Closed(reason = "Disconnected")
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                if (!closed) {
+                    _state.value = TerminalConnectionState.Error(t.message ?: "Timed out waiting for container terminal")
+                }
+                return
+            }
             if (t is CancellationException) {
                 if (!closed) {
                     _state.value = TerminalConnectionState.Closed(reason = "Cancelled")

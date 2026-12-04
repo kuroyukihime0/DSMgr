@@ -65,6 +65,8 @@ actual suspend fun downloadAndInstallUpdate(
             val channel = response.bodyAsChannel()
             val buffer = ByteArray(16 * 1024)
             var downloaded = 0L
+            var lastReportedBytes = 0L
+            var lastReportedMs = android.os.SystemClock.elapsedRealtime()
             onProgress(0L, totalBytes)
 
             FileOutputStream(partFile).use { out ->
@@ -74,10 +76,18 @@ actual suspend fun downloadAndInstallUpdate(
                     if (read > 0) {
                         out.write(buffer, 0, read)
                         downloaded += read
-                        onProgress(downloaded, totalBytes)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastReportedMs >= 100L || downloaded - lastReportedBytes >= 131_072L) {
+                            onProgress(downloaded, totalBytes)
+                            lastReportedMs = now
+                            lastReportedBytes = downloaded
+                        }
                     }
                 }
                 out.flush()
+            }
+            if (downloaded != lastReportedBytes) {
+                onProgress(downloaded, totalBytes)
             }
         }
 

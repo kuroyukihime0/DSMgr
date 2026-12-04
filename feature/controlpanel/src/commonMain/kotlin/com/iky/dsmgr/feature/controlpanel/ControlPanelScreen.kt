@@ -89,6 +89,7 @@ fun ControlPanelScreen(
     var sshEnabled by remember { mutableStateOf(false) }
     var sshPortText by remember { mutableStateOf("22") }
     var telnetEnabled by remember { mutableStateOf(false) }
+    var sshLoaded by remember { mutableStateOf(false) }
 
     suspend fun loadTab(tab: ControlPanelTab) {
         val seq = ++tabRequestSeq
@@ -133,6 +134,7 @@ fun ControlPanelScreen(
                         sshEnabled = res.data.enabled
                         sshPortText = res.data.port.toString()
                         telnetEnabled = res.data.enableTelnet
+                        sshLoaded = true
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeq) {
@@ -481,6 +483,7 @@ fun ControlPanelScreen(
                                         }
                                         Switch(
                                             checked = sshEnabled,
+                                            enabled = sshLoaded && !isSavingSsh,
                                             onCheckedChange = { sshEnabled = it },
                                         )
                                     }
@@ -490,13 +493,14 @@ fun ControlPanelScreen(
                                         onValueChange = { sshPortText = it.filter(Char::isDigit).take(5) },
                                         label = { Text(s.cpSshPort) },
                                         singleLine = true,
+                                        enabled = sshLoaded && !isSavingSsh,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
 
                                     Button(
-                                        enabled = !isSavingSsh,
+                                        enabled = sshLoaded && !isSavingSsh,
                                         shape = RoundedCornerShape(14.dp),
                                         onClick = {
                                             val port = sshPortText.toIntOrNull()

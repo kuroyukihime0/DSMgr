@@ -93,9 +93,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
-    var isPowerBusy by remember { mutableStateOf(false) }
+    var busyPowerAction by remember { mutableStateOf<PowerAction?>(null) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember(session?.profile?.id) { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var switchingProfileId by remember { mutableStateOf<String?>(null) }
@@ -120,6 +120,9 @@ fun SettingsScreen(
                         if (res.error is DsmError.TwoFactorRequired) {
                             otpTargetProfile = profile
                             otpInput = ""
+                            if (!otpCode.isNullOrBlank()) {
+                                switchErrorText = s.errorMessage(res.error)
+                            }
                         } else {
                             switchErrorText = s.errorMessage(res.error)
                         }
@@ -171,7 +174,7 @@ fun SettingsScreen(
                                             .background(palette.statusSuccess),
                                     )
                                     Text(
-                                        text = if (revealEndpoints) active.profile.displayEndpoint else "••••••••••••",
+                                        text = if (revealEndpoints) active.profile.displayEndpoint else "********",
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -282,6 +285,7 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (isDefault) {
                                             Surface(
@@ -297,7 +301,7 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
-                                    val maskedEndpoint = if (revealEndpoints) profile.displayEndpoint else "••••••••••••"
+                                    val maskedEndpoint = if (revealEndpoints) profile.displayEndpoint else "********"
                                     Text(
                                         text = "$maskedEndpoint · ${profile.username}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -486,19 +490,19 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
-                                enabled = !isPowerBusy,
+                                enabled = busyPowerAction == null,
                                 onClick = { pendingPowerAction = PowerAction.REBOOT },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                if (isPowerBusy) {
+                                if (busyPowerAction == PowerAction.REBOOT) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 } else {
                                     Text(s.settingsReboot)
                                 }
                             }
                             OutlinedButton(
-                                enabled = !isPowerBusy,
+                                enabled = busyPowerAction == null,
                                 onClick = { pendingPowerAction = PowerAction.SHUTDOWN },
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -506,7 +510,11 @@ fun SettingsScreen(
                                 ),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(s.settingsShutdown)
+                                if (busyPowerAction == PowerAction.SHUTDOWN) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text(s.settingsShutdown)
+                                }
                             }
                         }
                         if (statusMessage != null) {
@@ -546,7 +554,12 @@ fun SettingsScreen(
 
     otpTargetProfile?.let { target ->
         AlertDialog(
-            onDismissRequest = { if (switchingProfileId == null) otpTargetProfile = null },
+            onDismissRequest = {
+                if (switchingProfileId == null) {
+                    otpTargetProfile = null
+                    switchErrorText = null
+                }
+            },
             title = { Text(target.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -624,7 +637,7 @@ fun SettingsScreen(
                     onClick = {
                         pendingPowerAction = null
                         scope.launch {
-                            isPowerBusy = true
+                            busyPowerAction = action
                             try {
                                 val result = when (action) {
                                     PowerAction.REBOOT -> dashboardRepository.rebootNas()
@@ -635,7 +648,7 @@ fun SettingsScreen(
                                     is DsmResult.Failure -> s.settingsPowerFailed(s.errorMessage(result.error))
                                 }
                             } finally {
-                                isPowerBusy = false
+                                busyPowerAction = null
                             }
                         }
                     },

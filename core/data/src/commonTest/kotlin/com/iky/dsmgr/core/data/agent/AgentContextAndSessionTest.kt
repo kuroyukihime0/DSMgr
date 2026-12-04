@@ -2,6 +2,7 @@ package com.iky.dsmgr.core.data.agent
 
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
@@ -228,5 +229,102 @@ class AgentContextAndSessionTest {
         assertEquals("tool", (repaired[3]["role"] as JsonPrimitive).contentOrNull)
         assertEquals("assistant", (repaired[4]["role"] as JsonPrimitive).contentOrNull)
         assertEquals("user", (repaired[5]["role"] as JsonPrimitive).contentOrNull)
+    }
+
+    @Test
+    fun sseAccumulatorParsesStreamedTextToolCallsAndCacheUsage() {
+        val acc = OpenAiSseAccumulator()
+        val d1 = acc.acceptDataPayload("""{"choices":[{"delta":{"content":"正在"}}]}""")
+        assertEquals("正在", d1.textDelta)
+        assertTrue(d1.hasAnyOutput)
+        val d2 = acc.acceptDataPayload("""{"choices":[{"delta":{"content":"检查"}}]}""")
+        assertEquals("检查", d2.textDelta)
+        assertTrue(d2.hasAnyOutput)
+        val d3 = acc.acceptDataPayload("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_w1","type":"function","function":{"name":"wait_","arguments":"{\"sec"}}]}}]}""")
+        assertNull(d3.textDelta)
+        assertTrue(d3.hasAnyOutput)
+        acc.acceptDataPayload("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"seconds","arguments":"onds\":20}"}}]}}]}""")
+        acc.acceptDataPayload("""{"choices":[],"usage":{"prompt_tokens":10000,"completion_tokens":450,"prompt_tokens_details":{"cached_tokens":6500}}}""")
+        acc.acceptDataPayload("[DONE]")
+
+        val reply = acc.buildResult { "gen_1" }
+        assertEquals("正在检查", reply.content)
+        assertEquals(1, reply.toolCalls.size)
+        assertEquals("call_w1", reply.toolCalls[0].id)
+        assertEquals("wait_seconds", reply.toolCalls[0].name)
+        assertEquals("""{"seconds":20}""", reply.toolCalls[0].argumentsJson)
+        assertNotNull(reply.usage)
+        assertEquals(10_000, reply.usage?.promptTokens)
+        assertEquals(450, reply.usage?.completionTokens)
+        assertEquals(6_500, reply.usage?.cachedTokens)
+        assertTrue(acc.currentOutputForSpeedEstimate.length > reply.content.length)
+    }
+
+    @Test
+    fun sseAccumulatorHandlesMissingToolIndexAndMidStreamErrors() {
+        val acc = OpenAiSseAccumulator()
+        acc.acceptDataPayload("""{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"wait_seconds","arguments":"{\"sec"}}]}}]}""")
+        acc.acceptDataPayload("""{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"onds\":10}"}}]}}]}""")
+        acc.acceptDataPayload("""{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"get_system_info","arguments":"{}"}}]}}]}""")
+
+        val reply = acc.buildResult { "gen_fallback" }
+        assertEquals(2, reply.toolCalls.size)
+        assertEquals("call_a", reply.toolCalls[0].id)
+        assertEquals("""{"seconds":10}""", reply.toolCalls[0].argumentsJson)
+        assertEquals("call_b", reply.toolCalls[1].id)
+        assertEquals("get_system_info", reply.toolCalls[1].name)
+
+        val errAcc = OpenAiSseAccumulator()
+        errAcc.acceptDataPayload("""{"error":{"message":"rate limit exceeded"}}""")
+        assertEquals("rate limit exceeded", errAcc.streamErrorMessage)
+    }
+
+    @Test
+    fun jsonIntOrNullAcceptsIntegerValuedFloats() {
+        val obj = buildJsonObject {
+            put("intVal", 15)
+            put("floatIntVal", 20.0)
+            put("strVal", "30")
+            put("fractionalVal", 12.5)
+        }
+        assertEquals(15, obj.intOrNull("intVal"))
+        assertEquals(20, obj.intOrNull("floatIntVal"))
+        assertEquals(30, obj.intOrNull("strVal"))
+        assertNull(obj.intOrNull("fractionalVal"))
+    }
+
+    @Test
+    fun sqlitePersistsSessionStatsAndCacheHitRate() = runTest {
+        val store = AgentSessionStore(dbPathProvider = { ":memory:" })
+        try {
+            val stats = AgentSessionStats(
+                requestRounds = 4,
+                lastInputTokens = 8_000,
+                lastOutputTokens = 320,
+                lastCachedTokens = 4_800,
+                totalInputTokens = 20_000L,
+                totalOutputTokens = 1_100L,
+                totalCachedTokens = 12_000L,
+                usageReportedByApi = true,
+                toolCallCounts = mapOf("wait_seconds" to 1, "get_container_logs" to 2),
+            )
+            assertEquals(0.6f, stats.cacheHitRate)
+            val s = PersistedAgentSession(
+                id = "s_stats",
+                title = "容器重启巡检",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 2_000L,
+                stats = stats,
+            )
+            store.saveSession("nas_1", s, estimatedTokens = 8_000, markAsActive = true)
+            val loaded = store.loadSession("nas_1", "s_stats")
+            assertNotNull(loaded)
+            assertEquals(4, loaded.stats.requestRounds)
+            assertEquals(12_000L, loaded.stats.totalCachedTokens)
+            assertEquals(2, loaded.stats.toolCallCounts["get_container_logs"])
+            assertEquals(1, loaded.stats.toolCallCounts["wait_seconds"])
+        } finally {
+            store.close()
+        }
     }
 }

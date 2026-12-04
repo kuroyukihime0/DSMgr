@@ -150,3 +150,30 @@ data class AgentContextUsage(
             0f
         }
 }
+
+@Serializable
+data class AgentSessionStats(
+    val requestRounds: Int = 0,
+    val lastInputTokens: Int = 0,
+    val lastOutputTokens: Int = 0,
+    val lastCachedTokens: Int = 0,
+    val totalInputTokens: Long = 0L,
+    val totalOutputTokens: Long = 0L,
+    val totalCachedTokens: Long = 0L,
+    val usageReportedByApi: Boolean = false,
+    val lastTokensPerSecond: Float? = null,
+    val toolCallCounts: Map<String, Int> = emptyMap(),
+) {
+    val totalToolCalls: Int
+        get() = toolCallCounts.values.sum()
+
+    /**
+     * Prompt cache hit ratio (0f..1f), or null if no cached tokens have been reported.
+     */
+    val cacheHitRate: Float?
+        get() = if (totalInputTokens > 0L && totalCachedTokens > 0L) {
+            (totalCachedTokens.toFloat() / totalInputTokens.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+}

@@ -129,11 +129,16 @@ internal object AgentToolLocalizer {
 
         val title = titleFor(tool, eff)
         val detail = when (tool.name) {
-            "get_container_logs" -> args.str("container_name").takeIf { it.isNotBlank() }?.let {
-                "$it (${args.intOr("limit", 80)})"
+            "wait_seconds" -> {
+                val sec = args.intOr("seconds", 0)
+                val reason = args.str("reason")
+                if (reason.isNotBlank()) "${sec}s ($reason)" else "${sec}s"
             }
-            "get_container_detail" -> args.str("container_name")
-            "control_container" -> "${args.str("action").lowercase()} ${args.str("container_name")}".trim()
+            "get_container_logs" -> args.str("name").ifBlank { args.str("container_name") }.takeIf { it.isNotBlank() }?.let {
+                "$it (${args.intOr("limit", 60)})"
+            }
+            "get_container_detail" -> args.str("name").ifBlank { args.str("container_name") }
+            "control_container" -> "${args.str("action").lowercase()} ${args.str("name").ifBlank { args.str("container_name") }}".trim()
             "get_compose_project", "update_compose_project" -> args.str("project_id")
             "create_compose_project" -> "${args.str("name")} (${args.str("share_path")})".trim()
             "control_compose_project" -> "${args.str("action").lowercase()} ${args.str("project_id")}".trim()
@@ -178,6 +183,7 @@ internal object AgentToolLocalizer {
     }
 
     private val zhHantTitles = mapOf(
+        "wait_seconds" to "等待指定時間",
         "get_nas_overview" to "查詢 NAS 概覽與儲存狀態",
         "list_containers" to "列出 Docker 容器",
         "get_container_logs" to "檢視容器日誌",
@@ -214,6 +220,7 @@ internal object AgentToolLocalizer {
     )
 
     private val enTitles = mapOf(
+        "wait_seconds" to "Wait",
         "get_nas_overview" to "Inspect NAS Overview & Storage",
         "list_containers" to "List Docker Containers",
         "get_container_logs" to "Read Container Logs",
@@ -250,6 +257,7 @@ internal object AgentToolLocalizer {
     )
 
     private val esTitles = mapOf(
+        "wait_seconds" to "Esperar",
         "get_nas_overview" to "Consultar estado del NAS",
         "list_containers" to "Listar contenedores Docker",
         "get_container_logs" to "Ver registros del contenedor",
@@ -286,6 +294,7 @@ internal object AgentToolLocalizer {
     )
 
     private val deTitles = mapOf(
+        "wait_seconds" to "Warten",
         "get_nas_overview" to "NAS-Übersicht & Speicher prüfen",
         "list_containers" to "Docker-Container auflisten",
         "get_container_logs" to "Container-Logs lesen",

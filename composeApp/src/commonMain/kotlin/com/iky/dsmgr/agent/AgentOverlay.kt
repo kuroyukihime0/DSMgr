@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,9 +39,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +85,7 @@ import com.iky.dsmgr.core.data.agent.formatAgentTokenCount
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentSessionSummary
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
@@ -97,6 +103,7 @@ import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import kotlin.math.roundToInt
 
 @Composable
 internal fun AgentOverlayScreen(
@@ -110,15 +117,17 @@ internal fun AgentOverlayScreen(
     val palette = dsmgrColors
     val messages by agentService.messages.collectAsState()
     val isBusy by agentService.isBusy.collectAsState()
+    val isStreaming by agentService.isStreaming.collectAsState()
     val sessions by agentService.sessions.collectAsState()
     val activeSessionId by agentService.activeSessionId.collectAsState()
     val contextUsage by agentService.contextUsage.collectAsState()
+    val sessionStats by agentService.sessionStats.collectAsState()
     val aiConfig by preferencesRepository.aiConfig.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
     var showConfigDialog by remember { mutableStateOf(false) }
     var showSessionsDialog by remember { mutableStateOf(false) }
-    var showClearConfirm by remember { mutableStateOf(false) }
+    var showStatsPopover by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialPrompt) {
         val prompt = initialPrompt?.trim()
@@ -196,26 +205,71 @@ internal fun AgentOverlayScreen(
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = s.agentTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = palette.headerTitle,
-                    maxLines = 1,
-                )
-                val subtitle = if (aiConfig.isConfigured) {
-                    val ctxText = "${formatAgentTokenCount(contextUsage.estimatedTokens)}/${formatAgentTokenCount(contextUsage.contextWindowTokens)}"
-                    "${aiConfig.model} · $ctxText"
-                } else {
-                    s.agentNotConfiguredHint
+            Box(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (aiConfig.isConfigured) {
+                                showStatsPopover = true
+                            } else {
+                                showConfigDialog = true
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = s.agentTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.headerTitle,
+                        maxLines = 1,
+                    )
+                    if (aiConfig.isConfigured) {
+                        val ctxText = "${formatAgentTokenCount(contextUsage.estimatedTokens)}/${formatAgentTokenCount(contextUsage.contextWindowTokens)}"
+                        val subColor = if (contextUsage.usageFraction >= 0.75f) palette.statusWarning else palette.headerSubtitle
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = aiConfig.model,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = subColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "· $ctxText ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = subColor,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = s.agentNotConfiguredHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.headerSubtitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (contextUsage.usageFraction >= 0.75f) palette.statusWarning else palette.headerSubtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+
+                DropdownMenu(
+                    expanded = showStatsPopover,
+                    onDismissRequest = { showStatsPopover = false },
+                    modifier = Modifier.widthIn(min = 260.dp, max = 304.dp),
+                ) {
+                    AgentSessionStatsPopoverContent(
+                        modelName = aiConfig.model.ifBlank { "—" },
+                        contextUsage = contextUsage,
+                        stats = sessionStats,
+                    )
+                }
             }
 
             Surface(
@@ -263,24 +317,6 @@ internal fun AgentOverlayScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.headerTitle,
                     )
-                }
-            }
-
-            if (messages.isNotEmpty()) {
-                Surface(
-                    onClick = { showClearConfirm = true },
-                    shape = CircleShape,
-                    color = palette.headerButtonBg,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = DsmgrIcons.Delete,
-                            contentDescription = s.agentClearDesc,
-                            tint = palette.headerTitle,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
         }
@@ -430,14 +466,45 @@ internal fun AgentOverlayScreen(
             border = BorderStroke(0.8.dp, palette.cardBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
+                val speed = sessionStats.lastTokensPerSecond
+                if (speed != null && speed.isFinite() && speed > 0f) {
+                    val formattedSpeed = formatSpeedValue(speed)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isStreaming) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                ),
+                        )
+                        Text(
+                            text = if (isStreaming) s.agentSpeedStreaming(formattedSpeed) else s.agentSpeedLast(formattedSpeed),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -505,32 +572,9 @@ internal fun AgentOverlayScreen(
                         }
                     }
                 }
+                }
             }
         }
-    }
-
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text(s.agentClearConfirmTitle) },
-            text = { Text(s.agentClearConfirmBody) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        agentService.clearConversation()
-                        showClearConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text(s.agentClearConfirmAction)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text(s.commonCancel)
-                }
-            },
-        )
     }
 
     if (showConfigDialog) {
@@ -1247,7 +1291,8 @@ private fun AgentSessionsDialog(
                     ) {
                         items(displayedSessions, key = { it.id }) { session ->
                             Surface(
-                                onClick = { onSelectSession(session.id) },
+                                onClick = { if (!isBusy) onSelectSession(session.id) },
+                                enabled = !isBusy,
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (session.isActive) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -1296,6 +1341,7 @@ private fun AgentSessionsDialog(
                                     }
                                     IconButton(
                                         onClick = { pendingDelete = session },
+                                        enabled = !isBusy,
                                         modifier = Modifier.size(32.dp),
                                     ) {
                                         Icon(
@@ -1318,4 +1364,201 @@ private fun AgentSessionsDialog(
             }
         },
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AgentSessionStatsPopoverContent(
+    modelName: String,
+    contextUsage: AgentContextUsage,
+    stats: AgentSessionStats,
+) {
+    val s = strings
+    val palette = dsmgrColors
+    val sortedTools = remember(stats.toolCallCounts) {
+        stats.toolCallCounts.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = s.agentStatsTitle,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    text = if (stats.usageReportedByApi) s.agentStatsSourceApi else s.agentStatsSourceEst,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        Text(
+            text = modelName,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        // Context bar
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = s.agentStatsContextLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${formatAgentTokenCount(contextUsage.estimatedTokens)} / ${formatAgentTokenCount(contextUsage.contextWindowTokens)} (${(contextUsage.usageFraction * 100).toInt()}%)",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (contextUsage.usageFraction >= 0.75f) palette.statusWarning else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { contextUsage.usageFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (contextUsage.usageFraction >= 0.75f) palette.statusWarning else MaterialTheme.colorScheme.primary,
+            )
+            if (contextUsage.compactionCount > 0) {
+                Text(
+                    text = s.agentSessionsCompactionCount(contextUsage.compactionCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = 0.6.dp, color = palette.cardBorder)
+
+        // Key metrics rows
+        StatsMetricRow(
+            label = s.agentStatsRoundsLabel,
+            value = stats.requestRounds.toString(),
+        )
+        StatsMetricRow(
+            label = s.agentStatsLastTokenLabel,
+            value = s.agentStatsInOutFormat(
+                formatAgentTokenCount(stats.lastInputTokens),
+                formatAgentTokenCount(stats.lastOutputTokens),
+            ),
+        )
+        StatsMetricRow(
+            label = s.agentStatsTotalTokenLabel,
+            value = s.agentStatsInOutFormat(
+                formatLongTokenCount(stats.totalInputTokens),
+                formatLongTokenCount(stats.totalOutputTokens),
+            ),
+        )
+        val cacheRate = stats.cacheHitRate
+        val cacheValue = if (cacheRate != null) {
+            val pctTenths = (cacheRate * 1000f).toInt()
+            val pctStr = "${pctTenths / 10}.${pctTenths % 10}%"
+            s.agentStatsCacheDetail(pctStr, formatLongTokenCount(stats.totalCachedTokens))
+        } else {
+            "—"
+        }
+        StatsMetricRow(
+            label = s.agentStatsCacheRateLabel,
+            value = cacheValue,
+        )
+
+        HorizontalDivider(thickness = 0.6.dp, color = palette.cardBorder)
+
+        // Tools called breakdown
+        Text(
+            text = s.agentStatsToolsLabel(stats.totalToolCalls),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (sortedTools.isEmpty()) {
+            Text(
+                text = s.agentStatsToolsEmpty,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 160.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    sortedTools.forEach { (toolName, count) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.5.dp, palette.cardBorder),
+                        ) {
+                            Text(
+                                text = "$toolName ×$count",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsMetricRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private fun formatLongTokenCount(tokens: Long): String =
+    formatAgentTokenCount(tokens.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+
+private fun formatSpeedValue(tokPerSec: Float): String {
+    if (!tokPerSec.isFinite() || tokPerSec <= 0f) return "0.0"
+    val tenths = (tokPerSec * 10f).roundToInt().coerceAtLeast(1)
+    return "${tenths / 10}.${tenths % 10}"
 }

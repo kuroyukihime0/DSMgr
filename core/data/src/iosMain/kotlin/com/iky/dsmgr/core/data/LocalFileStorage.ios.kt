@@ -46,11 +46,13 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
     return object : DownloadedFileSink {
         override fun write(buffer: ByteArray, length: Int) {
             if (length <= 0) return
-            val data = buffer.usePinned { pinned ->
-                NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
-            }
-            if (!handle.writeData(data, error = null)) {
-                error("Failed to write chunk to file: $filePath")
+            kotlinx.cinterop.autoreleasepool {
+                val data = buffer.usePinned { pinned ->
+                    NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
+                }
+                if (!handle.writeData(data, error = null)) {
+                    error("Failed to write chunk to file: $filePath")
+                }
             }
         }
 
