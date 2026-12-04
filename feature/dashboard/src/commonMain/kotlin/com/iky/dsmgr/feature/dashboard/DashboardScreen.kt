@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,15 +98,28 @@ fun DashboardScreen(
 ) {
     val s = strings
     val session by authRepository.activeSession.collectAsState()
+    val cachedState by dashboardRepository.cachedState.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var selectedTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
-    var snapshot by remember { mutableStateOf<DashboardSnapshot?>(null) }
-    var processes by remember { mutableStateOf<List<ProcessInfo>>(emptyList()) }
-    var cpuHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var memHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var rxHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var txHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    val currentProfileId = session?.profile?.id
+    val activeCache = cachedState?.takeIf { it.profileId == currentProfileId }
+
+    var selectedTabName by rememberSaveable { mutableStateOf(DashboardTab.OVERVIEW.name) }
+    val selectedTab = runCatching { DashboardTab.valueOf(selectedTabName) }.getOrDefault(DashboardTab.OVERVIEW)
+
+    var localSnapshot by remember(currentProfileId) { mutableStateOf<DashboardSnapshot?>(null) }
+    var localProcesses by remember(currentProfileId) { mutableStateOf<List<ProcessInfo>>(emptyList()) }
+    var localCpuHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localMemHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localRxHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localTxHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+
+    val snapshot = activeCache?.snapshot ?: localSnapshot
+    val processes = activeCache?.processes?.takeIf { it.isNotEmpty() } ?: localProcesses
+    val cpuHistory = activeCache?.cpuHistory?.takeIf { it.isNotEmpty() } ?: localCpuHistory
+    val memHistory = activeCache?.memHistory?.takeIf { it.isNotEmpty() } ?: localMemHistory
+    val rxHistory = activeCache?.rxHistory?.takeIf { it.isNotEmpty() } ?: localRxHistory
+    val txHistory = activeCache?.txHistory?.takeIf { it.isNotEmpty() } ?: localTxHistory
 
     var isRefreshing by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -115,13 +129,13 @@ fun DashboardScreen(
         try {
             when (val result = dashboardRepository.fetchDashboard()) {
                 is DsmResult.Success -> {
-                    snapshot = result.data
+                    localSnapshot = result.data
                     errorText = null
                     result.data.utilization?.let { u ->
-                        cpuHistory = (cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
-                        memHistory = (memHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
-                        rxHistory = (rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
-                        txHistory = (txHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+                        localCpuHistory = (localCpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
+                        localMemHistory = (localMemHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
+                        localRxHistory = (localRxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
+                        localTxHistory = (localTxHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
                     }
                 }
                 is DsmResult.Failure -> {
@@ -130,7 +144,7 @@ fun DashboardScreen(
             }
             if (includeProcesses) {
                 when (val procResult = dashboardRepository.listProcesses()) {
-                    is DsmResult.Success -> processes = procResult.data
+                    is DsmResult.Success -> localProcesses = procResult.data
                     is DsmResult.Failure -> Unit
                 }
             }
@@ -139,17 +153,12 @@ fun DashboardScreen(
         }
     }
 
-    LaunchedEffect(session?.profile?.id) {
-        snapshot = null
-        processes = emptyList()
-        cpuHistory = emptyList()
-        memHistory = emptyList()
-        rxHistory = emptyList()
-        txHistory = emptyList()
-        errorText = null
-    }
-
-    LaunchedEffect(session?.profile?.id, selectedTab) {
+    LaunchedEffect(currentProfileId, selectedTab) {
+        val hasWarmData = activeCache?.snapshot != null &&
+            (selectedTab != DashboardTab.MONITOR || activeCache.processes.isNotEmpty())
+        if (hasWarmData) {
+            delay(3_000L)
+        }
         while (isActive && session != null) {
             if (!isRefreshing) {
                 loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
@@ -203,7 +212,7 @@ fun DashboardScreen(
             DsmgrSegmentedControl(
                 options = DashboardTab.entries,
                 selected = selectedTab,
-                onSelect = { selectedTab = it },
+                onSelect = { selectedTabName = it.name },
                 label = { tab ->
                     if (tab == DashboardTab.OVERVIEW) s.dashTabOverview else s.dashTabMonitor
                 },

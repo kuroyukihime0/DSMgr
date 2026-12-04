@@ -266,7 +266,43 @@ fun PhotosScreen(
     }
 
     LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, currentFolder?.id) {
-        loadInitial(clearExisting = true)
+        val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        when {
+            activeTab == PhotosTab.ALBUMS && selectedAlbum == null -> {
+                val cached = photosRepository.getCachedAlbums()
+                if (cached != null) {
+                    albums = cached.distinctBy { it.id }
+                    errorText = null
+                } else {
+                    loadInitial(clearExisting = true)
+                }
+            }
+            activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS -> {
+                val parentId = currentFolder?.id
+                val cachedFolders = photosRepository.getCachedFolders(space, parentId)
+                val cachedItems = photosRepository.getCachedItems(space, albumId = null, folderId = parentId ?: 0L)
+                if (cachedFolders != null) {
+                    folders = cachedFolders.distinctBy { it.id }
+                    items = cachedItems.orEmpty().distinctBy { it.id }
+                    hasMore = (cachedItems?.size ?: 0) >= PAGE_SIZE
+                    errorText = null
+                } else {
+                    loadInitial(clearExisting = true)
+                }
+            }
+            else -> {
+                val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
+                val cachedItems = photosRepository.getCachedItems(space, albumId = albumId, folderId = null)
+                if (cachedItems != null) {
+                    folders = emptyList()
+                    items = cachedItems.distinctBy { it.id }
+                    hasMore = cachedItems.size >= PAGE_SIZE
+                    errorText = null
+                } else {
+                    loadInitial(clearExisting = true)
+                }
+            }
+        }
     }
 
     val subtitle = when {

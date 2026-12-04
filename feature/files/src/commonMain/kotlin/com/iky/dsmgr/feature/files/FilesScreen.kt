@@ -78,7 +78,9 @@ fun FilesScreen(
     val transferTasks by transferRepository.tasks.collectAsState()
 
     var currentPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var entries by remember {
+        mutableStateOf(fileStationRepository.getCachedDirectory(currentPath).orEmpty())
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -158,8 +160,14 @@ fun FilesScreen(
     }
 
     LaunchedEffect(currentPath) {
-        searchQuery = ""
-        reload(currentPath)
+        val cached = fileStationRepository.getCachedDirectory(currentPath)
+        if (cached != null) {
+            entries = cached
+            errorText = null
+        } else {
+            searchQuery = ""
+            reload(currentPath)
+        }
     }
 
     val filteredEntries = remember(entries, searchQuery) {
