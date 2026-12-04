@@ -6,15 +6,19 @@
 
 ## 界面预览
 
-### 移动端（浅色 / 深色）
+### 移动端（浅色 / 深色 / 专项功能）
 
-| 登录与节点管理 | 首页概览（浅色） | 首页概览（深色） | Synology Photos |
+| 登录与节点管理 | 首页概览（浅色） | 首页概览（深色） | AI 运维助手 |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/previews/01_auth_light.png" width="200" alt="登录页" /> | <img src="docs/previews/02_dashboard_light.png" width="200" alt="首页概览浅色" /> | <img src="docs/previews/03_dashboard_dark.png" width="200" alt="首页概览深色" /> | <img src="docs/previews/06_photos.png" width="200" alt="Synology Photos" /> |
+| <img src="docs/previews/01_auth_light.png" width="200" alt="登录页" /> | <img src="docs/previews/02_dashboard_light.png" width="200" alt="首页概览浅色" /> | <img src="docs/previews/03_dashboard_dark.png" width="200" alt="首页概览深色" /> | <img src="docs/previews/13_ai_agent.png" width="200" alt="AI 运维助手" /> |
 
-| 文件管理 | Docker 容器管理 | 控制面板 | 运维中心 & 设置 |
+| Synology Photos | 照片全屏详情 | 文件管理 | Docker 容器管理 |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/previews/05_files.png" width="200" alt="文件管理" /> | <img src="docs/previews/07_docker.png" width="200" alt="Docker 容器管理" /> | <img src="docs/previews/08_controlpanel.png" width="200" alt="控制面板" /> | <img src="docs/previews/09_opshub.png" width="200" alt="运维中心" /> |
+| <img src="docs/previews/06_photos.png" width="200" alt="Synology Photos" /> | <img src="docs/previews/11_photo_detail.png" width="200" alt="照片全屏详情" /> | <img src="docs/previews/05_files.png" width="200" alt="文件管理" /> | <img src="docs/previews/07_docker.png" width="200" alt="Docker 容器管理" /> |
+
+| 原生容器终端 | 控制面板 | 运维中心 | 设置与更新 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/previews/12_docker_terminal.png" width="200" alt="原生容器终端" /> | <img src="docs/previews/08_controlpanel.png" width="200" alt="控制面板" /> | <img src="docs/previews/09_opshub.png" width="200" alt="运维中心" /> | <img src="docs/previews/10_settings.png" width="200" alt="设置与更新" /> |
 
 ### 桌面宽屏（macOS / Windows / Linux）
 
@@ -42,7 +46,8 @@
 | **控制台 & 资源监控** | Compound 复合请求实时采样（3s 周期）、CPU / 内存 / 网络 Canvas 实时折线趋势图、存储卷概览、在线连接用户、Top 进程任务管理器 |
 | **文件管理 (File Station)** | 共享文件夹与层级目录浏览、面包屑导航、文件名实时筛选、新建/重命名/删除、共享链接管理、流式文本预览（防大文件 OOM）、流式分块下载与文本上传传输队列 |
 | **相册 (Synology Photos)** | 个人空间 / 共享空间 / 相册 / 多级文件夹浏览与封面加载（Coil 3 内存+磁盘二级缓存）、全屏沉浸式大图滑动与捏合缩放预览、流式原图下载 |
-| **容器管理 (Container Manager)** | 容器列表与状态筛选、启停/重启/强制停止/删除/详情/日志；Compose 项目管理与 **YAML 实时语法高亮编辑**；本地镜像列表/拉取/删除 |
+| **AI 运维助手 (Agent)** | 内置 **33 项** MCP 风格 DSM 运维工具（系统巡检、硬盘温度/SMART、Docker 容器/镜像/Compose/Shell、文件读写与分享、套件、日志、计划任务、VMM、Download Station），支持 OpenAI 兼容端点（DeepSeek / OpenAI / Gemini / OpenRouter / 本地 Ollama）、变更/高危操作人工审批卡片、**272k 默认可配置自动上下文压缩**（单次超大工具返回按窗口 50% 自动精简并标注）、**本地 SQLite 无上限多会话存储与跨会话关键词搜索**，以及支持 GFM 表格与代码复制的原生 Markdown 渲染 |
+| **容器管理 (Container Manager)** | 容器列表与状态筛选、启停/重启/强制停止/删除/详情/日志、**原生 WebSocket 容器终端（`/docker/ws`）**（ANSI 彩色输出、自定义入口 `/bin/bash`/`/bin/sh`、快捷按键栏与会话抢占）；Compose 项目管理与 **YAML 实时语法高亮编辑**；本地镜像列表/拉取/删除 |
 | **下载中心 (Download Station)** | 自动适配 v2/v1 接口、任务进度与速率监控、新建 HTTP/HTTPS/Magnet 任务、暂停/恢复/删除 |
 | **存储空间管理员** | 存储卷使用率、存储池 RAID 状态、物理硬盘温度与 S.M.A.R.T. 健康详情 |
 | **套件中心 (Package Center)** | 已安装套件搜索与状态筛选、一键启动与停用 |
@@ -72,7 +77,7 @@
 ## 技术栈与项目架构
 
 - **语言与框架**：Kotlin 2.1.20、Compose Multiplatform 1.8.0、Material 3、Coroutines、Kotlinx Serialization
-- **网络与依赖注入**：Ktor Client 3.1.1（Android/Desktop 使用 OkHttp，iOS 使用 Darwin）、Koin 4.0
+- **网络、存储与依赖注入**：Ktor Client 3.1.2（Android/Desktop 使用 OkHttp，iOS 使用 Darwin）、AndroidX SQLite 2.5.1（`BundledSQLiteDriver` WAL 模式本地持久化）、Coil 3.1.0（内存 + 持久磁盘二级缓存）、Koin 4.0.4
 - **响应式自适应布局**：宽屏（Desktop / 平板 `>= 600dp`）采用侧边 `NavigationRail`，窄屏（手机 `< 600dp`）采用底部 `NavigationBar` + 二级页面返回导航与系统返回键拦截
 
 ```text

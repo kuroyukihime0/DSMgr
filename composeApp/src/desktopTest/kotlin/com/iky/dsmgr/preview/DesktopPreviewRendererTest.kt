@@ -11,7 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.OpsHubScreen
+import com.iky.dsmgr.agent.AgentOverlayScreen
+import com.iky.dsmgr.core.api.ContainerTerminalSession
 import com.iky.dsmgr.core.api.SynologyApiClient
+import com.iky.dsmgr.core.api.TerminalConnectionState
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.ContainerRepository
 import com.iky.dsmgr.core.data.ControlPanelRepository
@@ -22,6 +25,15 @@ import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.UpdateRepository
+import com.iky.dsmgr.core.data.agent.DsmAgentService
+import com.iky.dsmgr.core.model.AgentContextUsage
+import com.iky.dsmgr.core.model.AgentMessage
+import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionSummary
+import com.iky.dsmgr.core.model.AgentToolCallRecord
+import com.iky.dsmgr.core.model.AgentToolCallStatus
+import com.iky.dsmgr.core.model.AgentToolRisk
+import com.iky.dsmgr.core.model.AiProviderConfig
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.AppUpdateInfo
@@ -69,13 +81,18 @@ import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
+import com.iky.dsmgr.feature.docker.ContainerTerminalOverlay
 import com.iky.dsmgr.feature.docker.DockerScreen
 import com.iky.dsmgr.feature.files.FilesScreen
+import com.iky.dsmgr.feature.photos.PhotoFullScreenPreview
 import com.iky.dsmgr.feature.photos.PhotosScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
@@ -101,6 +118,7 @@ class DesktopPreviewRendererTest {
         renderPng(File(outDir, "02_dashboard_light.png"), 390, 844, darkTheme = false, isCompact = true) {
             DashboardScreen(
                 onOpenQuickTool = {},
+                onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
             )
@@ -108,6 +126,7 @@ class DesktopPreviewRendererTest {
         renderPng(File(outDir, "03_dashboard_dark.png"), 390, 844, darkTheme = true, isCompact = true) {
             DashboardScreen(
                 onOpenQuickTool = {},
+                onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
             )
@@ -115,6 +134,7 @@ class DesktopPreviewRendererTest {
         renderPng(File(outDir, "04_dashboard_desktop.png"), 1140, 760, darkTheme = false, isCompact = false) {
             DashboardScreen(
                 onOpenQuickTool = {},
+                onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
             )
@@ -133,6 +153,7 @@ class DesktopPreviewRendererTest {
         }
         renderPng(File(outDir, "07_docker.png"), 390, 844, darkTheme = false, isCompact = true) {
             DockerScreen(
+                onAskAi = {},
                 containerRepository = remember { MockDockerRepo() },
             )
         }
@@ -144,6 +165,7 @@ class DesktopPreviewRendererTest {
         renderPng(File(outDir, "09_opshub.png"), 390, 844, darkTheme = false, isCompact = true) {
             OpsHubScreen(
                 onOpenTool = {},
+                onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
             )
         }
@@ -153,6 +175,29 @@ class DesktopPreviewRendererTest {
                 dashboardRepository = remember { MockDashboardRepo() },
                 preferencesRepository = remember { MockPrefsRepo() },
                 updateRepository = remember { MockUpdateRepo() },
+            )
+        }
+        renderPng(File(outDir, "11_photo_detail.png"), 390, 844, darkTheme = true, isCompact = true, settleFrames = 10, sleepMs = 50L) {
+            PhotoFullScreenPreview(
+                items = DesktopMockData.photoItems,
+                initialIndex = 0,
+                photosRepository = remember { MockPhotosRepo() },
+            )
+        }
+        renderPng(File(outDir, "12_docker_terminal.png"), 390, 844, darkTheme = true, isCompact = true, settleFrames = 8, sleepMs = 40L) {
+            ContainerTerminalOverlay(
+                containerName = "emby-server",
+                entryCommand = "/bin/bash",
+                containerRepository = remember { MockDockerRepo() },
+                s = StringsZhHans,
+                onDismiss = {},
+            )
+        }
+        renderPng(File(outDir, "13_ai_agent.png"), 390, 844, darkTheme = false, isCompact = true, settleFrames = 6, sleepMs = 30L) {
+            AgentOverlayScreen(
+                onDismiss = {},
+                agentService = remember { MockAgentService() },
+                preferencesRepository = remember { MockPrefsRepo() },
             )
         }
     }
@@ -412,6 +457,31 @@ private class MockDockerRepo : ContainerRepository {
     override suspend fun listImages() = DsmResult.Success(listOf(DockerImage("i1", "emby/embyserver", listOf("4.10"), 620_000_000L)))
     override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
     override suspend fun pullImage(repository: String, tag: String) = DsmResult.Success(Unit)
+    override fun openTerminal(containerName: String, command: String?, scope: CoroutineScope): ContainerTerminalSession =
+        object : ContainerTerminalSession {
+            override val containerName = containerName
+            override val entryCommand = command
+            override val state: StateFlow<TerminalConnectionState> = MutableStateFlow(TerminalConnectionState.Connected)
+            override val outputChunks: Flow<String> = flowOf(
+                "\u001B[1;32mroot@emby-server\u001B[0m:\u001B[1;34m/config\u001B[0m# uname -a\r\n" +
+                    "Linux emby-server 5.10.55+ #86009 SMP x86_64 GNU/Linux\r\n" +
+                    "\u001B[1;32mroot@emby-server\u001B[0m:\u001B[1;34m/config\u001B[0m# ls -lh /config\r\n" +
+                    "total 48K\r\n" +
+                    "drwxr-xr-x 6 emby emby 4.0K Dec  4 18:10 \u001B[1;34mcache\u001B[0m\r\n" +
+                    "drwxr-xr-x 4 emby emby 4.0K Dec  4 17:42 \u001B[1;34mconfig\u001B[0m\r\n" +
+                    "drwxr-xr-x 5 emby emby 4.0K Dec  4 18:55 \u001B[1;34mdata\u001B[0m\r\n" +
+                    "drwxr-xr-x 2 emby emby 4.0K Dec  4 18:00 \u001B[1;34mlogs\u001B[0m\r\n" +
+                    "\u001B[1;32mroot@emby-server\u001B[0m:\u001B[1;34m/config\u001B[0m# tail -n 3 logs/embyserver.txt\r\n" +
+                    "2026-12-04 18:55:11.204 \u001B[36mInfo\u001B[0m Server: Library scan completed in 1.4s\r\n" +
+                    "2026-12-04 18:55:14.889 \u001B[32mInfo\u001B[0m HttpServer: Listening on :8096 (HTTP/2)\r\n" +
+                    "2026-12-04 18:55:18.012 \u001B[33mInfo\u001B[0m Transcoder: VAAPI hardware accel ready\r\n" +
+                    "\u001B[1;32mroot@emby-server\u001B[0m:\u001B[1;34m/config\u001B[0m# ",
+            )
+            override suspend fun sendInput(text: String) = Unit
+            override suspend fun resize(rows: Int, cols: Int) = Unit
+            override suspend fun forceAttach() = Unit
+            override suspend fun close() = Unit
+        }
 }
 
 private class MockControlPanelRepo : ControlPanelRepository {
@@ -436,6 +506,14 @@ private class MockPrefsRepo : PreferencesRepository {
     override val autoCheckUpdates = MutableStateFlow(true)
     override val defaultProfileId = MutableStateFlow<String?>(DesktopMockData.homeNas.id)
     override val photosViewMode = MutableStateFlow("ALL")
+    override val aiConfig = MutableStateFlow(
+        AiProviderConfig(
+            baseUrl = "https://api.deepseek.com/v1",
+            apiKey = "sk-preview-demo",
+            model = "deepseek-chat",
+            contextWindowTokens = 272_000,
+        ),
+    )
     override fun setThemeMode(mode: AppThemeMode) { themeMode.value = mode }
     override fun setLanguage(language: AppLanguage) { this.language.value = language }
     override fun setAutoCheckUpdates(enabled: Boolean) { autoCheckUpdates.value = enabled }
@@ -450,7 +528,7 @@ private class MockPrefsRepo : PreferencesRepository {
 }
 
 private class MockUpdateRepo : UpdateRepository {
-    override val currentVersion = "0.5.1"
+    override val currentVersion = "1.3.0"
     override val supportsInAppInstall = true
     override val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     override val installState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
@@ -459,4 +537,75 @@ private class MockUpdateRepo : UpdateRepository {
     override fun ignoreVersion(versionTag: String) = Unit
     override fun dismissUpdatePrompt() = Unit
     override fun resetInstallState() = Unit
+}
+
+private class MockAgentService : DsmAgentService {
+    override val messages: StateFlow<List<AgentMessage>> = MutableStateFlow(
+        listOf(
+            AgentMessage(
+                id = "u_1",
+                role = AgentRole.USER,
+                text = "帮我巡检一下 NAS 存储与硬盘温度，并检查容器运行状态",
+            ),
+            AgentMessage(
+                id = "a_2",
+                role = AgentRole.ASSISTANT,
+                toolCalls = listOf(
+                    AgentToolCallRecord(
+                        id = "tc_1",
+                        toolName = "get_storage_health",
+                        displayTitle = "查询存储空间与硬盘健康",
+                        argumentsSummary = "获取存储池、卷与各硬盘温度/SMART 健康状态",
+                        argumentsPreview = "{}",
+                        risk = AgentToolRisk.READ_ONLY,
+                        status = AgentToolCallStatus.SUCCEEDED,
+                        resultText = "Volume 1 (Btrfs): 7.12 TB / 14.55 TB (48%)\nDisk 1: 36°C normal\nDisk 2: 38°C normal",
+                    ),
+                    AgentToolCallRecord(
+                        id = "tc_2",
+                        toolName = "list_containers",
+                        displayTitle = "列出 Docker 容器",
+                        argumentsSummary = "获取所有容器及运行状态",
+                        argumentsPreview = "{}",
+                        risk = AgentToolRisk.READ_ONLY,
+                        status = AgentToolCallStatus.SUCCEEDED,
+                        resultText = "4 containers (3 running, 1 stopped)",
+                    ),
+                ),
+                text = """
+                    ## NAS 健康巡检报告
+
+                    | 检查项 | 实时状态 | 结论 |
+                    |---|---|---|
+                    | CPU / 内存 | **18%** / `6.4 GB` | 负载平稳 |
+                    | 物理硬盘温度 | `36°C` ~ `38°C` | SMART 正常 |
+                    | 存储卷 1 | `7.12 / 14.55 TB` | 48% 充裕 |
+                    | Docker 容器 | 3 运行 / 1 已停止 | `qbittorrent` 已退出 |
+
+                    > 提示：`qbittorrent` 已于 2 小时前退出，如需自动拉起可直接点击下方确认。
+                """.trimIndent(),
+            ),
+        ),
+    )
+    override val isBusy: StateFlow<Boolean> = MutableStateFlow(false)
+    override val sessions: StateFlow<List<AgentSessionSummary>> = MutableStateFlow(
+        listOf(
+            AgentSessionSummary("s1", "NAS 存储与容器健康巡检", 1764500000L, 2, 14_200, isActive = true),
+            AgentSessionSummary("s2", "排查 nginx 502 日志", 1764420000L, 6, 38_400, isActive = false),
+        ),
+    )
+    override val activeSessionId: StateFlow<String?> = MutableStateFlow("s1")
+    override val contextUsage: StateFlow<AgentContextUsage> = MutableStateFlow(
+        AgentContextUsage(estimatedTokens = 14_200, contextWindowTokens = 272_000, compactionCount = 0),
+    )
+    override fun sendMessage(userPrompt: String) = Unit
+    override fun approveToolCall(callId: String, approved: Boolean) = Unit
+    override fun stop() = Unit
+    override fun clearConversation() = Unit
+    override fun createNewSession() = Unit
+    override fun selectSession(sessionId: String) = Unit
+    override fun deleteSession(sessionId: String) = Unit
+    override fun compactConversation() = Unit
+    override suspend fun searchSessions(query: String) = sessions.value
+    override suspend fun testConnection(config: AiProviderConfig) = Result.success("OK")
 }

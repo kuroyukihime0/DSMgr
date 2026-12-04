@@ -2,8 +2,12 @@ package com.iky.dsmgr.core.data.agent
 
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.currentEpochMillis
+import com.iky.dsmgr.core.data.ioDispatcher
+import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionSummary
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
@@ -11,6 +15,7 @@ import com.iky.dsmgr.core.model.AiProviderConfig
 import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.network.DsmJson
 import com.iky.dsmgr.core.network.createPlatformHttpClient
+import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -20,7 +25,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -32,11 +36,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,25 +55,54 @@ import kotlinx.serialization.json.put
 interface DsmAgentService {
     val messages: StateFlow<List<AgentMessage>>
     val isBusy: StateFlow<Boolean>
+    val sessions: StateFlow<List<AgentSessionSummary>>
+    val activeSessionId: StateFlow<String?>
+    val contextUsage: StateFlow<AgentContextUsage>
 
     fun sendMessage(userPrompt: String)
     fun approveToolCall(callId: String, approved: Boolean)
     fun stop()
     fun clearConversation()
+    fun createNewSession()
+    fun selectSession(sessionId: String)
+    fun deleteSession(sessionId: String)
+    fun compactConversation()
+    suspend fun searchSessions(query: String): List<AgentSessionSummary>
     suspend fun testConnection(config: AiProviderConfig): Result<String>
 }
 
-class DefaultDsmAgentService(
+class DefaultDsmAgentService internal constructor(
     private val authRepository: AuthRepository,
     private val preferencesRepository: PreferencesRepository,
     private val toolRegistry: DsmToolRegistry,
+    private val sessionStore: AgentSessionStore,
 ) : DsmAgentService {
 
+    constructor(
+        authRepository: AuthRepository,
+        preferencesRepository: PreferencesRepository,
+        toolRegistry: DsmToolRegistry,
+    ) : this(authRepository, preferencesRepository, toolRegistry, AgentSessionStore())
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val runMutex = Mutex()
+
+    // Short-lived lock protecting session index, activeSessionId, llmHistory, and disk index updates.
+    // Never held across network calls or tool approval waits, so unrelated actions (like deleting
+    // an inactive session) never block behind a running agent loop.
+    private val stateMutex = Mutex()
     private val approvalMutex = Mutex()
     private val pendingApprovals = mutableMapOf<String, CompletableDeferred<Boolean>>()
+
+    // Guarded by stateMutex
     private val llmHistory = mutableListOf<JsonObject>()
+    private val indexById = LinkedHashMap<String, PersistedAgentSessionIndexEntry>()
+    private var currentNamespace: String = resolveNamespace()
+    private var currentCompactionCount: Int = 0
+    private var namespaceInitialized: Boolean = false
+
+    private val toolsSchemaOverheadTokens: Int by lazy {
+        AgentContextManager.estimateTextTokens(toolRegistry.toOpenAiToolsJson().toString())
+    }
 
     private val _messages = MutableStateFlow<List<AgentMessage>>(emptyList())
     override val messages: StateFlow<List<AgentMessage>> = _messages.asStateFlow()
@@ -74,54 +110,131 @@ class DefaultDsmAgentService(
     private val _isBusy = MutableStateFlow(false)
     override val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _sessions = MutableStateFlow<List<AgentSessionSummary>>(emptyList())
+    override val sessions: StateFlow<List<AgentSessionSummary>> = _sessions.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow<String?>(null)
+    override val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
+
+    private val _contextUsage = MutableStateFlow(
+        AgentContextUsage(
+            estimatedTokens = 0,
+            contextWindowTokens = preferencesRepository.aiConfig.value.effectiveContextWindowTokens,
+            compactionCount = 0,
+        ),
+    )
+    override val contextUsage: StateFlow<AgentContextUsage> = _contextUsage.asStateFlow()
+
+    // Lock-free atomic counters (CAS via MutableStateFlow.updateAndGet)
+    private val epochCounter = MutableStateFlow(0L)
+    private val idCounter = MutableStateFlow(0L)
+
     @Volatile
     private var activeJob: Job? = null
 
-    @Volatile
-    private var conversationEpoch: Long = 0L
-
-    private var messageSeq = 0L
-
     init {
-        authRepository.addSessionChangeListener { clearConversation() }
+        serviceScope.launch {
+            stateMutex.withLock {
+                if (!namespaceInitialized) {
+                    loadNamespaceLocked(resolveNamespace())
+                    namespaceInitialized = true
+                }
+            }
+        }
+        authRepository.addSessionChangeListener {
+            onNasSessionChanged()
+        }
+        serviceScope.launch {
+            preferencesRepository.aiConfig.collectLatest { cfg ->
+                _contextUsage.update { prev ->
+                    prev.copy(contextWindowTokens = cfg.effectiveContextWindowTokens)
+                }
+            }
+        }
+    }
+
+    private fun resolveNamespace(): String {
+        val profileId = authRepository.activeSession.value?.profile?.id
+        return profileId?.takeIf { it.isNotBlank() } ?: "default"
+    }
+
+    private fun bumpEpochAndCancelActive(): Long {
+        val nextEpoch = epochCounter.updateAndGet { it + 1L }
+        val jobToCancel = activeJob
+        activeJob = null
+        jobToCancel?.cancel()
+        _isBusy.value = false
+        return nextEpoch
+    }
+
+    private fun onNasSessionChanged() {
+        val targetEpoch = bumpEpochAndCancelActive()
+        serviceScope.launch {
+            cancelAllPendingApprovals()
+            stateMutex.withLock {
+                if (epochCounter.value != targetEpoch) return@withLock
+                val nextNs = resolveNamespace()
+                if (!namespaceInitialized || nextNs != currentNamespace) {
+                    if (namespaceInitialized) {
+                        persistCurrentSessionLocked()
+                    }
+                    loadNamespaceLocked(nextNs)
+                    namespaceInitialized = true
+                }
+            }
+        }
     }
 
     override fun sendMessage(userPrompt: String) {
         val clean = userPrompt.trim()
-        if (clean.isEmpty() || _isBusy.value) return
+        if (clean.isEmpty()) return
+        if (!_isBusy.compareAndSet(expect = false, update = true)) return
 
         val config = preferencesRepository.aiConfig.value
-        val userMsgId = nextId("u")
-        val assistantMsgId = nextId("a")
+        val epochAtStart = epochCounter.value
 
-        _messages.update { prev ->
-            prev + AgentMessage(id = userMsgId, role = AgentRole.USER, text = clean) +
-                AgentMessage(id = assistantMsgId, role = AgentRole.ASSISTANT, isRunning = true)
-        }
-
-        if (!config.isConfigured) {
-            updateAssistantMessage(assistantMsgId) {
-                it.copy(
-                    isRunning = false,
-                    errorText = "请先配置 AI 模型地址与 API Key",
-                )
-            }
-            return
-        }
-
-        _isBusy.value = true
-        val epochAtStart = conversationEpoch
         val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job]
+            var assistantMsgId: String? = null
             try {
-                runMutex.withLock {
-                    if (conversationEpoch != epochAtStart) return@withLock
-                    runAgentLoop(config, clean, assistantMsgId, epochAtStart)
-                }
+                val createdAssistantId = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return@withLock null
+                    if (!namespaceInitialized) {
+                        loadNamespaceLocked(resolveNamespace())
+                        namespaceInitialized = true
+                    }
+                    ensureActiveSessionLocked(initialTitleHint = clean)
+                    val now = currentEpochMillis()
+                    val userId = nextId("u")
+                    val asstId = nextId("a")
+                    assistantMsgId = asstId
+                    _messages.update { prev ->
+                        prev + AgentMessage(
+                            id = userId,
+                            role = AgentRole.USER,
+                            text = clean,
+                            createdAtEpochMs = now,
+                        ) + AgentMessage(
+                            id = asstId,
+                            role = AgentRole.ASSISTANT,
+                            isRunning = config.isConfigured,
+                            errorText = if (config.isConfigured) null else "请先配置 AI 模型地址与 API Key",
+                            createdAtEpochMs = now,
+                        )
+                    }
+                    if (!config.isConfigured) {
+                        persistCurrentSessionLocked()
+                        return@withLock null
+                    }
+                    asstId
+                } ?: return@launch
+
+                runAgentLoop(config, clean, createdAssistantId, epochAtStart)
             } catch (t: Throwable) {
-                if (conversationEpoch == epochAtStart) {
+                val asstId = assistantMsgId
+                if (asstId != null && epochCounter.value == epochAtStart) {
                     if (t is CancellationException) {
-                        updateAssistantMessage(assistantMsgId) { msg ->
+                        updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
                                 text = msg.text.ifBlank { "已停止生成" },
@@ -129,7 +242,7 @@ class DefaultDsmAgentService(
                             )
                         }
                     } else {
-                        updateAssistantMessage(assistantMsgId) { msg ->
+                        updateAssistantMessage(asstId) { msg ->
                             msg.copy(
                                 isRunning = false,
                                 errorText = t.message ?: "请求失败",
@@ -141,6 +254,14 @@ class DefaultDsmAgentService(
             } finally {
                 withContext(NonCancellable) {
                     cancelAllPendingApprovals()
+                    if (epochCounter.value == epochAtStart) {
+                        stateMutex.withLock {
+                            if (epochCounter.value == epochAtStart) {
+                                persistCurrentSessionLocked()
+                                refreshContextUsageLocked()
+                            }
+                        }
+                    }
                     if (activeJob === selfJob) {
                         activeJob = null
                         _isBusy.value = false
@@ -166,17 +287,234 @@ class DefaultDsmAgentService(
     }
 
     override fun clearConversation() {
-        conversationEpoch++
-        val jobToCancel = activeJob
-        activeJob = null
-        jobToCancel?.cancel()
+        val targetEpoch = bumpEpochAndCancelActive()
         _messages.value = emptyList()
-        _isBusy.value = false
         serviceScope.launch {
             cancelAllPendingApprovals()
-            runMutex.withLock {
+            stateMutex.withLock {
+                if (epochCounter.value != targetEpoch) return@withLock
+                if (!namespaceInitialized) {
+                    loadNamespaceLocked(resolveNamespace())
+                    namespaceInitialized = true
+                }
                 llmHistory.clear()
+                currentCompactionCount = 0
+                _messages.value = emptyList()
+                val activeId = _activeSessionId.value
+                if (activeId != null) {
+                    val now = currentEpochMillis()
+                    val existing = indexById[activeId]
+                    val cleared = PersistedAgentSession(
+                        id = activeId,
+                        title = "新对话",
+                        createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+                        updatedAtEpochMs = now,
+                        compactionCount = 0,
+                        uiMessages = emptyList(),
+                        llmHistory = emptyList(),
+                    )
+                    indexById[activeId] = AgentSessionStore.toIndexEntry(cleared, 0)
+                    sessionStore.saveSession(currentNamespace, cleared, 0, markAsActive = true)
+                }
+                publishSessionsLocked()
+                refreshContextUsageLocked()
             }
+        }
+    }
+
+    override fun createNewSession() {
+        val targetEpoch = bumpEpochAndCancelActive()
+        serviceScope.launch {
+            cancelAllPendingApprovals()
+            stateMutex.withLock {
+                if (epochCounter.value != targetEpoch) return@withLock
+                if (!namespaceInitialized) {
+                    loadNamespaceLocked(resolveNamespace())
+                    namespaceInitialized = true
+                }
+                persistCurrentSessionLocked()
+                val newSession = createEmptySessionLocked()
+                activateSessionLocked(newSession)
+                sessionStore.saveSession(currentNamespace, newSession, 0, markAsActive = true)
+                publishSessionsLocked()
+                refreshContextUsageLocked()
+            }
+        }
+    }
+
+    override fun selectSession(sessionId: String) {
+        if (sessionId == _activeSessionId.value) return
+        val targetEpoch = bumpEpochAndCancelActive()
+        serviceScope.launch {
+            cancelAllPendingApprovals()
+            stateMutex.withLock {
+                if (epochCounter.value != targetEpoch) return@withLock
+                if (!namespaceInitialized) {
+                    loadNamespaceLocked(resolveNamespace())
+                    namespaceInitialized = true
+                }
+                if (sessionId == _activeSessionId.value) return@withLock
+                if (!indexById.containsKey(sessionId)) return@withLock
+                persistCurrentSessionLocked()
+                val loaded = sessionStore.loadSession(currentNamespace, sessionId)
+                    ?: indexById[sessionId]?.let { entry ->
+                        PersistedAgentSession(
+                            id = entry.id,
+                            title = entry.title,
+                            createdAtEpochMs = entry.createdAtEpochMs,
+                            updatedAtEpochMs = entry.updatedAtEpochMs,
+                            compactionCount = entry.compactionCount,
+                        )
+                    } ?: return@withLock
+                activateSessionLocked(loaded)
+                sessionStore.setActiveSessionId(currentNamespace, loaded.id)
+                publishSessionsLocked()
+                refreshContextUsageLocked()
+            }
+        }
+    }
+
+    override fun deleteSession(sessionId: String) {
+        val deletingActive = sessionId == _activeSessionId.value
+        val targetEpoch = if (deletingActive) bumpEpochAndCancelActive() else null
+        serviceScope.launch {
+            if (deletingActive) cancelAllPendingApprovals()
+            var needExtraApprovalCancel = false
+            stateMutex.withLock {
+                if (targetEpoch != null && epochCounter.value != targetEpoch) return@withLock
+                if (!namespaceInitialized) {
+                    loadNamespaceLocked(resolveNamespace())
+                    namespaceInitialized = true
+                }
+                val isActuallyActive = sessionId == _activeSessionId.value
+                if (!deletingActive && isActuallyActive) {
+                    bumpEpochAndCancelActive()
+                    needExtraApprovalCancel = true
+                }
+                indexById.remove(sessionId)
+                sessionStore.deleteSession(currentNamespace, sessionId)
+                if (isActuallyActive) {
+                    val fallbackEntry = indexById.values.maxByOrNull { it.updatedAtEpochMs }
+                    val nextSession = if (fallbackEntry != null) {
+                        sessionStore.loadSession(currentNamespace, fallbackEntry.id)
+                            ?: PersistedAgentSession(
+                                id = fallbackEntry.id,
+                                title = fallbackEntry.title,
+                                createdAtEpochMs = fallbackEntry.createdAtEpochMs,
+                                updatedAtEpochMs = fallbackEntry.updatedAtEpochMs,
+                                compactionCount = fallbackEntry.compactionCount,
+                            )
+                    } else {
+                        createEmptySessionLocked().also {
+                            sessionStore.saveSession(currentNamespace, it, 0, markAsActive = true)
+                        }
+                    }
+                    activateSessionLocked(nextSession)
+                    sessionStore.setActiveSessionId(currentNamespace, nextSession.id)
+                }
+                publishSessionsLocked()
+                refreshContextUsageLocked()
+            }
+            if (needExtraApprovalCancel) {
+                cancelAllPendingApprovals()
+            }
+        }
+    }
+
+    override fun compactConversation() {
+        if (!_isBusy.compareAndSet(expect = false, update = true)) return
+        val config = preferencesRepository.aiConfig.value
+        val epochAtStart = epochCounter.value
+
+        val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = coroutineContext[Job]
+            val sslPolicy = if (config.isLocalEndpoint) SslPolicy.TRUST_ALL else SslPolicy.STRICT_CA
+            val httpClient = createPlatformHttpClient(sslPolicy = sslPolicy)
+            try {
+                val (beforeTokens, foldedTokens, split) = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return@launch
+                    if (!namespaceInitialized) {
+                        loadNamespaceLocked(resolveNamespace())
+                        namespaceInitialized = true
+                    }
+                    val before = estimateCurrentTokensLocked()
+                    val folded = AgentContextManager.microCompactOldToolResults(llmHistory, keepRecentUserTurns = 1)
+                    val window = config.effectiveContextWindowTokens
+                    val keepRecentBudget = (window * AgentContextManager.KEEP_RECENT_BUDGET_RATIO)
+                        .toInt()
+                        .coerceAtLeast(2_048)
+                    val s = AgentContextManager.selectCompactionSplit(
+                        history = llmHistory,
+                        keepRecentTokenBudget = keepRecentBudget,
+                        minRecentUserTurns = 1,
+                    )
+                    Triple(before, folded, s)
+                }
+
+                var compacted = false
+                if (split != null) {
+                    val (toSummarize, toKeep) = split
+                    val transcript = AgentContextManager.renderTranscriptForSummary(toSummarize)
+                    val summaryText = requestCompactionSummary(httpClient, config, transcript)
+                        ?: AgentContextManager.buildFallbackSummary(toSummarize)
+                    stateMutex.withLock {
+                        if (epochCounter.value != epochAtStart) return@launch
+                        applyCompactedHistoryLocked(summaryText, toKeep)
+                        compacted = true
+                    }
+                }
+
+                stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return@launch
+                    val afterTokens = estimateCurrentTokensLocked()
+                    val notice = when {
+                        compacted -> "已手动压缩上下文：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterTokens)} tokens"
+                        foldedTokens > 0 -> "已折叠较早轮次工具输出，节省约 ${AgentContextManager.formatTokenCount(foldedTokens)} tokens"
+                        else -> "当前对话已较精简，暂无需重复压缩（约 ${AgentContextManager.formatTokenCount(afterTokens)} tokens）"
+                    }
+                    appendSystemNotice(notice)
+                    persistCurrentSessionLocked()
+                    refreshContextUsageLocked()
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException && epochCounter.value == epochAtStart) {
+                    appendSystemNotice("上下文压缩失败：${t.message ?: "未知错误"}")
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching { httpClient.close() }
+                    if (activeJob === selfJob) {
+                        activeJob = null
+                        _isBusy.value = false
+                    }
+                }
+            }
+        }
+        activeJob = launchedJob
+        launchedJob.start()
+    }
+
+    override suspend fun searchSessions(query: String): List<AgentSessionSummary> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return _sessions.value
+        val (ns, activeId) = stateMutex.withLock {
+            if (!namespaceInitialized) {
+                loadNamespaceLocked(resolveNamespace())
+                namespaceInitialized = true
+            }
+            currentNamespace to _activeSessionId.value
+        }
+        val hits = sessionStore.searchSessions(ns, trimmed)
+        return hits.map { entry ->
+            AgentSessionSummary(
+                id = entry.id,
+                title = entry.title,
+                updatedAtEpochMs = entry.updatedAtEpochMs,
+                messageCount = entry.messageCount,
+                estimatedTokens = if (entry.messageCount == 0) 0 else entry.estimatedTokens,
+                isActive = entry.id == activeId,
+                matchedSnippet = entry.matchedSnippet,
+            )
         }
     }
 
@@ -234,33 +572,48 @@ class DefaultDsmAgentService(
         assistantMsgId: String,
         epochAtStart: Long,
     ) {
-        if (llmHistory.isEmpty()) {
+        val turnHistoryStart = stateMutex.withLock {
+            if (epochCounter.value != epochAtStart) return
+            val start = llmHistory.size
+            if (llmHistory.isEmpty()) {
+                llmHistory.add(
+                    buildJsonObject {
+                        put("role", "system")
+                        put("content", buildSystemPrompt())
+                    },
+                )
+            }
             llmHistory.add(
                 buildJsonObject {
-                    put("role", "system")
-                    put("content", buildSystemPrompt())
+                    put("role", "user")
+                    put("content", userPrompt)
                 },
             )
+            refreshContextUsageLocked()
+            start
         }
-        llmHistory.add(
-            buildJsonObject {
-                put("role", "user")
-                put("content", userPrompt)
-            },
-        )
-        trimHistoryIfNeeded()
 
         val sslPolicy = if (config.isLocalEndpoint) SslPolicy.TRUST_ALL else SslPolicy.STRICT_CA
         val httpClient = createPlatformHttpClient(sslPolicy = sslPolicy)
         val toolsJson = toolRegistry.toOpenAiToolsJson()
+        var producedAssistantTurn = false
 
         try {
             var round = 0
             while (round < MAX_TOOL_ROUNDS) {
                 round++
+
+                ensureContextWithinBudget(httpClient, config, epochAtStart)
+                if (epochCounter.value != epochAtStart) return
+
+                val messagesSnapshot = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return
+                    JsonArray(llmHistory.toList())
+                }
+
                 val requestBody = buildJsonObject {
                     put("model", config.model.trim())
-                    put("messages", JsonArray(llmHistory.toList()))
+                    put("messages", messagesSnapshot)
                     put("tools", toolsJson)
                     put("tool_choice", "auto")
                 }
@@ -277,6 +630,8 @@ class DefaultDsmAgentService(
                     setBody(requestBody.toString())
                 }
 
+                if (epochCounter.value != epochAtStart) return
+
                 val raw = response.bodyAsText()
                 if (!response.status.isSuccess()) {
                     val errMsg = extractErrorMessage(raw) ?: "HTTP ${response.status.value}: ${raw.take(280)}"
@@ -290,33 +645,45 @@ class DefaultDsmAgentService(
                 val (contentText, rawToolCalls, rawMessageObj) = parsed
 
                 if (rawToolCalls.isEmpty()) {
-                    llmHistory.add(
-                        buildJsonObject {
-                            put("role", "assistant")
-                            put("content", contentText)
-                        },
-                    )
+                    stateMutex.withLock {
+                        if (epochCounter.value != epochAtStart) return
+                        llmHistory.add(
+                            buildJsonObject {
+                                put("role", "assistant")
+                                put("content", contentText)
+                            },
+                        )
+                        producedAssistantTurn = true
+                        refreshContextUsageLocked()
+                    }
                     updateAssistantMessage(assistantMsgId) {
                         it.copy(text = contentText, isRunning = false)
                     }
                     return
                 }
 
-                // Append assistant message containing tool_calls to LLM history; roll back if interrupted
-                // mid-round so llmHistory never retains an unmatched assistant(tool_calls) entry.
-                val roundHistoryStart = llmHistory.size
-                llmHistory.add(rawMessageObj)
-                if (contentText.isNotBlank() && conversationEpoch == epochAtStart) {
+                val roundHistoryStart = stateMutex.withLock {
+                    if (epochCounter.value != epochAtStart) return
+                    val pos = llmHistory.size
+                    llmHistory.add(rawMessageObj)
+                    pos
+                }
+
+                if (contentText.isNotBlank() && epochCounter.value == epochAtStart) {
                     updateAssistantMessage(assistantMsgId) { it.copy(text = contentText) }
                 }
 
                 var completedAllTools = false
                 try {
                     for (call in rawToolCalls) {
+                        if (epochCounter.value != epochAtStart) return
                         val tool = toolRegistry.find(call.name)
                         if (tool == null) {
                             val notFound = "Unknown tool: ${call.name}"
-                            llmHistory.add(buildToolResultMessage(call.id, notFound))
+                            stateMutex.withLock {
+                                if (epochCounter.value != epochAtStart) return
+                                llmHistory.add(buildToolResultMessage(call.id, notFound))
+                            }
                             continue
                         }
 
@@ -339,7 +706,7 @@ class DefaultDsmAgentService(
                             risk = risk,
                             status = initialStatus,
                         )
-                        if (conversationEpoch == epochAtStart) {
+                        if (epochCounter.value == epochAtStart) {
                             updateAssistantMessage(assistantMsgId) { msg ->
                                 msg.copy(toolCalls = msg.toolCalls + record)
                             }
@@ -353,21 +720,22 @@ class DefaultDsmAgentService(
                             deferred.await()
                         }
 
+                        if (epochCounter.value != epochAtStart) return
+
                         if (!approved) {
                             val rejectedMsg = "User declined to execute ${tool.name}."
-                            if (conversationEpoch == epochAtStart) {
-                                updateToolCall(assistantMsgId, call.id) {
-                                    it.copy(status = AgentToolCallStatus.REJECTED, resultText = rejectedMsg)
-                                }
+                            updateToolCall(assistantMsgId, call.id) {
+                                it.copy(status = AgentToolCallStatus.REJECTED, resultText = rejectedMsg)
                             }
-                            llmHistory.add(buildToolResultMessage(call.id, rejectedMsg))
+                            stateMutex.withLock {
+                                if (epochCounter.value != epochAtStart) return
+                                llmHistory.add(buildToolResultMessage(call.id, rejectedMsg))
+                            }
                             continue
                         }
 
-                        if (conversationEpoch == epochAtStart) {
-                            updateToolCall(assistantMsgId, call.id) {
-                                it.copy(status = AgentToolCallStatus.RUNNING)
-                            }
+                        updateToolCall(assistantMsgId, call.id) {
+                            it.copy(status = AgentToolCallStatus.RUNNING)
                         }
 
                         val result = try {
@@ -377,35 +745,377 @@ class DefaultDsmAgentService(
                             DsmToolResult.error("Tool execution error: ${t.message}")
                         }
 
-                        if (conversationEpoch == epochAtStart) {
-                            updateToolCall(assistantMsgId, call.id) {
-                                it.copy(
-                                    status = if (result.isError) AgentToolCallStatus.FAILED else AgentToolCallStatus.SUCCEEDED,
-                                    resultText = result.content.take(4_000),
-                                )
-                            }
+                        val trimmedContent = AgentContextManager.trimSingleToolOutput(
+                            rawOutput = result.content,
+                            contextWindowTokens = config.effectiveContextWindowTokens,
+                        )
+
+                        if (epochCounter.value != epochAtStart) return
+
+                        updateToolCall(assistantMsgId, call.id) {
+                            it.copy(
+                                status = if (result.isError) AgentToolCallStatus.FAILED else AgentToolCallStatus.SUCCEEDED,
+                                resultText = trimmedContent.take(6_000),
+                            )
                         }
-                        llmHistory.add(buildToolResultMessage(call.id, result.content))
+                        stateMutex.withLock {
+                            if (epochCounter.value != epochAtStart) return
+                            llmHistory.add(buildToolResultMessage(call.id, trimmedContent))
+                            refreshContextUsageLocked()
+                        }
                     }
                     completedAllTools = true
+                    producedAssistantTurn = true
                 } finally {
                     if (!completedAllTools) {
-                        while (llmHistory.size > roundHistoryStart) {
-                            llmHistory.removeAt(llmHistory.lastIndex)
+                        withContext(NonCancellable) {
+                            stateMutex.withLock {
+                                if (epochCounter.value == epochAtStart) {
+                                    while (llmHistory.size > roundHistoryStart) {
+                                        llmHistory.removeAt(llmHistory.lastIndex)
+                                    }
+                                    refreshContextUsageLocked()
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            updateAssistantMessage(assistantMsgId) {
-                it.copy(
-                    isRunning = false,
-                    text = it.text.ifBlank { "已达到单次对话最大工具调用轮数（$MAX_TOOL_ROUNDS 步），请继续追问。" },
-                )
+            if (epochCounter.value == epochAtStart) {
+                updateAssistantMessage(assistantMsgId) {
+                    it.copy(
+                        isRunning = false,
+                        text = it.text.ifBlank { "已达到单次对话最大工具调用轮数（$MAX_TOOL_ROUNDS 步），请继续追问。" },
+                    )
+                }
             }
         } finally {
+            // If the very first request failed before any assistant response was recorded,
+            // roll back the dangling user message so retries never produce duplicate user turns.
+            if (!producedAssistantTurn) {
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        if (epochCounter.value == epochAtStart) {
+                            while (llmHistory.size > turnHistoryStart) {
+                                llmHistory.removeAt(llmHistory.lastIndex)
+                            }
+                            refreshContextUsageLocked()
+                        }
+                    }
+                }
+            }
             runCatching { httpClient.close() }
         }
+    }
+
+    private suspend fun ensureContextWithinBudget(
+        httpClient: HttpClient,
+        config: AiProviderConfig,
+        epochAtStart: Long,
+    ) {
+        val window = config.effectiveContextWindowTokens
+        val threshold = (window * AgentContextManager.AUTO_COMPACT_THRESHOLD_RATIO).toInt()
+
+        val (beforeTokens, needStage2, splitForStage2) = stateMutex.withLock {
+            if (epochCounter.value != epochAtStart) return
+            val before = estimateCurrentTokensLocked()
+            if (before <= threshold) return
+
+            // Stage 1: zero-cost folding of older turns' large tool outputs
+            AgentContextManager.microCompactOldToolResults(llmHistory, keepRecentUserTurns = 2)
+            val afterMicro = estimateCurrentTokensLocked()
+            if (afterMicro <= threshold) {
+                appendSystemNotice(
+                    "已自动精简较早轮次工具输出：${AgentContextManager.formatTokenCount(before)} → ${AgentContextManager.formatTokenCount(afterMicro)} tokens",
+                )
+                refreshContextUsageLocked()
+                return
+            }
+
+            val keepRecentBudget = (window * AgentContextManager.KEEP_RECENT_BUDGET_RATIO)
+                .toInt()
+                .coerceAtLeast(2_048)
+            val split = AgentContextManager.selectCompactionSplit(
+                history = llmHistory,
+                keepRecentTokenBudget = keepRecentBudget,
+                minRecentUserTurns = 1,
+            )
+            Triple(before, true, split)
+        }
+
+        if (!needStage2) return
+
+        // Stage 2: LLM summarization of earlier turns (network call performed outside stateMutex)
+        if (splitForStage2 != null) {
+            val (toSummarize, toKeep) = splitForStage2
+            val transcript = AgentContextManager.renderTranscriptForSummary(toSummarize)
+            val summaryText = requestCompactionSummary(httpClient, config, transcript)
+                ?: AgentContextManager.buildFallbackSummary(toSummarize)
+
+            stateMutex.withLock {
+                if (epochCounter.value != epochAtStart) return
+                applyCompactedHistoryLocked(summaryText, toKeep)
+                val afterCompaction = estimateCurrentTokensLocked()
+                appendSystemNotice(
+                    "上下文接近 ${AgentContextManager.formatTokenCount(window)} 窗口上限，已自动压缩早期对话：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterCompaction)} tokens",
+                )
+                refreshContextUsageLocked()
+            }
+            return
+        }
+
+        // Stage 3 fallback: single very long turn with many consecutive tool calls
+        stateMutex.withLock {
+            if (epochCounter.value != epochAtStart) return
+            val saved = AgentContextManager.microCompactCurrentTurnToolResults(llmHistory)
+            if (saved > 0) {
+                val afterFallback = estimateCurrentTokensLocked()
+                appendSystemNotice(
+                    "单轮工具输出接近 ${AgentContextManager.formatTokenCount(window)} 窗口上限，已自动折叠较早步骤输出：${AgentContextManager.formatTokenCount(beforeTokens)} → ${AgentContextManager.formatTokenCount(afterFallback)} tokens",
+                )
+                refreshContextUsageLocked()
+            }
+        }
+    }
+
+    private fun applyCompactedHistoryLocked(
+        summaryText: String,
+        toKeep: List<JsonObject>,
+    ) {
+        val systemPrompt = llmHistory.firstOrNull()?.takeIf {
+            (it["role"] as? JsonPrimitive)?.contentOrNull == "system"
+        } ?: buildJsonObject {
+            put("role", "system")
+            put("content", buildSystemPrompt())
+        }
+
+        llmHistory.clear()
+        llmHistory.add(systemPrompt)
+        llmHistory.add(
+            buildJsonObject {
+                put("role", "user")
+                put(
+                    "content",
+                    "${AgentContextManager.SUMMARY_OPEN_TAG}\n$summaryText\n</conversation_summary>\n以上是本次会话早期对话的压缩摘要，请基于此背景继续协助后续运维任务。",
+                )
+            },
+        )
+        llmHistory.add(
+            buildJsonObject {
+                put("role", "assistant")
+                put("content", "收到，我已掌握上述历史运维上下文，可以继续处理后续问题。")
+            },
+        )
+        llmHistory.addAll(toKeep)
+        currentCompactionCount++
+    }
+
+    private suspend fun requestCompactionSummary(
+        httpClient: HttpClient,
+        config: AiProviderConfig,
+        transcript: String,
+    ): String? {
+        if (!config.isConfigured || transcript.isBlank()) return null
+        return try {
+            val payload = buildJsonObject {
+                put("model", config.model.trim())
+                put("max_tokens", 1_200)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "system")
+                                put(
+                                    "content",
+                                    "You are a concise NAS operations context compactor. Summarize the earlier conversation into structured bullet points in Simplified Chinese, preserving: (1) user goals, (2) confirmed NAS/container/disk/log facts & metrics, (3) actions already executed or declined, and (4) unresolved issues or next steps. Keep it under 600 words.",
+                                )
+                            },
+                        )
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", transcript)
+                            },
+                        )
+                    },
+                )
+            }
+            val resp = httpClient.post(config.chatCompletionsUrl) {
+                timeout {
+                    requestTimeoutMillis = 45_000L
+                    socketTimeoutMillis = 45_000L
+                }
+                contentType(ContentType.Application.Json)
+                if (config.apiKey.isNotBlank()) {
+                    header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
+                }
+                setBody(payload.toString())
+            }
+            if (!resp.status.isSuccess()) return null
+            val body = resp.bodyAsText()
+            val root = runCatching { DsmJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+            extractAssistantReply(root)?.first?.trim()?.takeIf { it.isNotBlank() }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            null
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-session persistence helpers (always called under stateMutex)
+    // -----------------------------------------------------------------------
+
+    private suspend fun loadNamespaceLocked(namespaceKey: String) {
+        currentNamespace = namespaceKey
+        val index = sessionStore.loadIndex(namespaceKey)
+        indexById.clear()
+        index.sessions.forEach { entry -> indexById[entry.id] = entry }
+
+        val targetId = index.activeSessionId?.takeIf { indexById.containsKey(it) }
+            ?: indexById.values.maxByOrNull { it.updatedAtEpochMs }?.id
+
+        val active = if (targetId != null) {
+            sessionStore.loadSession(namespaceKey, targetId)
+                ?: indexById[targetId]?.let { entry ->
+                    PersistedAgentSession(
+                        id = entry.id,
+                        title = entry.title,
+                        createdAtEpochMs = entry.createdAtEpochMs,
+                        updatedAtEpochMs = entry.updatedAtEpochMs,
+                        compactionCount = entry.compactionCount,
+                    )
+                }
+        } else {
+            null
+        } ?: createEmptySessionLocked()
+
+        activateSessionLocked(active)
+        publishSessionsLocked()
+        refreshContextUsageLocked()
+    }
+
+    private fun createEmptySessionLocked(): PersistedAgentSession {
+        val now = currentEpochMillis()
+        val id = nextId("sess")
+        val session = PersistedAgentSession(
+            id = id,
+            title = "新对话",
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+        )
+        indexById[id] = AgentSessionStore.toIndexEntry(session, 0)
+        return session
+    }
+
+    private fun ensureActiveSessionLocked(initialTitleHint: String) {
+        val activeId = _activeSessionId.value
+        val entry = activeId?.let { indexById[it] } ?: createEmptySessionLocked().let {
+            _activeSessionId.value = it.id
+            indexById[it.id]!!
+        }
+        if (entry.title == "新对话" && initialTitleHint.isNotBlank()) {
+            val generatedTitle = initialTitleHint
+                .replace('\n', ' ')
+                .trim()
+                .take(28)
+            indexById[entry.id] = entry.copy(
+                title = generatedTitle.ifBlank { "新对话" },
+                updatedAtEpochMs = currentEpochMillis(),
+            )
+            publishSessionsLocked()
+        }
+    }
+
+    private fun activateSessionLocked(session: PersistedAgentSession) {
+        val clean = AgentSessionStore.sanitizeSessionForStorage(session)
+        _activeSessionId.value = clean.id
+        _messages.value = clean.uiMessages
+        llmHistory.clear()
+        llmHistory.addAll(clean.llmHistory)
+        currentCompactionCount = clean.compactionCount
+        indexById[clean.id] = AgentSessionStore.toIndexEntry(clean, estimateCurrentTokensLocked())
+    }
+
+    private suspend fun persistCurrentSessionLocked() {
+        val activeId = _activeSessionId.value ?: return
+        val existingEntry = indexById[activeId] ?: return
+        val sanitizedUi = AgentSessionStore.sanitizeMessagesForStorage(_messages.value)
+        val title = if (existingEntry.title == "新对话") {
+            sanitizedUi.firstOrNull { it.role == AgentRole.USER }?.text
+                ?.replace('\n', ' ')?.trim()?.take(28)?.ifBlank { "新对话" } ?: "新对话"
+        } else {
+            existingEntry.title
+        }
+        val updatedAt = if (sanitizedUi.isEmpty() && existingEntry.messageCount == 0) {
+            existingEntry.updatedAtEpochMs
+        } else {
+            currentEpochMillis()
+        }
+        val session = AgentSessionStore.sanitizeSessionForStorage(
+            PersistedAgentSession(
+                id = activeId,
+                title = title,
+                createdAtEpochMs = existingEntry.createdAtEpochMs,
+                updatedAtEpochMs = updatedAt,
+                compactionCount = currentCompactionCount,
+                uiMessages = sanitizedUi,
+                llmHistory = llmHistory.toList(),
+            ),
+        )
+        val estTokens = estimateCurrentTokensLocked()
+        indexById[activeId] = AgentSessionStore.toIndexEntry(session, estTokens)
+        sessionStore.saveSession(currentNamespace, session, estTokens, markAsActive = true)
+        publishSessionsLocked()
+    }
+
+    private fun publishSessionsLocked() {
+        val activeId = _activeSessionId.value
+        val list = indexById.values
+            .sortedByDescending { it.updatedAtEpochMs }
+            .map { entry ->
+                val isActive = entry.id == activeId
+                val estTokens = if (isActive) estimateCurrentTokensLocked() else entry.estimatedTokens
+                val msgCount = if (isActive) {
+                    _messages.value.count { it.role != AgentRole.SYSTEM }
+                } else {
+                    entry.messageCount
+                }
+                AgentSessionSummary(
+                    id = entry.id,
+                    title = entry.title,
+                    updatedAtEpochMs = entry.updatedAtEpochMs,
+                    messageCount = msgCount,
+                    estimatedTokens = if (msgCount == 0) 0 else estTokens,
+                    isActive = isActive,
+                )
+            }
+        _sessions.value = list
+    }
+
+    private fun estimateCurrentTokensLocked(): Int =
+        if (llmHistory.isEmpty()) 0
+        else AgentContextManager.estimateHistoryTokens(llmHistory, toolsSchemaOverheadTokens)
+
+    private fun refreshContextUsageLocked() {
+        val est = estimateCurrentTokensLocked()
+        val window = preferencesRepository.aiConfig.value.effectiveContextWindowTokens
+        _contextUsage.value = AgentContextUsage(
+            estimatedTokens = est,
+            contextWindowTokens = window,
+            compactionCount = currentCompactionCount,
+        )
+    }
+
+    private fun appendSystemNotice(text: String) {
+        val msg = AgentMessage(
+            id = nextId("sys"),
+            role = AgentRole.SYSTEM,
+            text = text,
+            createdAtEpochMs = currentEpochMillis(),
+        )
+        _messages.update { it + msg }
     }
 
     private fun buildSystemPrompt(): String {
@@ -418,10 +1128,10 @@ class DefaultDsmAgentService(
             appendLine("Connected NAS: $server $model $dsmVer".trim())
             appendLine("Guidelines:")
             appendLine("- Always respond in the same language the user uses (default Simplified Chinese).")
-            appendLine("- Use available tools to inspect live NAS state, containers, logs, files, and container shells instead of guessing.")
-            appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, control_container, create_compose_project), explain briefly why it is needed; the app will ask the user to approve.")
+            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview, storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files & sharing links, DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
+            appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, control_container, update_compose_project, delete_file, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
             appendLine("- Keep container shell commands strictly non-interactive and concise (avoid top/vi/tail -f).")
-            appendLine("- Present findings clearly using concise markdown bullet points and code blocks.")
+            appendLine("- Present findings clearly using concise Markdown (headings, bullet lists, tables, and fenced code blocks).")
         }
     }
 
@@ -434,24 +1144,26 @@ class DefaultDsmAgentService(
     private fun extractAssistantReply(root: JsonObject?): Triple<String, List<ParsedToolCall>, JsonObject>? {
         val choices = root?.get("choices") as? JsonArray ?: return null
         val first = choices.firstOrNull() as? JsonObject ?: return null
-        val msg = first["message"] as? JsonObject ?: return null
-        val content = (msg["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val rawCalls = msg["tool_calls"] as? JsonArray
-        val calls = rawCalls?.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: nextId("tc")
-            val fn = obj["function"] as? JsonObject ?: return@mapNotNull null
-            val fnName = (fn["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            val args = (fn["arguments"] as? JsonPrimitive)?.contentOrNull ?: "{}"
-            ParsedToolCall(id = id, name = fnName, argumentsJson = args)
-        }.orEmpty()
-        return Triple(content, calls, msg)
+        val message = first["message"] as? JsonObject ?: return null
+        val content = (message["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val toolCallsArr = message["tool_calls"] as? JsonArray
+        val toolCalls = buildList {
+            toolCallsArr?.forEach { elem ->
+                val obj = elem as? JsonObject ?: return@forEach
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: nextId("tc")
+                val fn = obj["function"] as? JsonObject ?: return@forEach
+                val name = (fn["name"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                val args = (fn["arguments"] as? JsonPrimitive)?.contentOrNull ?: "{}"
+                add(ParsedToolCall(id = id, name = name, argumentsJson = args))
+            }
+        }
+        return Triple(content, toolCalls, message)
     }
 
     private fun extractErrorMessage(raw: String): String? {
         val root = runCatching { DsmJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
-        val errObj = root["error"] as? JsonObject ?: return null
-        return (errObj["message"] as? JsonPrimitive)?.contentOrNull
+        val err = root["error"] as? JsonObject ?: return null
+        return (err["message"] as? JsonPrimitive)?.contentOrNull
     }
 
     private fun buildToolResultMessage(callId: String, content: String): JsonObject = buildJsonObject {
@@ -460,28 +1172,33 @@ class DefaultDsmAgentService(
         put("content", content)
     }
 
-    private fun updateAssistantMessage(msgId: String, transform: (AgentMessage) -> AgentMessage) {
+    private fun updateAssistantMessage(
+        messageId: String,
+        transform: (AgentMessage) -> AgentMessage,
+    ) {
         _messages.update { list ->
-            list.map { if (it.id == msgId) transform(it) else it }
+            list.map { if (it.id == messageId) transform(it) else it }
         }
     }
 
     private fun updateToolCall(
-        msgId: String,
+        messageId: String,
         callId: String,
         transform: (AgentToolCallRecord) -> AgentToolCallRecord,
     ) {
-        updateAssistantMessage(msgId) { msg ->
+        updateAssistantMessage(messageId) { msg ->
             msg.copy(
-                toolCalls = msg.toolCalls.map { if (it.id == callId) transform(it) else it },
+                toolCalls = msg.toolCalls.map { tc ->
+                    if (tc.id == callId) transform(tc) else tc
+                },
             )
         }
     }
 
     private fun finalizeUnfinishedToolCalls(
-        calls: List<AgentToolCallRecord>,
+        toolCalls: List<AgentToolCallRecord>,
         reason: String,
-    ): List<AgentToolCallRecord> = calls.map { rec ->
+    ): List<AgentToolCallRecord> = toolCalls.map { rec ->
         when (rec.status) {
             AgentToolCallStatus.PENDING_APPROVAL -> rec.copy(
                 status = AgentToolCallStatus.REJECTED,
@@ -504,24 +1221,12 @@ class DefaultDsmAgentService(
         toCancel.forEach { it.complete(false) }
     }
 
-    private fun trimHistoryIfNeeded() {
-        if (llmHistory.size <= MAX_HISTORY_MESSAGES) return
-        val system = llmHistory.firstOrNull()
-        val tail = llmHistory.takeLast(MAX_HISTORY_MESSAGES - 1).toMutableList()
-        // Never leave orphaned role="tool" or assistant(tool_calls) at the head of history;
-        // always align the trimmed window to a clean role="user" turn boundary.
-        while (tail.isNotEmpty() && (tail.first()["role"] as? JsonPrimitive)?.contentOrNull != "user") {
-            tail.removeAt(0)
-        }
-        llmHistory.clear()
-        if (system != null) llmHistory.add(system)
-        llmHistory.addAll(tail)
+    private fun nextId(prefix: String): String {
+        val seq = idCounter.updateAndGet { it + 1L }
+        return "${prefix}_${currentEpochMillis()}_$seq"
     }
 
-    private fun nextId(prefix: String): String = "${prefix}_${++messageSeq}"
-
     companion object {
-        private const val MAX_TOOL_ROUNDS = 8
-        private const val MAX_HISTORY_MESSAGES = 40
+        private const val MAX_TOOL_ROUNDS = 12
     }
 }

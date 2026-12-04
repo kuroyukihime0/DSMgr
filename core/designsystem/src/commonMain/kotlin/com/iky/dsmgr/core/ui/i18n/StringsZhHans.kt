@@ -377,4 +377,83 @@ object StringsZhHans : DsmgrStrings {
     override val photosNext = "下一张"
     override val photosViewOriginal = "查看原图"
     override val photosOriginalLoaded = "原图"
+
+    override val agentShortLabel = "AI 助手"
+    override val agentTitle = "AI 运维助手"
+    override val agentWelcomeTitle = "DSMgr 智能运维助手"
+    override val agentWelcomeSubtitle = "已内置 33 项 NAS 能力：系统/硬盘健康、Docker/Compose、容器 Shell、文件、套件、日志、计划任务、VMM 与下载"
+    override val agentOpsCardSubtitle = "自然语言巡检 NAS、排查容器日志、部署 Compose 与受控执行 Shell"
+    override val agentNotConfiguredHint = "未配置模型 · 点击右侧配置"
+    override val agentConfigureBtn = "配置 AI 模型接口（支持 DeepSeek / OpenAI / Gemini / Ollama）"
+    override val agentQuickPromptsTitle = "快捷指令"
+    override val agentQuickPrompts = listOf(
+        "巡检 NAS 资源与存储健康" to "请帮我全面巡检当前 NAS 的 CPU、内存、网络和存储卷健康状态，并检查各物理硬盘温度与 SMART，总结是否有潜在风险。",
+        "排查异常或高占用容器" to "请列出当前所有 Docker 容器，找出已停止或 CPU/内存占用最高的容器并给出建议。",
+        "编写并部署 Compose 服务" to "我想在 /docker 目录下创建一个新的 Docker Compose 项目，请先查看 /docker 目录并询问我想部署什么服务。",
+        "检查容器报错日志" to "请列出运行中的容器，帮我检查关键容器最近是否有报错日志。",
+    )
+    override val agentSessionsBtn = "会话"
+    override val agentSessionsCountBtn: (Int) -> String = { "会话($it)" }
+    override val agentModelBtn = "模型"
+    override val agentClearDesc = "清空对话"
+    override val agentClearConfirmTitle = "清空当前对话"
+    override val agentClearConfirmBody = "确定要清空当前会话的所有聊天记录和上下文吗？此操作不可撤销。"
+    override val agentClearConfirmAction = "清空"
+    override val agentInputPlaceholder = "输入 NAS 运维需求，如：检查 nginx 日志并排查报错..."
+    override val agentStopDesc = "停止"
+    override val agentSendDesc = "发送"
+    override val agentWaitingApproval = "等待你的确认..."
+    override val agentThinking = "正在思考与执行..."
+    override val agentRiskDangerousTitle: (String) -> String = { "高危操作审批 · $it" }
+    override val agentRiskMutationTitle: (String) -> String = { "变更确认 · $it" }
+    override val agentApproveAction = "允许执行"
+    override val agentRejectAction = "拒绝"
+    override val agentStatusRunning = "执行中"
+    override val agentStatusSucceeded = "已完成"
+    override val agentStatusRejected = "已拒绝"
+    override val agentStatusFailed = "失败"
+    override val agentStatusPending = "待确认"
+    override val agentConfigDialogTitle = "AI 模型配置（OpenAI 兼容）"
+    override val agentConfigModelLabel = "模型名称"
+    override val agentConfigApiKeyLabel = "API Key（本地 Ollama 可留空）"
+    override val agentConfigContextWindowLabel = "上下文压缩窗口（tokens，默认 272000）"
+    override val agentConfigContextWindowHint: (String, String) -> String = { compactAt, toolMax ->
+        "达到 80%（约 $compactAt）自动压缩；单次工具输出上限 50%（约 $toolMax）"
+    }
+    override val agentConfigContextWindowRangeError: (Int, Int) -> String = { min, max ->
+        "请输入有效数值：$min ~ $max"
+    }
+    override val agentConfigTestBtn = "测试连接"
+    override val agentConfigTestOk: (String) -> String = { "连接成功（模型回复: $it）" }
+    override val agentConfigTestFail: (String) -> String = { "连接失败：$it" }
+    override val agentConfigCloudKeyHint = "云端模型端点需要填写 API Key 后才能保存使用"
+    override val agentSessionsDialogTitle = "会话与上下文管理"
+    override val agentSessionsNewBtn = "新建"
+    override val agentSessionsContextSummary: (String, String) -> String = { used, total -> "当前上下文：$used / $total" }
+    override val agentSessionsCompactionCount: (Int) -> String = { "本会话已自动/手动压缩 $it 次" }
+    override val agentSessionsCompactNowBtn = "立即压缩当前上下文"
+    override val agentSessionsSearchPlaceholder = "搜索历史会话标题或聊天内容..."
+    override val agentSessionsClearSearchDesc = "清除搜索"
+    override val agentSessionsListHeader: (Int) -> String = { "本地 SQLite 历史会话（按当前 NAS 隔离，共 $it 个）" }
+    override val agentSessionsSearchHeader: (Int) -> String = { "搜索结果：匹配 $it 个会话" }
+    override val agentSessionsEmpty = "暂无历史会话"
+    override val agentSessionsSearchEmpty: (String) -> String = { "未找到匹配「$it」的历史会话" }
+    override val agentSessionsUntitled = "新对话"
+    override val agentSessionsMeta: (Int, String) -> String = { count, tokens -> "$count 条消息 · 约 $tokens tokens" }
+    override val agentSessionsDeleteTitle = "删除历史会话"
+    override val agentSessionsDeleteBody: (String) -> String = { "确定要删除会话「$it」吗？删除后无法恢复。" }
+    override val agentSessionsDeleteDesc = "删除会话"
+    override val agentMarkdownCopy = "复制"
+    override val agentMarkdownCopied = "已复制 ✓"
+    override val agentMarkdownExpandRows: (Int, Int, Int) -> String = { step, rem, total ->
+        "继续展开 $step 行（剩余 $rem / 共 $total 行）"
+    }
+    override val agentMarkdownCollapseRows: (Int) -> String = { "收起表格（共 $it 行）" }
+    override val dockerAskAi = "AI 诊断"
+    override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
+        "请帮我诊断容器 $name（镜像 $image，状态 $status），查看其最近日志与配置，排查是否有异常并给出建议。"
+    }
+    override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
+        "请帮我分析容器 $name 的最近日志是否有异常或报错，并给出排查和修复建议：\n```\n$snippet\n```"
+    }
 }

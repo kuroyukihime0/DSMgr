@@ -12,6 +12,14 @@ expect val ioDispatcher: CoroutineDispatcher
 
 expect fun openDownloadedFileSink(fileName: String): DownloadedFileSink
 
+expect fun readPrivateDataFile(relativePath: String): String?
+
+expect fun writePrivateDataFile(relativePath: String, content: String)
+
+expect fun deletePrivateDataFile(relativePath: String)
+
+expect fun resolvePrivateDataFilePath(relativePath: String): String
+
 fun saveDownloadedFile(fileName: String, bytes: ByteArray): String {
     val sink = openDownloadedFileSink(fileName)
     return try {

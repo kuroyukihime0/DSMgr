@@ -1,0 +1,232 @@
+package com.iky.dsmgr.core.data.agent
+
+import com.iky.dsmgr.core.model.AgentMessage
+import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentToolCallRecord
+import com.iky.dsmgr.core.model.AgentToolCallStatus
+import com.iky.dsmgr.core.model.AgentToolRisk
+import com.iky.dsmgr.core.model.AiProviderConfig
+import com.iky.dsmgr.core.model.DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AgentContextAndSessionTest {
+
+    @Test
+    fun defaultContextWindowIs272kAndClampedSafely() {
+        val defaultCfg = AiProviderConfig()
+        assertEquals(272_000, defaultCfg.contextWindowTokens)
+        assertEquals(DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS, defaultCfg.effectiveContextWindowTokens)
+
+        assertEquals(8_192, AiProviderConfig(contextWindowTokens = 100).effectiveContextWindowTokens)
+        assertEquals(4_000_000, AiProviderConfig(contextWindowTokens = 9_999_999).effectiveContextWindowTokens)
+    }
+
+    @Test
+    fun oversizedSingleToolOutputRespects50PercentBudgetForMixedCjkAndAscii() {
+        // Mixed CJK head/tail + dense ASCII middle to stress token-budget scanning.
+        val mixedLog = buildString {
+            appendLine("开头标识_HEAD_START")
+            repeat(5_000) { append("群晖硬盘健康检测日志与容器异常堆栈信息") }
+            repeat(8_000) { idx -> appendLine("2026-12-04 18:00:00 [INFO] container log line $idx") }
+            repeat(5_000) { append("结尾标识关键堆栈错误详情") }
+            appendLine("结尾标识_TAIL_END")
+        }
+        val window = 32_000
+        val maxBudget = (window * AgentContextManager.SINGLE_TOOL_OUTPUT_MAX_RATIO).toInt()
+        val trimmed = AgentContextManager.trimSingleToolOutput(
+            rawOutput = mixedLog,
+            contextWindowTokens = window,
+        )
+        assertTrue(trimmed.length < mixedLog.length)
+        assertTrue(trimmed.contains("开头标识_HEAD_START"))
+        assertTrue(trimmed.contains("结尾标识_TAIL_END"))
+        assertTrue(trimmed.contains("输出已自动精简"))
+        assertTrue(trimmed.contains("50%"))
+        assertTrue(AgentContextManager.estimateTextTokens(trimmed) <= maxBudget)
+    }
+
+    @Test
+    fun microCompactionFoldsOnlyOlderToolOutputs() {
+        val bigToolContent = "X".repeat(3_000)
+        val history = mutableListOf(
+            buildJsonObject { put("role", "system"); put("content", "sys") },
+            buildJsonObject { put("role", "user"); put("content", "turn 1") },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "t1"); put("content", bigToolContent) },
+            buildJsonObject { put("role", "assistant"); put("content", "ans 1") },
+            buildJsonObject { put("role", "user"); put("content", "turn 2") },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "t2"); put("content", bigToolContent) },
+            buildJsonObject { put("role", "assistant"); put("content", "ans 2") },
+            buildJsonObject { put("role", "user"); put("content", "turn 3") },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "t3"); put("content", bigToolContent) },
+        )
+
+        val saved = AgentContextManager.microCompactOldToolResults(history, keepRecentUserTurns = 2)
+        assertTrue(saved > 0)
+
+        val oldTool = (history[2]["content"] as JsonPrimitive).contentOrNull.orEmpty()
+        val recentTool2 = (history[5]["content"] as JsonPrimitive).contentOrNull.orEmpty()
+        val recentTool3 = (history[8]["content"] as JsonPrimitive).contentOrNull.orEmpty()
+
+        assertTrue(oldTool.contains("较早步骤工具输出已折叠"))
+        assertEquals(bigToolContent, recentTool2)
+        assertEquals(bigToolContent, recentTool3)
+    }
+
+    @Test
+    fun singleTurnMultiToolFallbackFoldsEarlierToolCallsInSameTurn() {
+        val bigToolContent = "Y".repeat(3_000)
+        val dummyCalls = buildJsonArray { add(buildJsonObject { put("id", "c1") }) }
+        val history = mutableListOf(
+            buildJsonObject { put("role", "system"); put("content", "sys") },
+            buildJsonObject { put("role", "user"); put("content", "inspect everything") },
+            buildJsonObject { put("role", "assistant"); put("tool_calls", dummyCalls) },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "c1"); put("content", bigToolContent) },
+            buildJsonObject { put("role", "assistant"); put("tool_calls", dummyCalls) },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "c2"); put("content", bigToolContent) },
+        )
+
+        val saved = AgentContextManager.microCompactCurrentTurnToolResults(history)
+        assertTrue(saved > 0)
+        assertTrue((history[3]["content"] as JsonPrimitive).contentOrNull.orEmpty().contains("较早步骤工具输出已折叠"))
+        assertEquals(bigToolContent, (history[5]["content"] as JsonPrimitive).contentOrNull)
+    }
+
+    @Test
+    fun compactionSplitSkipsReSummarizingExistingSummaryWithSingleRealTurn() {
+        val history = listOf(
+            buildJsonObject { put("role", "system"); put("content", "sys") },
+            buildJsonObject { put("role", "user"); put("content", "${AgentContextManager.SUMMARY_OPEN_TAG}\nold\n</conversation_summary>") },
+            buildJsonObject { put("role", "assistant"); put("content", "ack") },
+            buildJsonObject { put("role", "user"); put("content", "only one real turn") },
+            buildJsonObject { put("role", "assistant"); put("content", "answer") },
+        )
+        assertNull(
+            AgentContextManager.selectCompactionSplit(
+                history = history,
+                keepRecentTokenBudget = 500,
+                minRecentUserTurns = 1,
+            ),
+        )
+    }
+
+    @Test
+    fun nasPathValidationBlocksTraversalAndTopLevelDeletes() {
+        assertNotNull(validateNasAbsolutePath("/", minSegments = 2))
+        assertNotNull(validateNasAbsolutePath("/docker", minSegments = 2))
+        assertNotNull(validateNasAbsolutePath("//docker", minSegments = 2))
+        assertNotNull(validateNasAbsolutePath("/docker/sub/..", minSegments = 2))
+        assertNotNull(validateNasAbsolutePath("/docker/.", minSegments = 2))
+        assertNull(validateNasAbsolutePath("/docker/app/config.yml", minSegments = 2))
+        assertNull(validateNasAbsolutePath("/docker", minSegments = 1))
+    }
+
+    @Test
+    fun sqliteSessionStoreSupportsUnlimitedSessionsSanitizationAndSearch() = runTest {
+        val store = AgentSessionStore(dbPathProvider = { ":memory:" })
+        try {
+            // Verify > 30 sessions are preserved without arbitrary cap
+            for (i in 1..35) {
+                val s = PersistedAgentSession(
+                    id = "s_$i",
+                    title = if (i == 12) "排查 Nginx 502 报错" else "常规巡检 #$i",
+                    createdAtEpochMs = i * 1_000L,
+                    updatedAtEpochMs = i * 1_000L,
+                    uiMessages = listOf(
+                        AgentMessage(
+                            id = "u_$i",
+                            role = AgentRole.USER,
+                            text = if (i == 12) "帮我看下 nginx 为什么 502" else "检查硬盘温度",
+                            createdAtEpochMs = i * 1_000L,
+                        ),
+                        AgentMessage(
+                            id = "a_$i",
+                            role = AgentRole.ASSISTANT,
+                            text = if (i == 12) "上游容器 php-fpm 未启动导致 502 Bad Gateway" else "所有硬盘温度正常 36°C",
+                            isRunning = true,
+                            toolCalls = listOf(
+                                AgentToolCallRecord(
+                                    id = "tc_$i",
+                                    toolName = "get_container_logs",
+                                    displayTitle = "查看容器日志",
+                                    argumentsSummary = "nginx",
+                                    argumentsPreview = "{}",
+                                    risk = AgentToolRisk.READ_ONLY,
+                                    status = AgentToolCallStatus.RUNNING,
+                                    resultText = if (i == 12) "Z".repeat(10_000) else "ok",
+                                ),
+                            ),
+                            createdAtEpochMs = i * 1_000L + 500L,
+                        ),
+                    ),
+                )
+                store.saveSession("nas_1", s, estimatedTokens = 1_500, markAsActive = (i == 35))
+            }
+
+            val index = store.loadIndex("nas_1")
+            assertEquals("s_35", index.activeSessionId)
+            assertEquals(35, index.sessions.size)
+
+            // Verify sanitization on persisted session
+            val loaded12 = store.loadSession("nas_1", "s_12")
+            assertNotNull(loaded12)
+            val asst = loaded12.uiMessages.last()
+            assertEquals(false, asst.isRunning)
+            assertEquals(AgentToolCallStatus.FAILED, asst.toolCalls.first().status)
+            assertTrue((asst.toolCalls.first().resultText?.length ?: 0) < 9_000)
+
+            // Verify cross-session search with multi-keyword AND matching (title + body) & snippet extraction
+            val hits = store.searchSessions("nas_1", "报错 php-fpm")
+            assertEquals(1, hits.size)
+            assertEquals("s_12", hits.first().id)
+            assertTrue(hits.first().matchedSnippet.orEmpty().contains("php-fpm"))
+
+            // Verify cascade delete removes session and search hits
+            store.deleteSession("nas_1", "s_12")
+            assertNull(store.loadSession("nas_1", "s_12"))
+            assertEquals(0, store.searchSessions("nas_1", "php-fpm").size)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun repairLlmHistoryDropsOrphanedToolsAndUnclosedToolCalls() {
+        val tc1 = buildJsonArray {
+            add(buildJsonObject { put("id", "call_1") })
+            add(buildJsonObject { put("id", "call_2") })
+        }
+        val tc2 = buildJsonArray {
+            add(buildJsonObject { put("id", "call_3") })
+        }
+        val broken = listOf(
+            buildJsonObject { put("role", "system"); put("content", "sys") },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "orphan"); put("content", "stale") },
+            buildJsonObject { put("role", "user"); put("content", "q1") },
+            buildJsonObject { put("role", "assistant"); put("tool_calls", tc2) },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "call_3"); put("content", "ok3") },
+            buildJsonObject { put("role", "assistant"); put("content", "a1") },
+            buildJsonObject { put("role", "user"); put("content", "q2") },
+            // Unclosed tool_calls: expects call_1 & call_2, only call_1 present
+            buildJsonObject { put("role", "assistant"); put("tool_calls", tc1) },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "call_1"); put("content", "partial") },
+        )
+        val repaired = AgentSessionStore.repairLlmHistory(broken)
+        assertEquals(6, repaired.size)
+        assertEquals("system", (repaired[0]["role"] as JsonPrimitive).contentOrNull)
+        assertEquals("user", (repaired[1]["role"] as JsonPrimitive).contentOrNull)
+        assertEquals("assistant", (repaired[2]["role"] as JsonPrimitive).contentOrNull)
+        assertEquals("tool", (repaired[3]["role"] as JsonPrimitive).contentOrNull)
+        assertEquals("assistant", (repaired[4]["role"] as JsonPrimitive).contentOrNull)
+        assertEquals("user", (repaired[5]["role"] as JsonPrimitive).contentOrNull)
+    }
+}

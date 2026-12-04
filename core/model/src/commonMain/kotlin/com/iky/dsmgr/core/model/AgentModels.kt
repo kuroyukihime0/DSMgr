@@ -2,12 +2,23 @@ package com.iky.dsmgr.core.model
 
 import kotlinx.serialization.Serializable
 
+const val DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS: Int = 272_000
+const val MIN_AGENT_CONTEXT_WINDOW_TOKENS: Int = 8_192
+const val MAX_AGENT_CONTEXT_WINDOW_TOKENS: Int = 4_000_000
+
 @Serializable
 data class AiProviderConfig(
     val baseUrl: String = "https://api.deepseek.com/v1",
     val apiKey: String = "",
     val model: String = "deepseek-chat",
+    val contextWindowTokens: Int = DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS,
 ) {
+    val effectiveContextWindowTokens: Int
+        get() = contextWindowTokens.coerceIn(
+            MIN_AGENT_CONTEXT_WINDOW_TOKENS,
+            MAX_AGENT_CONTEXT_WINDOW_TOKENS,
+        )
+
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
 
@@ -70,12 +81,14 @@ val BuiltinAiProviderPresets: List<AiProviderPreset> = listOf(
     AiProviderPreset("Ollama", "http://127.0.0.1:11434/v1", "qwen2.5:14b"),
 )
 
+@Serializable
 enum class AgentToolRisk {
     READ_ONLY,
     MUTATION,
     DANGEROUS,
 }
 
+@Serializable
 enum class AgentToolCallStatus {
     PENDING_APPROVAL,
     RUNNING,
@@ -84,6 +97,7 @@ enum class AgentToolCallStatus {
     FAILED,
 }
 
+@Serializable
 data class AgentToolCallRecord(
     val id: String,
     val toolName: String,
@@ -95,11 +109,14 @@ data class AgentToolCallRecord(
     val resultText: String? = null,
 )
 
+@Serializable
 enum class AgentRole {
     USER,
     ASSISTANT,
+    SYSTEM,
 }
 
+@Serializable
 data class AgentMessage(
     val id: String,
     val role: AgentRole,
@@ -107,4 +124,29 @@ data class AgentMessage(
     val toolCalls: List<AgentToolCallRecord> = emptyList(),
     val isRunning: Boolean = false,
     val errorText: String? = null,
+    val createdAtEpochMs: Long = 0L,
 )
+
+@Serializable
+data class AgentSessionSummary(
+    val id: String,
+    val title: String,
+    val updatedAtEpochMs: Long,
+    val messageCount: Int,
+    val estimatedTokens: Int = 0,
+    val isActive: Boolean = false,
+    val matchedSnippet: String? = null,
+)
+
+data class AgentContextUsage(
+    val estimatedTokens: Int = 0,
+    val contextWindowTokens: Int = DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS,
+    val compactionCount: Int = 0,
+) {
+    val usageFraction: Float
+        get() = if (contextWindowTokens > 0) {
+            (estimatedTokens.toFloat() / contextWindowTokens.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}

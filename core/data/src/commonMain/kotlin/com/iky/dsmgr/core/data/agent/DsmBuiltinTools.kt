@@ -3,8 +3,14 @@ package com.iky.dsmgr.core.data.agent
 import com.iky.dsmgr.core.api.TerminalConnectionState
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.ContainerRepository
+import com.iky.dsmgr.core.data.ControlPanelRepository
 import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.LogCenterRepository
+import com.iky.dsmgr.core.data.PackageRepository
+import com.iky.dsmgr.core.data.StorageRepository
+import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.data.currentEpochMillis
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.DsmResult
@@ -19,38 +25,49 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 
 fun createBuiltinDsmTools(
     authRepository: AuthRepository,
     dashboardRepository: DashboardRepository,
     containerRepository: ContainerRepository,
     fileStationRepository: FileStationRepository,
-): List<DsmTool> = listOf(
-    GetNasOverviewTool(authRepository, dashboardRepository),
-    ListContainersTool(containerRepository),
-    GetContainerLogsTool(containerRepository),
-    GetContainerDetailTool(containerRepository),
-    ControlContainerTool(containerRepository),
-    ListComposeProjectsTool(containerRepository),
-    CreateComposeProjectTool(containerRepository),
-    ControlComposeProjectTool(containerRepository),
-    ExecContainerShellTool(containerRepository),
-    ListFilesTool(fileStationRepository),
-    ReadTextFileTool(fileStationRepository),
-)
-
-private fun JsonObject.str(key: String): String =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-
-private fun JsonObject.intOr(key: String, default: Int): Int =
-    (this[key] as? JsonPrimitive)?.intOrNull ?: default
-
-private fun truncateOutput(text: String, maxChars: Int = 12_000): String {
-    if (text.length <= maxChars) return text
-    return text.take(maxChars) + "\n... [output truncated, total ${text.length} chars]"
+    storageRepository: StorageRepository,
+    packageRepository: PackageRepository,
+    logCenterRepository: LogCenterRepository,
+    controlPanelRepository: ControlPanelRepository,
+    vmmRepository: VmmRepository,
+    downloadStationRepository: DownloadStationRepository,
+): List<DsmTool> = buildList {
+    // 系统概览
+    add(GetNasOverviewTool(authRepository, dashboardRepository))
+    // Docker 容器、Compose 与镜像
+    add(ListContainersTool(containerRepository))
+    add(GetContainerLogsTool(containerRepository))
+    add(GetContainerDetailTool(containerRepository))
+    add(ControlContainerTool(containerRepository))
+    add(ListComposeProjectsTool(containerRepository))
+    add(GetComposeProjectTool(containerRepository))
+    add(CreateComposeProjectTool(containerRepository))
+    add(UpdateComposeProjectTool(containerRepository))
+    add(ControlComposeProjectTool(containerRepository))
+    add(ListDockerImagesTool(containerRepository))
+    add(ManageDockerImageTool(containerRepository))
+    add(ExecContainerShellTool(containerRepository))
+    // File Station（读/写/分享链接）
+    add(ListFilesTool(fileStationRepository))
+    add(ReadTextFileTool(fileStationRepository))
+    addAll(createFileStationExtraTools(fileStationRepository))
+    // 存储健康、套件中心、日志中心、控制面板、VMM 虚拟机、Download Station
+    addAll(
+        createSystemOpsTools(
+            storageRepository = storageRepository,
+            packageRepository = packageRepository,
+            logCenterRepository = logCenterRepository,
+            controlPanelRepository = controlPanelRepository,
+            vmmRepository = vmmRepository,
+            downloadStationRepository = downloadStationRepository,
+        ),
+    )
 }
 
 private val AnsiEscapeRegex = Regex("\u001B\\[[0-?]*[ -/]*[@-~]|\u001B\\][^\u0007]*\u0007")
@@ -291,6 +308,9 @@ private class CreateComposeProjectTool(
         if (name.isEmpty() || sharePath.isEmpty() || yaml.isEmpty()) {
             return DsmToolResult.error("Missing required parameters: name, share_path, yaml_content")
         }
+        validateNasAbsolutePath(sharePath, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid 'share_path': $it")
+        }
         return when (val res = containerRepository.createProject(name, sharePath, yaml)) {
             is DsmResult.Success -> DsmToolResult.ok("Compose project '$name' created at '$sharePath'.")
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
@@ -513,9 +533,160 @@ private class ReadTextFileTool(
     override suspend fun execute(args: JsonObject): DsmToolResult {
         val path = args.str("path")
         if (path.isEmpty()) return DsmToolResult.error("Missing required parameter: path")
+        validateNasAbsolutePath(path, minSegments = 2)?.let {
+            return DsmToolResult.error("Invalid 'path': $it")
+        }
         return when (val res = fileStationRepository.readTextPreview(path)) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
             is DsmResult.Success -> DsmToolResult.ok(truncateOutput(res.data))
+        }
+    }
+}
+
+private class GetComposeProjectTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "get_compose_project"
+    override val displayTitle = "读取 Compose 项目配置"
+    override val description = "Fetch a Docker Compose project's metadata and full docker-compose.yml content by project ID."
+    override val inputSchema = jsonSchema(
+        required = listOf("project_id"),
+        properties = mapOf(
+            "project_id" to stringProp("Project ID from list_compose_projects"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject) = "读取 Compose 项目 ${args.str("project_id")} 的 YAML 配置"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val projectId = args.str("project_id")
+        if (projectId.isBlank()) return DsmToolResult.error("Parameter 'project_id' is required.")
+        return when (val res = containerRepository.getProject(projectId)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                val p = res.data
+                val text = buildString {
+                    appendLine("Project: ${p.name} (id=${p.id})")
+                    appendLine("Status: ${p.status} | running=${p.isRunning}")
+                    appendLine("Path: ${p.path}")
+                    appendLine("docker-compose.yml:")
+                    appendLine(p.content)
+                }
+                DsmToolResult.ok(truncateOutput(text.trim()))
+            }
+        }
+    }
+}
+
+private class UpdateComposeProjectTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "update_compose_project"
+    override val displayTitle = "更新 Compose 项目配置"
+    override val description = "Update the docker-compose.yml content of an existing Synology Container Manager Compose project."
+    override val inputSchema = jsonSchema(
+        required = listOf("project_id", "yaml_content"),
+        properties = mapOf(
+            "project_id" to stringProp("Project ID from list_compose_projects"),
+            "yaml_content" to stringProp("Full updated docker-compose.yml content"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+    override fun summaryFor(args: JsonObject) = "更新 Compose 项目 ${args.str("project_id")} 的 YAML 配置"
+    override fun previewFor(args: JsonObject): String {
+        val id = args.str("project_id")
+        val yaml = args.str("yaml_content").ifBlank { args.str("compose_yaml") }
+        return "project_id: $id\n---\n${yaml.take(800)}"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val projectId = args.str("project_id")
+        val yaml = args.str("yaml_content").ifBlank { args.str("compose_yaml") }
+        if (projectId.isBlank() || yaml.isBlank()) {
+            return DsmToolResult.error("Parameters 'project_id' and 'yaml_content' are required.")
+        }
+        return when (val res = containerRepository.updateProject(projectId, yaml)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> DsmToolResult.ok("Compose project '$projectId' YAML updated. Use control_compose_project(action='build' or 'restart') to apply.")
+        }
+    }
+}
+
+private class ListDockerImagesTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "list_docker_images"
+    override val displayTitle = "列出 Docker 镜像"
+    override val description = "List local Docker images stored on Synology Container Manager with repository, tags, and size."
+    override val inputSchema = jsonSchema()
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject) = "查询本地 Docker 镜像列表"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult =
+        when (val res = containerRepository.listImages()) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                if (res.data.isEmpty()) {
+                    DsmToolResult.ok("No Docker images found.")
+                } else {
+                    val text = buildString {
+                        appendLine("Docker images (${res.data.size}):")
+                        res.data.forEach { img ->
+                            val tags = img.tags.ifEmpty { listOf("<none>") }.joinToString(", ")
+                            appendLine("- ${img.repository} [$tags] | ${formatByteSize(img.sizeBytes)} | id=${img.id.take(16)}")
+                        }
+                    }
+                    DsmToolResult.ok(truncateOutput(text.trim()))
+                }
+            }
+        }
+}
+
+private class ManageDockerImageTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "manage_docker_image"
+    override val displayTitle = "拉取/删除 Docker 镜像"
+    override val description = "Pull a Docker image from registry or delete a local Docker image by repository and tag."
+    override val inputSchema = jsonSchema(
+        required = listOf("action", "repository"),
+        properties = mapOf(
+            "action" to stringProp("Action to perform", enumValues = listOf("pull", "delete")),
+            "repository" to stringProp("Image repository name, e.g. nginx, postgres, linuxserver/plex"),
+            "tag" to stringProp("Image tag (default: latest)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject): AgentToolRisk =
+        if (args.str("action").lowercase() == "delete") AgentToolRisk.DANGEROUS else AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String {
+        val verb = if (args.str("action").lowercase() == "delete") "删除镜像" else "拉取镜像"
+        val tag = args.str("tag").ifBlank { "latest" }
+        return "$verb ${args.str("repository")}:$tag"
+    }
+
+    override fun previewFor(args: JsonObject): String {
+        val tag = args.str("tag").ifBlank { "latest" }
+        return "action: ${args.str("action").lowercase()}\nimage: ${args.str("repository")}:$tag"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val action = args.str("action").lowercase()
+        val repository = args.str("repository")
+        val tag = args.str("tag").ifBlank { "latest" }
+        if (repository.isBlank()) return DsmToolResult.error("Parameter 'repository' is required.")
+        val res = when (action) {
+            "pull" -> containerRepository.pullImage(repository, tag)
+            "delete" -> containerRepository.deleteImage(repository, tag)
+            else -> return DsmToolResult.error("Unsupported action '$action'. Use 'pull' or 'delete'.")
+        }
+        return when (res) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> DsmToolResult.ok("Docker image '$repository:$tag' action '$action' succeeded.")
         }
     }
 }

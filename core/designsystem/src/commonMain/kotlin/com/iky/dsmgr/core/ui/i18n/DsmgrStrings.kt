@@ -398,6 +398,71 @@ interface DsmgrStrings {
     val photosViewOriginal: String
     val photosOriginalLoaded: String
 
+    // AI Ops Assistant & Markdown
+    val agentShortLabel: String
+    val agentTitle: String
+    val agentWelcomeTitle: String
+    val agentWelcomeSubtitle: String
+    val agentOpsCardSubtitle: String
+    val agentNotConfiguredHint: String
+    val agentConfigureBtn: String
+    val agentQuickPromptsTitle: String
+    val agentQuickPrompts: List<Pair<String, String>>
+    val agentSessionsBtn: String
+    val agentSessionsCountBtn: (Int) -> String
+    val agentModelBtn: String
+    val agentClearDesc: String
+    val agentClearConfirmTitle: String
+    val agentClearConfirmBody: String
+    val agentClearConfirmAction: String
+    val agentInputPlaceholder: String
+    val agentStopDesc: String
+    val agentSendDesc: String
+    val agentWaitingApproval: String
+    val agentThinking: String
+    val agentRiskDangerousTitle: (String) -> String
+    val agentRiskMutationTitle: (String) -> String
+    val agentApproveAction: String
+    val agentRejectAction: String
+    val agentStatusRunning: String
+    val agentStatusSucceeded: String
+    val agentStatusRejected: String
+    val agentStatusFailed: String
+    val agentStatusPending: String
+    val agentConfigDialogTitle: String
+    val agentConfigModelLabel: String
+    val agentConfigApiKeyLabel: String
+    val agentConfigContextWindowLabel: String
+    val agentConfigContextWindowHint: (String, String) -> String
+    val agentConfigContextWindowRangeError: (Int, Int) -> String
+    val agentConfigTestBtn: String
+    val agentConfigTestOk: (String) -> String
+    val agentConfigTestFail: (String) -> String
+    val agentConfigCloudKeyHint: String
+    val agentSessionsDialogTitle: String
+    val agentSessionsNewBtn: String
+    val agentSessionsContextSummary: (String, String) -> String
+    val agentSessionsCompactionCount: (Int) -> String
+    val agentSessionsCompactNowBtn: String
+    val agentSessionsSearchPlaceholder: String
+    val agentSessionsClearSearchDesc: String
+    val agentSessionsListHeader: (Int) -> String
+    val agentSessionsSearchHeader: (Int) -> String
+    val agentSessionsEmpty: String
+    val agentSessionsSearchEmpty: (String) -> String
+    val agentSessionsUntitled: String
+    val agentSessionsMeta: (Int, String) -> String
+    val agentSessionsDeleteTitle: String
+    val agentSessionsDeleteBody: (String) -> String
+    val agentSessionsDeleteDesc: String
+    val agentMarkdownCopy: String
+    val agentMarkdownCopied: String
+    val agentMarkdownExpandRows: (Int, Int, Int) -> String
+    val agentMarkdownCollapseRows: (Int) -> String
+    val dockerAskAi: String
+    val dockerAskAiContainerPrompt: (String, String, String) -> String
+    val dockerAskAiLogsPrompt: (String, String) -> String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

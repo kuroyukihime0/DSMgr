@@ -194,7 +194,7 @@ fun DashboardScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = DsmgrIcons.Bolt,
-                            contentDescription = "AI 运维助手",
+                            contentDescription = s.agentTitle,
                             tint = palette.headerTitle,
                             modifier = Modifier.size(20.dp),
                         )
