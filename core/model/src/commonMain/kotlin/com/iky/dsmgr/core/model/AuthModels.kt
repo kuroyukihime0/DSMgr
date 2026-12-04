@@ -10,6 +10,7 @@ data class DsmSystemInfo(
     val temperature: Int? = null,
     val temperatureWarn: Boolean = false,
     val uptimeSeconds: Long = 0,
+    val hostname: String? = null,
 )
 
 data class AuthSession(
@@ -19,7 +20,13 @@ data class AuthSession(
     val deviceId: String?,
     val systemInfo: DsmSystemInfo?,
     val capabilities: DsmCapabilities,
-)
+) {
+    val serverName: String
+        get() = systemInfo?.hostname?.takeIf { it.isNotBlank() }
+            ?: profile.name.takeIf { it.isNotBlank() }
+            ?: systemInfo?.model?.takeIf { it.isNotBlank() }
+            ?: profile.host
+}
 
 data class LoginRequest(
     val host: String,

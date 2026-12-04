@@ -33,6 +33,7 @@ import io.ktor.utils.io.readAvailable
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
@@ -199,12 +200,37 @@ class SynologyApiClient(
                         temperature = dto.temperature,
                         temperatureWarn = dto.temperatureWarn,
                         uptimeSeconds = dto.uptime,
+                        hostname = dto.hostname?.takeIf { it.isNotBlank() },
                     ),
                 )
             } else {
                 DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DsmInfo.apiName, envelope.error))
             }
         }
+    }
+
+    suspend fun fetchServerHostname(): String? {
+        val candidates = listOf(
+            CoreApiSpecs.DsmNetwork to "list",
+            CoreApiSpecs.CoreNetwork to "get",
+        )
+        for ((spec, method) in candidates) {
+            val endpoint = registry.resolve(spec) ?: continue
+            val name = runCatching {
+                val raw = postAuthenticatedForm(endpoint = endpoint, method = method)
+                val envelope = decodeEnvelope(raw, kotlinx.serialization.json.JsonElement.serializer())
+                if (envelope.success && envelope.data is kotlinx.serialization.json.JsonObject) {
+                    val dataObj = envelope.data
+                    val hostname = (dataObj["hostname"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                        ?: (dataObj["server_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    hostname?.trim()?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (!name.isNullOrBlank()) return name
+        }
+        return null
     }
 
     suspend fun executeCompound(

@@ -36,6 +36,16 @@ object CoreApiSpecs {
         override val minSupportedVersion = 2
         override val maxSupportedVersion = 2
     }
+    val DsmNetwork = object : SynoApiSpec {
+        override val apiName = "SYNO.DSM.Network"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val CoreNetwork = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Network"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
     val SystemUtilization = object : SynoApiSpec {
         override val apiName = "SYNO.Core.System.Utilization"
         override val minSupportedVersion = 1
