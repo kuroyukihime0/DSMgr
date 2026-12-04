@@ -334,7 +334,7 @@ object StringsZhHant : DsmgrStrings {
     override val dockerTerminalExited = "程序已結束"
     override val dockerTerminalDetached = "已被其他用戶端接管"
     override val dockerTerminalClosed = "連線已中斷"
-    override val dockerTerminalClear = "清屏"
+    override val dockerTerminalClear = "清除畫面"
     override val dockerTerminalReconnect = "重連"
     override val dockerTerminalInputPlaceholder = "輸入指令後按 Enter 送出..."
     override val dockerTerminalSend = "送出"

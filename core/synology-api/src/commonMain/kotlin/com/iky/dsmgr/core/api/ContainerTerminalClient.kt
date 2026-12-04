@@ -1,6 +1,8 @@
 package com.iky.dsmgr.core.api
 
 import com.iky.dsmgr.core.network.DsmJson
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
@@ -9,23 +11,26 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -47,7 +52,7 @@ interface ContainerTerminalSession {
     val containerName: String
     val entryCommand: String?
     val state: StateFlow<TerminalConnectionState>
-    val outputChunks: SharedFlow<String>
+    val outputChunks: Flow<String>
 
     suspend fun sendInput(text: String)
     suspend fun resize(rows: Int, cols: Int)
@@ -79,21 +84,40 @@ class SynologyContainerTerminalSession(
     private val _state = MutableStateFlow<TerminalConnectionState>(TerminalConnectionState.Connecting)
     override val state: StateFlow<TerminalConnectionState> = _state.asStateFlow()
 
-    private val _outputChunks = MutableSharedFlow<String>(
-        replay = 0,
-        extraBufferCapacity = 256,
-        onBufferOverflow = BufferOverflow.SUSPEND,
+    // Buffered channel ensures early initial shell prompt chunks are preserved before UI begins collecting,
+    // and DROP_OLDEST prevents high-volume terminal output from stalling the WebSocket reader loop.
+    private val outputChannel = Channel<String>(
+        capacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    override val outputChunks: SharedFlow<String> = _outputChunks.asSharedFlow()
+    override val outputChunks: Flow<String> = outputChannel.receiveAsFlow()
 
-    private val sendMutex = Mutex()
+    private val monitorSendMutex = Mutex()
+    private val terminalSendMutex = Mutex()
     private val closeMutex = Mutex()
+
+    @Volatile
     private var monitorWs: DefaultClientWebSocketSession? = null
+
+    @Volatile
+    private var monitorReaderJob: Job? = null
+
+    @Volatile
     private var terminalWs: DefaultClientWebSocketSession? = null
+
+    @Volatile
     private var createdTtyId: String? = null
+
+    @Volatile
     private var activeTtyId: String? = null
+
+    @Volatile
     private var closed = false
+
+    @Volatile
     private var lastRows = initialRows
+
+    @Volatile
     private var lastCols = initialCols
 
     init {
@@ -110,11 +134,24 @@ class SynologyContainerTerminalSession(
         return "$wsBase/docker/ws"
     }
 
+    private fun buildOriginHeader(): String {
+        val raw = client.originUrl
+        val schemeIdx = raw.indexOf("://")
+        if (schemeIdx <= 0) return raw
+        val slashAfterHost = raw.indexOf('/', startIndex = schemeIdx + 3)
+        return if (slashAfterHost > 0) raw.substring(0, slashAfterHost) else raw
+    }
+
     private suspend fun openDockerWebSocket(): DefaultClientWebSocketSession {
         val sid = client.sid
         val wsUrl = buildWsUrl()
+        val originHeader = buildOriginHeader()
         return client.rawHttpClient.webSocketSession(wsUrl) {
-            header(HttpHeaders.Origin, client.originUrl)
+            timeout {
+                requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+            }
+            header(HttpHeaders.Origin, originHeader)
             if (!sid.isNullOrBlank()) {
                 header(HttpHeaders.Cookie, "id=$sid")
             }
@@ -132,10 +169,25 @@ class SynologyContainerTerminalSession(
             activeTtyId = targetTtyId
 
             val ws = openDockerWebSocket()
-            terminalWs = ws
+            val alreadyClosed = closeMutex.withLock {
+                if (closed) {
+                    true
+                } else {
+                    terminalWs = ws
+                    false
+                }
+            }
+            if (alreadyClosed) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(2_000L) {
+                        runCatching { ws.close(CloseReason(CloseReason.Codes.NORMAL, "Closed")) }
+                    }
+                }
+                return
+            }
 
             // 1. Enter terminal role
-            sendFrame(ws, buildJsonArray {
+            sendTerminalFrame(ws, buildJsonArray {
                 add(JsonPrimitive("enter"))
                 add(JsonPrimitive(containerName))
                 add(JsonPrimitive("terminal"))
@@ -155,7 +207,7 @@ class SynologyContainerTerminalSession(
                         }
                         if (!entered) {
                             entered = true
-                            sendFrame(ws, buildJsonArray {
+                            sendTerminalFrame(ws, buildJsonArray {
                                 add(JsonPrimitive("attach"))
                                 add(JsonPrimitive(targetTtyId))
                                 add(JsonPrimitive(false))
@@ -168,7 +220,7 @@ class SynologyContainerTerminalSession(
                         when (code) {
                             WS_ATTACH_SUCC -> {
                                 _state.value = TerminalConnectionState.Connected
-                                sendFrame(ws, buildJsonArray {
+                                sendTerminalFrame(ws, buildJsonArray {
                                     add(JsonPrimitive("resize"))
                                     add(JsonPrimitive(lastRows))
                                     add(JsonPrimitive(lastCols))
@@ -191,7 +243,7 @@ class SynologyContainerTerminalSession(
                     "data" -> {
                         val chunk = (arr.getOrNull(1) as? JsonPrimitive)?.contentOrNull
                         if (!chunk.isNullOrEmpty()) {
-                            _outputChunks.emit(chunk)
+                            outputChannel.trySend(chunk)
                         }
                     }
 
@@ -216,20 +268,40 @@ class SynologyContainerTerminalSession(
             if (!closed) {
                 _state.value = TerminalConnectionState.Error(t.message ?: "WebSocket connection failed")
             }
+        } finally {
+            withContext(NonCancellable) {
+                cleanupResources()
+            }
         }
     }
 
     private suspend fun createCustomTty(command: String): String {
         val mws = openDockerWebSocket()
-        monitorWs = mws
+        val alreadyClosed = closeMutex.withLock {
+            if (closed) {
+                true
+            } else {
+                monitorWs = mws
+                false
+            }
+        }
+        if (alreadyClosed) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(2_000L) {
+                    runCatching { mws.close(CloseReason(CloseReason.Codes.NORMAL, "Closed")) }
+                }
+            }
+            throw CancellationException("Terminal session closed before monitor connected")
+        }
 
         val enterResult = CompletableDeferred<Boolean>()
-        val initialListReady = CompletableDeferred<Set<String>>()
+        val initialListReady = CompletableDeferred<Unit>()
         val createdIdDeferred = CompletableDeferred<String>()
+        val listMutex = Mutex()
+        var baselineIds: Set<String> = setOf(containerName)
+        var createSent = false
 
-        var knownIds: Set<String>? = null
-
-        val monitorReaderJob = scope.launch {
+        val readerJob = scope.launch {
             try {
                 for (frame in mws.incoming) {
                     if (frame !is Frame.Text) continue
@@ -242,15 +314,18 @@ class SynologyContainerTerminalSession(
                         }
                         "list" -> {
                             val ids = extractTtyIds(arr)
-                            if (knownIds == null) {
-                                knownIds = ids
-                                initialListReady.complete(ids)
-                            } else if (!createdIdDeferred.isCompleted) {
-                                val baseline = knownIds.orEmpty()
-                                val diff = ids.firstOrNull { it !in baseline && it != containerName }
-                                    ?: ids.firstOrNull { it !in baseline }
-                                if (diff != null) {
-                                    createdIdDeferred.complete(diff)
+                            listMutex.withLock {
+                                if (!createSent) {
+                                    baselineIds = ids
+                                    if (!initialListReady.isCompleted) {
+                                        initialListReady.complete(Unit)
+                                    }
+                                } else if (!createdIdDeferred.isCompleted) {
+                                    val diff = ids.firstOrNull { it !in baselineIds && it != containerName }
+                                        ?: ids.firstOrNull { it !in baselineIds }
+                                    if (diff != null) {
+                                        createdIdDeferred.complete(diff)
+                                    }
                                 }
                             }
                         }
@@ -262,14 +337,15 @@ class SynologyContainerTerminalSession(
                 createdIdDeferred.completeExceptionally(t)
             } finally {
                 if (!enterResult.isCompleted) enterResult.complete(false)
-                if (!initialListReady.isCompleted) initialListReady.complete(emptySet())
+                if (!initialListReady.isCompleted) initialListReady.complete(Unit)
                 if (!createdIdDeferred.isCompleted) {
                     createdIdDeferred.completeExceptionally(IllegalStateException("Monitor socket closed before TTY was created"))
                 }
             }
         }
+        monitorReaderJob = readerJob
 
-        sendFrame(mws, buildJsonArray {
+        sendMonitorFrame(mws, buildJsonArray {
             add(JsonPrimitive("enter"))
             add(JsonPrimitive(containerName))
             add(JsonPrimitive("monitor"))
@@ -277,30 +353,49 @@ class SynologyContainerTerminalSession(
 
         val entered = withTimeout(10_000L) { enterResult.await() }
         if (!entered) {
-            monitorReaderJob.cancel()
             error("Failed to enter container monitor channel")
         }
 
-        // Wait briefly for initial list snapshot so we can accurately detect the newly created tty_id.
-        val baseline = withTimeoutOrNull(1_200L) { initialListReady.await() }
-        if (baseline == null && knownIds == null) {
-            knownIds = setOf(containerName)
-        }
+        // Wait briefly for initial list snapshot so baselineIds captures any pre-existing sessions.
+        withTimeoutOrNull(1_500L) { initialListReady.await() }
 
-        sendFrame(mws, buildJsonArray {
+        listMutex.withLock {
+            createSent = true
+        }
+        sendMonitorFrame(mws, buildJsonArray {
             add(JsonPrimitive("create"))
             add(JsonPrimitive(command))
         })
 
         val newId = withTimeout(10_000L) { createdIdDeferred.await() }
-        createdTtyId = newId
+        val closedBeforeRecord = closeMutex.withLock {
+            if (closed) {
+                true
+            } else {
+                createdTtyId = newId
+                false
+            }
+        }
+        if (closedBeforeRecord) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(2_000L) {
+                    runCatching {
+                        sendMonitorFrame(mws, buildJsonArray {
+                            add(JsonPrimitive("delete"))
+                            add(JsonPrimitive(newId))
+                        })
+                    }
+                }
+            }
+            throw CancellationException("Terminal session closed while creating TTY")
+        }
         return newId
     }
 
     override suspend fun sendInput(text: String) {
         val ws = terminalWs ?: return
         if (closed || !ws.isActive) return
-        sendFrame(ws, buildJsonArray {
+        sendTerminalFrame(ws, buildJsonArray {
             add(JsonPrimitive("data"))
             add(JsonPrimitive(text))
         })
@@ -311,7 +406,7 @@ class SynologyContainerTerminalSession(
         lastCols = cols.coerceIn(20, 300)
         val ws = terminalWs ?: return
         if (closed || !ws.isActive || _state.value != TerminalConnectionState.Connected) return
-        sendFrame(ws, buildJsonArray {
+        sendTerminalFrame(ws, buildJsonArray {
             add(JsonPrimitive("resize"))
             add(JsonPrimitive(lastRows))
             add(JsonPrimitive(lastCols))
@@ -323,7 +418,7 @@ class SynologyContainerTerminalSession(
         val ttyId = activeTtyId ?: return
         if (closed || !ws.isActive) return
         _state.value = TerminalConnectionState.Connecting
-        sendFrame(ws, buildJsonArray {
+        sendTerminalFrame(ws, buildJsonArray {
             add(JsonPrimitive("attach"))
             add(JsonPrimitive(ttyId))
             add(JsonPrimitive(true))
@@ -331,26 +426,8 @@ class SynologyContainerTerminalSession(
     }
 
     override suspend fun close() {
-        closeMutex.withLock {
-            if (closed) return
-            closed = true
-            val ttyToDelete = createdTtyId
-            createdTtyId = null
-            val mws = monitorWs
-            val tws = terminalWs
-            monitorWs = null
-            terminalWs = null
-
-            if (ttyToDelete != null && mws != null && mws.isActive) {
-                runCatching {
-                    sendFrame(mws, buildJsonArray {
-                        add(JsonPrimitive("delete"))
-                        add(JsonPrimitive(ttyToDelete))
-                    })
-                }
-            }
-            runCatching { tws?.close(CloseReason(CloseReason.Codes.NORMAL, "User closed terminal")) }
-            runCatching { mws?.close(CloseReason(CloseReason.Codes.NORMAL, "User closed terminal")) }
+        withContext(NonCancellable) {
+            cleanupResources()
             sessionJob.cancel()
             if (_state.value !is TerminalConnectionState.Closed && _state.value !is TerminalConnectionState.Error) {
                 _state.value = TerminalConnectionState.Closed(reason = "Closed")
@@ -358,8 +435,57 @@ class SynologyContainerTerminalSession(
         }
     }
 
-    private suspend fun sendFrame(ws: DefaultClientWebSocketSession, payload: JsonArray) {
-        sendMutex.withLock {
+    private suspend fun cleanupResources() {
+        val (ttyToDelete, mws, tws, reader) = closeMutex.withLock {
+            closed = true
+            val snapshot = CleanupSnapshot(
+                ttyToDelete = createdTtyId,
+                monitorWs = monitorWs,
+                terminalWs = terminalWs,
+                monitorReader = monitorReaderJob,
+            )
+            createdTtyId = null
+            monitorWs = null
+            terminalWs = null
+            monitorReaderJob = null
+            snapshot
+        }
+
+        if (ttyToDelete != null && mws != null && mws.isActive) {
+            withTimeoutOrNull(2_000L) {
+                runCatching {
+                    sendMonitorFrame(mws, buildJsonArray {
+                        add(JsonPrimitive("delete"))
+                        add(JsonPrimitive(ttyToDelete))
+                    })
+                }
+            }
+        }
+        reader?.cancel()
+        withTimeoutOrNull(2_000L) {
+            runCatching { tws?.close(CloseReason(CloseReason.Codes.NORMAL, "User closed terminal")) }
+        }
+        withTimeoutOrNull(2_000L) {
+            runCatching { mws?.close(CloseReason(CloseReason.Codes.NORMAL, "User closed terminal")) }
+        }
+        outputChannel.close()
+    }
+
+    private data class CleanupSnapshot(
+        val ttyToDelete: String?,
+        val monitorWs: DefaultClientWebSocketSession?,
+        val terminalWs: DefaultClientWebSocketSession?,
+        val monitorReader: Job?,
+    )
+
+    private suspend fun sendMonitorFrame(ws: DefaultClientWebSocketSession, payload: JsonArray) {
+        monitorSendMutex.withLock {
+            ws.send(Frame.Text(payload.toString()))
+        }
+    }
+
+    private suspend fun sendTerminalFrame(ws: DefaultClientWebSocketSession, payload: JsonArray) {
+        terminalSendMutex.withLock {
             ws.send(Frame.Text(payload.toString()))
         }
     }
