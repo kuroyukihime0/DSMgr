@@ -419,7 +419,7 @@ object StringsZhHant : DsmgrStrings {
     override val agentShortLabel = "AI 助手"
     override val agentTitle = "AI 維運助手"
     override val agentWelcomeTitle = "DSMgr 智慧維運助手"
-    override val agentWelcomeSubtitle = "已內建 41 項 NAS 能力：系統/行程/硬碟健康、延遲等待、Docker/Compose、容器 Shell、檔案讀寫、相簿管理、套件、日誌、排程任務、VMM 與下載"
+    override val agentWelcomeSubtitle = "已內建 42 項 NAS 能力：系統/行程/硬碟健康、延遲等待、Docker/Compose、容器 Shell、檔案讀寫、相簿看圖與管理、套件、日誌、排程任務、VMM 與下載"
     override val agentOpsCardSubtitle = "以自然語言巡檢 NAS、排查容器日誌、部署 Compose 與受控執行 Shell"
     override val agentNotConfiguredHint = "尚未設定模型 · 點擊右側設定"
     override val agentConfigureBtn = "設定 AI 模型介面（支援 DeepSeek / OpenAI / Gemini / Ollama）"

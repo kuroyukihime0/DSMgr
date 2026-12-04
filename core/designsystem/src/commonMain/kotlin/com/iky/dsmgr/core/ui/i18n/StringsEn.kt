@@ -419,7 +419,7 @@ object StringsEn : DsmgrStrings {
     override val agentShortLabel = "AI Ops"
     override val agentTitle = "AI Ops Assistant"
     override val agentWelcomeTitle = "DSMgr AI Ops Assistant"
-    override val agentWelcomeSubtitle = "41 built-in NAS tools: system/process & disk SMART health, timed wait, Docker/Compose, container shell, file read/write, Synology Photos, packages, logs, tasks, VMM & downloads"
+    override val agentWelcomeSubtitle = "42 built-in NAS tools: system/process & disk SMART health, timed wait, Docker/Compose, container shell, file read/write, Synology Photos & vision, packages, logs, tasks, VMM & downloads"
     override val agentOpsCardSubtitle = "Inspect NAS health, diagnose container logs, deploy Compose & run controlled shells in natural language"
     override val agentNotConfiguredHint = "Not configured · Tap Model to set up"
     override val agentConfigureBtn = "Configure AI Model (DeepSeek / OpenAI / Gemini / Ollama)"

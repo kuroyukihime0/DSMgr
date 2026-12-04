@@ -181,6 +181,7 @@ internal object AgentToolLocalizer {
                 }
             }
             "get_photo_detail" -> "#${args.longOrNull("photo_id") ?: "?"} (${args.str("space").ifBlank { "personal" }})"
+            "view_photo" -> "#${args.longOrNull("photo_id") ?: "?"} (${args.str("space").ifBlank { "personal" }}, ${args.str("quality").ifBlank { "standard" }})"
             "delete_photo" -> {
                 val id = args.longOrNull("photo_id") ?: "?"
                 val fn = args.str("filename")
@@ -255,6 +256,7 @@ internal object AgentToolLocalizer {
         "list_photo_folders" to "列出相簿資料夾",
         "list_photos" to "列出相片與影片",
         "get_photo_detail" to "查詢相片詳細資訊",
+        "view_photo" to "檢視相片畫面",
         "delete_photo" to "刪除相片/影片",
     )
 
@@ -299,6 +301,7 @@ internal object AgentToolLocalizer {
         "list_photo_folders" to "List Photo Folders",
         "list_photos" to "List Photos & Videos",
         "get_photo_detail" to "Inspect Photo Details & EXIF",
+        "view_photo" to "Inspect Photo Image",
         "delete_photo" to "Delete Photo / Video",
     )
 
@@ -343,6 +346,7 @@ internal object AgentToolLocalizer {
         "list_photo_folders" to "Listar carpetas de fotos",
         "list_photos" to "Listar fotos y vídeos",
         "get_photo_detail" to "Ver detalles y EXIF de foto",
+        "view_photo" to "Ver imagen de foto",
         "delete_photo" to "Eliminar foto / vídeo",
     )
 
@@ -387,6 +391,7 @@ internal object AgentToolLocalizer {
         "list_photo_folders" to "Fotoordner auflisten",
         "list_photos" to "Fotos & Videos auflisten",
         "get_photo_detail" to "Foto-Details & EXIF abrufen",
+        "view_photo" to "Fotobild ansehen",
         "delete_photo" to "Foto / Video löschen",
     )
 }
