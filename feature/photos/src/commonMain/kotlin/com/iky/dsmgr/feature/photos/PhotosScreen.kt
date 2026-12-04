@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -19,15 +18,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import coil3.compose.SubcomposeAsyncImage
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.model.DsmError
@@ -56,11 +51,12 @@ import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
-import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -88,6 +84,7 @@ fun PhotosScreen(
 ) {
     val s = strings
     val palette = dsmgrColors
+    val isCompact = LocalIsCompactScreen.current
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val scope = rememberCoroutineScope()
     val imageLoader = rememberPhotosImageLoader(photosRepository)
@@ -114,14 +111,15 @@ fun PhotosScreen(
     var errorText by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
 
-    var viewingItem by remember { mutableStateOf<PhotoItem?>(null) }
+    var viewingItemIndex by remember { mutableStateOf<Int?>(null) }
     var isDownloadingOriginal by remember { mutableStateOf(false) }
+    var viewerFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     backHandler(
-        viewingItem != null || folderStack.isNotEmpty() || selectedAlbum != null,
+        viewingItemIndex != null || folderStack.isNotEmpty() || selectedAlbum != null,
     ) {
         when {
-            viewingItem != null && !isDownloadingOriginal -> viewingItem = null
+            viewingItemIndex != null && !isDownloadingOriginal -> viewingItemIndex = null
             folderStack.isNotEmpty() -> folderStack = folderStack.dropLast(1)
             selectedAlbum != null -> selectedAlbum = null
         }
@@ -193,7 +191,6 @@ fun PhotosScreen(
                                 is DsmResult.Failure -> {
                                     items = emptyList()
                                     hasMore = false
-                                    // Root folder_id=0 may be rejected on some DSM setups; only surface error inside a concrete folder.
                                     if (parentId != null && errorText == null) {
                                         errorText = mapError(itemsRes.error)
                                     }
@@ -273,151 +270,102 @@ fun PhotosScreen(
         else -> s.photosItemCount(items.size)
     }
 
-    DsmgrOpsScaffold(
-        title = s.photosTitle,
-        subtitle = subtitle,
-        modifier = modifier,
-        actions = {
-            Surface(
-                onClick = { scope.launch { loadInitial(clearExisting = false) } },
-                enabled = !isLoading,
-                shape = CircleShape,
-                color = palette.iconBadgeBg,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            imageVector = DsmgrIcons.Refresh,
-                            contentDescription = s.commonRefresh,
-                            tint = palette.iconBadgeTint,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
-        },
-    ) {
+    val toggleViewMode: () -> Unit = {
+        if (viewMode == PhotosViewMode.ALL) {
+            viewModeName = PhotosViewMode.FOLDERS.name
+        } else {
+            viewModeName = PhotosViewMode.ALL.name
+            folderStack = emptyList()
+        }
+    }
+
+    val bodyContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = if (isCompact) 12.dp else 16.dp, vertical = if (isCompact) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            DsmgrSegmentedControl(
-                options = PhotosTab.entries,
-                selected = activeTab,
-                onSelect = { tab ->
-                    activeTabName = tab.name
-                    if (tab != PhotosTab.ALBUMS) selectedAlbum = null
-                    folderStack = emptyList()
-                },
-                label = { tab ->
-                    when (tab) {
-                        PhotosTab.PERSONAL -> s.photosTabPersonal
-                        PhotosTab.SHARED -> s.photosTabShared
-                        PhotosTab.ALBUMS -> s.photosTabAlbums
-                    }
-                },
-            )
+            // Single compact top control row: [Personal | Shared | Albums] + [Folders toggle] + [Refresh]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DsmgrSegmentedControl(
+                    options = PhotosTab.entries,
+                    selected = activeTab,
+                    onSelect = { tab ->
+                        activeTabName = tab.name
+                        if (tab != PhotosTab.ALBUMS) selectedAlbum = null
+                        folderStack = emptyList()
+                    },
+                    label = { tab ->
+                        when (tab) {
+                            PhotosTab.PERSONAL -> s.photosTabPersonal
+                            PhotosTab.SHARED -> s.photosTabShared
+                            PhotosTab.ALBUMS -> s.photosTabAlbums
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
 
-            // View mode switch (All Photos vs Folders) for Personal & Shared spaces
-            if (activeTab != PhotosTab.ALBUMS) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(
-                        selected = viewMode == PhotosViewMode.ALL,
-                        onClick = {
-                            viewModeName = PhotosViewMode.ALL.name
-                            folderStack = emptyList()
-                        },
-                        label = { Text(s.photosViewAll) },
-                        leadingIcon = {
+                if (activeTab != PhotosTab.ALBUMS) {
+                    val inFolders = viewMode == PhotosViewMode.FOLDERS
+                    Surface(
+                        onClick = toggleViewMode,
+                        shape = CircleShape,
+                        color = if (inFolders) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = DsmgrIcons.Image,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                imageVector = if (inFolders) DsmgrIcons.Image else DsmgrIcons.Folder,
+                                contentDescription = if (inFolders) s.photosViewAll else s.photosViewFolders,
+                                tint = if (inFolders) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
+                                modifier = Modifier.size(18.dp),
                             )
-                        },
-                    )
-                    FilterChip(
-                        selected = viewMode == PhotosViewMode.FOLDERS,
-                        onClick = { viewModeName = PhotosViewMode.FOLDERS.name },
-                        label = { Text(s.photosViewFolders) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = DsmgrIcons.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
+                        }
+                    }
+                }
+
+                if (isCompact) {
+                    Surface(
+                        onClick = { scope.launch { loadInitial(clearExisting = false) } },
+                        enabled = !isLoading,
+                        shape = CircleShape,
+                        color = palette.iconBadgeBg,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = DsmgrIcons.Refresh,
+                                    contentDescription = s.commonRefresh,
+                                    tint = palette.iconBadgeTint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Folder breadcrumb bar
+            // Slim inline breadcrumb strip only when inside a subfolder or album
             if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS && folderStack.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { folderStack = folderStack.dropLast(1) },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = DsmgrIcons.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = " ${s.photosBackToParent}",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Text(
-                        text = folderStack.joinToString(" / ") { it.name },
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // Album back bar
-            if (activeTab == PhotosTab.ALBUMS && selectedAlbum != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { selectedAlbum = null },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = DsmgrIcons.ArrowBack,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = " ${s.photosBackToAlbums}",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Text(
-                        text = selectedAlbum?.name.orEmpty(),
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SlimBreadcrumbStrip(
+                    backLabel = s.photosBackToParent,
+                    trail = folderStack.joinToString(" / ") { it.name },
+                    onBack = { folderStack = folderStack.dropLast(1) },
+                )
+            } else if (activeTab == PhotosTab.ALBUMS && selectedAlbum != null) {
+                SlimBreadcrumbStrip(
+                    backLabel = s.photosBackToAlbums,
+                    trail = selectedAlbum?.name.orEmpty(),
+                    onBack = { selectedAlbum = null },
+                )
             }
 
             if (errorText != null) {
@@ -484,7 +432,7 @@ fun PhotosScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 132.dp),
+                                columns = GridCells.Adaptive(minSize = 124.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -504,7 +452,10 @@ fun PhotosScreen(
                                         item = photo,
                                         cacheNamespace = cacheNamespace,
                                         imageLoader = imageLoader,
-                                        onClick = { viewingItem = photo },
+                                        onClick = {
+                                            val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                            if (idx >= 0) viewingItemIndex = idx
+                                        },
                                     )
                                 }
                                 if (hasMore) {
@@ -531,10 +482,10 @@ fun PhotosScreen(
 
                     else -> {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 108.dp),
+                            columns = GridCells.Adaptive(minSize = 104.dp),
                             contentPadding = PaddingValues(bottom = bottomDockPadding),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             items(items, key = { "${it.space}_${it.id}" }) { photo ->
@@ -542,7 +493,10 @@ fun PhotosScreen(
                                     item = photo,
                                     cacheNamespace = cacheNamespace,
                                     imageLoader = imageLoader,
-                                    onClick = { viewingItem = photo },
+                                    onClick = {
+                                        val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                        if (idx >= 0) viewingItemIndex = idx
+                                    },
                                 )
                             }
                             if (hasMore) {
@@ -561,32 +515,71 @@ fun PhotosScreen(
         }
     }
 
-    // Lightbox high-res preview & download dialog with prev/next navigation
-    viewingItem?.let { item ->
-        val currentIdx = items.indexOfFirst { it.id == item.id && it.space == item.space }
-        PhotoLightboxDialog(
-            item = item,
+    if (isCompact) {
+        // On mobile, outer OpsToolTopBar already shows the page title; render content directly for max gallery height.
+        Box(modifier = modifier.fillMaxSize()) {
+            bodyContent()
+        }
+    } else {
+        DsmgrPageShell(
+            title = s.photosTitle,
+            subtitle = subtitle,
+            modifier = modifier,
+            actions = {
+                Surface(
+                    onClick = { scope.launch { loadInitial(clearExisting = false) } },
+                    enabled = !isLoading,
+                    shape = CircleShape,
+                    color = palette.iconBadgeBg,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = DsmgrIcons.Refresh,
+                                contentDescription = s.commonRefresh,
+                                tint = palette.iconBadgeTint,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        ) {
+            bodyContent()
+        }
+    }
+
+    // Full-screen swipeable & zoomable photo viewer
+    viewingItemIndex?.let { startIndex ->
+        PhotoFullScreenViewer(
+            items = items,
+            initialIndex = startIndex,
             cacheNamespace = cacheNamespace,
             imageLoader = imageLoader,
-            canGoPrev = currentIdx > 0,
-            canGoNext = currentIdx in 0 until (items.size - 1),
-            onPrev = { if (currentIdx > 0) viewingItem = items[currentIdx - 1] },
-            onNext = { if (currentIdx in 0 until (items.size - 1)) viewingItem = items[currentIdx + 1] },
             isDownloading = isDownloadingOriginal,
-            onDownload = {
-                if (isDownloadingOriginal) return@PhotoLightboxDialog
+            feedbackMessage = viewerFeedback?.first,
+            feedbackIsError = viewerFeedback?.second ?: false,
+            onClearFeedback = { viewerFeedback = null },
+            onDownload = { targetItem ->
+                if (isDownloadingOriginal) return@PhotoFullScreenViewer
                 scope.launch {
                     isDownloadingOriginal = true
                     try {
-                        when (val res = photosRepository.downloadOriginal(item)) {
+                        when (val res = photosRepository.downloadOriginal(targetItem)) {
                             is DsmResult.Success -> {
+                                val msg = s.photosSavedTo(res.data)
                                 errorText = null
-                                statusText = s.photosSavedTo(res.data)
-                                viewingItem = null
+                                statusText = msg
+                                viewerFeedback = msg to false
                             }
                             is DsmResult.Failure -> {
+                                val msg = s.errorMessage(res.error)
                                 statusText = null
-                                errorText = s.errorMessage(res.error)
+                                errorText = msg
+                                viewerFeedback = msg to true
                             }
                         }
                     } finally {
@@ -594,8 +587,48 @@ fun PhotosScreen(
                     }
                 }
             },
-            onDismiss = { if (!isDownloadingOriginal) viewingItem = null },
+            onDismiss = {
+                if (!isDownloadingOriginal) {
+                    viewingItemIndex = null
+                    viewerFeedback = null
+                }
+            },
         )
+    }
+}
+
+@Composable
+private fun SlimBreadcrumbStrip(
+    backLabel: String,
+    trail: String,
+    onBack: () -> Unit,
+) {
+    Surface(
+        onClick = onBack,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = DsmgrIcons.ArrowBack,
+                contentDescription = backLabel,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = trail.ifBlank { backLabel },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -643,7 +676,7 @@ private fun PhotoGridTile(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -652,7 +685,7 @@ private fun PhotoGridTile(
             imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-            modifier = Modifier.size(26.dp),
+            modifier = Modifier.size(24.dp),
         )
 
         AsyncImage(
@@ -740,7 +773,6 @@ private fun FolderCard(
                     )
                 }
 
-                // Subtle folder badge in top-start corner
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.45f),
@@ -758,7 +790,7 @@ private fun FolderCard(
             }
 
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -841,137 +873,4 @@ private fun AlbumCard(
             }
         }
     }
-}
-
-@Composable
-private fun PhotoLightboxDialog(
-    item: PhotoItem,
-    cacheNamespace: String,
-    imageLoader: ImageLoader,
-    canGoPrev: Boolean,
-    canGoNext: Boolean,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-    isDownloading: Boolean,
-    onDownload: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val s = strings
-    val request = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
-        PhotoThumbnailRequest(
-            namespace = cacheNamespace,
-            space = item.space,
-            unitId = item.unitId,
-            cacheKey = item.cacheKey,
-            size = "xl",
-        )
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = item.filename,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 380.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.90f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SubcomposeAsyncImage(
-                        model = request,
-                        imageLoader = imageLoader,
-                        contentDescription = item.filename,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth(),
-                        loading = {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(color = Color.White)
-                            }
-                        },
-                        error = {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (item.isVideo) DsmgrIcons.Video else DsmgrIcons.Image,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(48.dp),
-                                )
-                            }
-                        },
-                    )
-                }
-
-                if (canGoPrev || canGoNext) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        TextButton(enabled = canGoPrev && !isDownloading, onClick = onPrev) {
-                            Text("← ${s.photosPrev}")
-                        }
-                        TextButton(enabled = canGoNext && !isDownloading, onClick = onNext) {
-                            Text("${s.photosNext} →")
-                        }
-                    }
-                }
-
-                val metaParts = buildList {
-                    if (item.width > 0 && item.height > 0) add("${item.width} × ${item.height}")
-                    if (item.fileSizeBytes > 0) add(formatPhotoSize(item.fileSizeBytes))
-                    add(item.type.uppercase())
-                }
-                Text(
-                    text = metaParts.joinToString("  ·  "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !isDownloading,
-                onClick = onDownload,
-            ) {
-                if (isDownloading) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(s.photosDownloadOriginal)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !isDownloading, onClick = onDismiss) {
-                Text(s.commonClose)
-            }
-        },
-    )
-}
-
-private fun formatPhotoSize(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    val mb = bytes / (1024.0 * 1024.0)
-    if (mb >= 1.0) {
-        val rounded = (mb * 10).toLong() / 10.0
-        return "$rounded MB"
-    }
-    val kb = (bytes / 1024.0 * 10).toLong() / 10.0
-    return "$kb KB"
 }
