@@ -47,10 +47,8 @@ fun FullScreenOverlay(
     }
     val token = remember { Any() }
     val latestContent by rememberUpdatedState(content)
-    SideEffect {
-        host.set(token) { latestContent() }
-    }
     DisposableEffect(host, token) {
+        host.set(token) { latestContent() }
         onDispose {
             host.clear(token)
         }

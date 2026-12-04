@@ -167,7 +167,7 @@ fun AuthScreen(
                 onAutoConnectAttempted()
                 autoConnectingName = target.name
                 connectSavedProfile(target)
-            } else if (savedProfiles.isNotEmpty()) {
+            } else {
                 onAutoConnectAttempted()
             }
         }
@@ -185,8 +185,15 @@ fun AuthScreen(
             scope.launch {
                 val result = authRepository.loginWithSavedProfile(pendingSavedId, otpCode.trim())
                 isLoading = false
-                if (result is DsmResult.Failure) {
-                    errorMessage = s.errorMessage(result.error)
+                when (result) {
+                    is DsmResult.Success -> {
+                        if (preferencesRepository.defaultProfileId.value.isNullOrBlank()) {
+                            preferencesRepository.setDefaultProfileId(result.data.profile.id)
+                        }
+                    }
+                    is DsmResult.Failure -> {
+                        errorMessage = s.errorMessage(result.error)
+                    }
                 }
             }
             return

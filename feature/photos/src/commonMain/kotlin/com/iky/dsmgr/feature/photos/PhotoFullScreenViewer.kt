@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -68,6 +69,7 @@ import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 @Composable
@@ -109,10 +111,11 @@ internal fun PhotoFullScreenViewer(
     val scrimColor = if (isAppDark) Color.Black else Color.White
     val accentColor = if (isAppDark) Color.White else MaterialTheme.colorScheme.primary
 
-    // Per-photo loaded original image bytes (cleared when viewer closes)
+    // Per-photo loaded original image bytes (bounded to 2 items and cleared when viewer closes)
     val originalBytesMap = remember { mutableStateMapOf<String, ByteArray>() }
     var loadingOriginalKey by remember { mutableStateOf<String?>(null) }
-    var loadingOriginalProgress by remember { mutableFloatStateOf(0f) }
+    val loadingOriginalProgressFlow = remember { MutableStateFlow(0f) }
+    val loadingOriginalProgress by loadingOriginalProgressFlow.collectAsState()
     var loadingOriginalJob by remember { mutableStateOf<Job?>(null) }
     var originalLoadError by remember { mutableStateOf<String?>(null) }
 
@@ -126,6 +129,14 @@ internal fun PhotoFullScreenViewer(
     LaunchedEffect(pagerState.currentPage) {
         currentPageZoomed = false
         originalLoadError = null
+        // Cancel any in-flight original load from the previous page so swiping away saves bandwidth.
+        val activeKey = items.getOrNull(pagerState.currentPage)?.let { "${it.space}_${it.id}" }
+        if (loadingOriginalKey != null && loadingOriginalKey != activeKey) {
+            loadingOriginalJob?.cancel()
+            loadingOriginalJob = null
+            loadingOriginalKey = null
+            loadingOriginalProgressFlow.value = 0f
+        }
         onClearFeedback()
     }
 
@@ -139,13 +150,13 @@ internal fun PhotoFullScreenViewer(
         if (originalBytesMap.containsKey(key) || loadingOriginalKey == key) return
         loadingOriginalJob?.cancel()
         loadingOriginalKey = key
-        loadingOriginalProgress = 0.04f
+        loadingOriginalProgressFlow.value = 0.04f
         originalLoadError = null
         loadingOriginalJob = scope.launch {
             try {
                 when (
                     val res = photosRepository.fetchOriginalBytes(target) { loaded, total ->
-                        loadingOriginalProgress = if (total > 0L) {
+                        loadingOriginalProgressFlow.value = if (total > 0L) {
                             (loaded.toFloat() / total.toFloat()).coerceIn(0.04f, 0.99f)
                         } else {
                             ((loaded % 2_000_000L).toFloat() / 2_000_000f).coerceIn(0.08f, 0.92f)
@@ -154,9 +165,10 @@ internal fun PhotoFullScreenViewer(
                 ) {
                     is DsmResult.Success -> {
                         if (res.data.isNotEmpty()) {
-                            if (originalBytesMap.size >= 3) {
-                                val oldest = originalBytesMap.keys.firstOrNull { it != key }
-                                if (oldest != null) originalBytesMap.remove(oldest)
+                            // Keep at most 2 full-res originals in memory to avoid OOM on mobile
+                            while (originalBytesMap.size >= 2) {
+                                val oldest = originalBytesMap.keys.firstOrNull { it != key } ?: break
+                                originalBytesMap.remove(oldest)
                             }
                             originalBytesMap[key] = res.data
                         } else {
@@ -170,7 +182,7 @@ internal fun PhotoFullScreenViewer(
             } finally {
                 if (loadingOriginalKey == key) {
                     loadingOriginalKey = null
-                    loadingOriginalProgress = 0f
+                    loadingOriginalProgressFlow.value = 0f
                 }
             }
         }
@@ -383,7 +395,7 @@ internal fun PhotoFullScreenViewer(
                                             onClick = {
                                                 loadingOriginalJob?.cancel()
                                                 loadingOriginalKey = null
-                                                loadingOriginalProgress = 0f
+                                                loadingOriginalProgressFlow.value = 0f
                                             },
                                             shape = CircleShape,
                                             color = pillBg,
