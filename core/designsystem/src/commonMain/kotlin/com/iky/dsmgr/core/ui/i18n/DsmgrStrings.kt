@@ -319,6 +319,8 @@ interface DsmgrStrings {
     val updateLater: String
     val updateDownloading: (percent: Int?) -> String
     val updateInstallerLaunched: String
+    val updateDownloadAndExport: String
+    val updateExportPickerLaunched: String
     val updateInstallFailed: (String) -> String
 
     val tabOps: String
@@ -383,6 +385,16 @@ interface DsmgrStrings {
     val photosTabAlbums: String
     val photosEmpty: String
     val photosAlbumsEmpty: String
+    val photosSystemAlbumsTitle: String
+    val photosMyAlbumsTitle: String
+    val photosSysRecentlyAdded: String
+    val photosSysFavorites: String
+    val photosSysPeople: String
+    val photosSysConcepts: String
+    val photosSysSimilar: String
+    val photosSysPlaces: String
+    val photosSysTags: String
+    val photosSysVideos: String
     val photosLoadMore: String
     val photosDownloadOriginal: String
     val photosSavedTo: (String) -> String
@@ -397,6 +409,27 @@ interface DsmgrStrings {
     val photosNext: String
     val photosViewOriginal: String
     val photosOriginalLoaded: String
+    val photosMoreActions: String
+    val photosActionInfo: String
+    val photosActionDelete: String
+    val photosDeleteConfirmTitle: String
+    val photosDeleteConfirmBody: (String) -> String
+    val photosDeleted: String
+    val photosInfoTitle: String
+    val photosInfoFilename: String
+    val photosInfoSpace: String
+    val photosInfoTakenTime: String
+    val photosInfoResolution: String
+    val photosInfoFileSize: String
+    val photosInfoCamera: String
+    val photosInfoLens: String
+    val photosInfoExposure: String
+    val photosInfoLocation: String
+    val photosInfoCoordinates: String
+    val photosInfoTags: String
+    val photosInfoDescription: String
+    val photosInfoDuration: String
+    val photosInfoCodec: String
 
     // AI Ops Assistant & Markdown
     val agentShortLabel: String

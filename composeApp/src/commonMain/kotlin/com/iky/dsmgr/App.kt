@@ -225,11 +225,13 @@ private fun ThemedRoot(
                 fullScreenOverlayState.content?.invoke()
             }
             availableUpdate?.let { update ->
+                val isSupportedInAppAsset = update.assetName?.let { name ->
+                    name.endsWith(".apk", ignoreCase = true) || name.endsWith(".ipa", ignoreCase = true)
+                } == true
                 UpdateAvailableDialog(
                     info = update,
                     installState = installState,
-                    supportsInAppInstall = updateRepository.supportsInAppInstall &&
-                        update.assetName?.endsWith(".apk", ignoreCase = true) == true,
+                    supportsInAppInstall = updateRepository.supportsInAppInstall && isSupportedInAppAsset,
                     onInstallOrDownload = { updateRepository.installOrOpenUpdate(update) },
                     onIgnore = { updateRepository.ignoreVersion(update.versionTag) },
                     onDismiss = { updateRepository.dismissUpdatePrompt() },
@@ -291,8 +293,9 @@ private fun UpdateAvailableDialog(
                     }
 
                     is UpdateInstallState.ReadyToInstall -> {
+                        val isIpa = info.assetName?.endsWith(".ipa", ignoreCase = true) == true
                         Text(
-                            text = s.updateInstallerLaunched,
+                            text = if (isIpa) s.updateExportPickerLaunched else s.updateInstallerLaunched,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -315,7 +318,14 @@ private fun UpdateAvailableDialog(
                 enabled = !isDownloading,
                 onClick = { scope.launch { onInstallOrDownload() } },
             ) {
-                Text(if (supportsInAppInstall) s.updateDownloadAndInstall else s.updateGoToDownload)
+                val isIpa = info.assetName?.endsWith(".ipa", ignoreCase = true) == true
+                Text(
+                    when {
+                        !supportsInAppInstall -> s.updateGoToDownload
+                        isIpa -> s.updateDownloadAndExport
+                        else -> s.updateDownloadAndInstall
+                    },
+                )
             }
         },
         dismissButton = {

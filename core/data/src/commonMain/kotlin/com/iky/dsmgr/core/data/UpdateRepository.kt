@@ -156,14 +156,20 @@ class DefaultUpdateRepository(
     }
 
     override suspend fun installOrOpenUpdate(info: AppUpdateInfo) {
-        val apkName = info.assetName
-        if (!supportsInAppInstall || apkName == null || !apkName.endsWith(".apk", ignoreCase = true)) {
+        val assetName = info.assetName
+        val platform = platformProvider()
+        val canHandleInApp = supportsInAppInstall && assetName != null && (
+            (platform == AppPlatform.ANDROID && assetName.endsWith(".apk", ignoreCase = true)) ||
+                (platform == AppPlatform.IOS && assetName.endsWith(".ipa", ignoreCase = true))
+            )
+        if (!canHandleInApp) {
             val opened = openExternalUrl(info.downloadUrl)
             if (!opened) {
                 _installState.value = UpdateInstallState.Error("Failed to open browser")
             }
             return
         }
+        val fileName = assetName!!
 
         if (!installMutex.tryLock()) return
         var client: HttpClient? = null
@@ -173,7 +179,7 @@ class DefaultUpdateRepository(
             val result = downloadAndInstallUpdate(
                 httpClient = activeClient,
                 downloadUrl = info.downloadUrl,
-                fileName = apkName,
+                fileName = fileName,
                 onProgress = { downloaded, total ->
                     val effectiveTotal = if (total > 0L) total else info.assetSizeBytes
                     _installState.value = UpdateInstallState.Downloading(downloaded, effectiveTotal)
