@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,11 +38,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import kotlin.time.Duration.Companion.seconds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,7 +64,9 @@ import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
+import com.iky.dsmgr.core.ui.components.DsmgrShimmerBlock
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
+import com.iky.dsmgr.core.ui.components.rememberDsmgrShimmerBrush
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -97,31 +104,44 @@ fun DashboardScreen(
 ) {
     val s = strings
     val session by authRepository.activeSession.collectAsState()
+    val cachedState by dashboardRepository.cachedState.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var selectedTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
-    var snapshot by remember { mutableStateOf<DashboardSnapshot?>(null) }
-    var processes by remember { mutableStateOf<List<ProcessInfo>>(emptyList()) }
-    var cpuHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var memHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var rxHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
-    var txHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
+    val currentProfileId = session?.profile?.id
+    val activeCache = cachedState?.takeIf { it.profileId == currentProfileId }
 
-    var isRefreshing by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var selectedTabName by rememberSaveable { mutableStateOf(DashboardTab.OVERVIEW.name) }
+    val selectedTab = runCatching { DashboardTab.valueOf(selectedTabName) }.getOrDefault(DashboardTab.OVERVIEW)
+
+    var localSnapshot by remember(currentProfileId) { mutableStateOf<DashboardSnapshot?>(null) }
+    var localProcesses by remember(currentProfileId) { mutableStateOf<List<ProcessInfo>>(emptyList()) }
+    var localCpuHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localMemHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localRxHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+    var localTxHistory by remember(currentProfileId) { mutableStateOf<List<Float>>(emptyList()) }
+
+    val snapshot = activeCache?.snapshot ?: localSnapshot
+    val processes = activeCache?.processes?.takeIf { it.isNotEmpty() } ?: localProcesses
+    val cpuHistory = activeCache?.cpuHistory?.takeIf { it.isNotEmpty() } ?: localCpuHistory
+    val memHistory = activeCache?.memHistory?.takeIf { it.isNotEmpty() } ?: localMemHistory
+    val rxHistory = activeCache?.rxHistory?.takeIf { it.isNotEmpty() } ?: localRxHistory
+    val txHistory = activeCache?.txHistory?.takeIf { it.isNotEmpty() } ?: localTxHistory
+
+    var isRefreshing by remember(currentProfileId) { mutableStateOf(false) }
+    var errorText by remember(currentProfileId) { mutableStateOf<String?>(null) }
 
     suspend fun loadDashboard(includeProcesses: Boolean) {
         isRefreshing = true
         try {
             when (val result = dashboardRepository.fetchDashboard()) {
                 is DsmResult.Success -> {
-                    snapshot = result.data
+                    localSnapshot = result.data
                     errorText = null
                     result.data.utilization?.let { u ->
-                        cpuHistory = (cpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
-                        memHistory = (memHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
-                        rxHistory = (rxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
-                        txHistory = (txHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
+                        localCpuHistory = (localCpuHistory + u.cpuTotalPercent.toFloat()).takeLast(30)
+                        localMemHistory = (localMemHistory + u.memoryUsagePercent.toFloat()).takeLast(30)
+                        localRxHistory = (localRxHistory + u.networkRxBytesPerSec.toFloat()).takeLast(30)
+                        localTxHistory = (localTxHistory + u.networkTxBytesPerSec.toFloat()).takeLast(30)
                     }
                 }
                 is DsmResult.Failure -> {
@@ -130,7 +150,7 @@ fun DashboardScreen(
             }
             if (includeProcesses) {
                 when (val procResult = dashboardRepository.listProcesses()) {
-                    is DsmResult.Success -> processes = procResult.data
+                    is DsmResult.Success -> localProcesses = procResult.data
                     is DsmResult.Failure -> Unit
                 }
             }
@@ -139,17 +159,13 @@ fun DashboardScreen(
         }
     }
 
-    LaunchedEffect(session?.profile?.id) {
-        snapshot = null
-        processes = emptyList()
-        cpuHistory = emptyList()
-        memHistory = emptyList()
-        rxHistory = emptyList()
-        txHistory = emptyList()
-        errorText = null
-    }
-
-    LaunchedEffect(session?.profile?.id, selectedTab) {
+    LaunchedEffect(currentProfileId, selectedTab) {
+        val hasFreshWarmData = activeCache?.snapshot != null &&
+            activeCache.updatedMark?.let { it.elapsedNow() < 3.seconds } == true &&
+            (selectedTab != DashboardTab.MONITOR || activeCache.processes.isNotEmpty())
+        if (hasFreshWarmData) {
+            delay(3_000L)
+        }
         while (isActive && session != null) {
             if (!isRefreshing) {
                 loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR)
@@ -160,7 +176,7 @@ fun DashboardScreen(
 
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
-    var revealEndpoint by remember { mutableStateOf(false) }
+    var revealEndpoint by remember(currentProfileId) { mutableStateOf(false) }
 
     DsmgrPageShell(
         title = s.dashTitle,
@@ -203,7 +219,7 @@ fun DashboardScreen(
             DsmgrSegmentedControl(
                 options = DashboardTab.entries,
                 selected = selectedTab,
-                onSelect = { selectedTab = it },
+                onSelect = { selectedTabName = it.name },
                 label = { tab ->
                     if (tab == DashboardTab.OVERVIEW) s.dashTabOverview else s.dashTabMonitor
                 },
@@ -363,18 +379,56 @@ fun DashboardScreen(
                         }
                     }
 
-                snapshot?.utilization?.let { util ->
-                    UtilizationCard(util, s)
-                }
+                if (snapshot == null) {
+                    if (errorText != null && !isRefreshing) {
+                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Refresh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = errorText.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        scope.launch { loadDashboard(includeProcesses = selectedTab == DashboardTab.MONITOR) }
+                                    },
+                                ) {
+                                    Text(s.commonRefresh)
+                                }
+                            }
+                        }
+                    } else {
+                        val shimmerBrush = rememberDsmgrShimmerBrush()
+                        UtilizationSkeletonCard(shimmerBrush)
+                        StorageSkeletonCard(shimmerBrush)
+                    }
+                } else {
+                    snapshot.utilization?.let { util ->
+                        UtilizationCard(util, s)
+                    }
 
-                val volumes = snapshot?.volumes.orEmpty()
-                if (volumes.isNotEmpty()) {
-                    StorageCard(volumes, s)
-                }
+                    val volumes = snapshot.volumes
+                    if (volumes.isNotEmpty()) {
+                        StorageCard(volumes, s)
+                    }
 
-                val connections = snapshot?.connections.orEmpty()
-                if (connections.isNotEmpty()) {
-                    ConnectionsCard(connections, s)
+                    val connections = snapshot.connections
+                    if (connections.isNotEmpty()) {
+                        ConnectionsCard(connections, s)
+                    }
                 }
 
                 session?.capabilities?.let { caps ->
@@ -695,6 +749,73 @@ private fun MetricProgressRow(
             progress = progress.coerceIn(0f, 1f),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun UtilizationSkeletonCard(brush: Brush) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.size(20.dp), brush = brush, cornerRadius = 6.dp)
+                DsmgrShimmerBlock(modifier = Modifier.width(88.dp).height(18.dp), brush = brush)
+            }
+            repeat(2) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        DsmgrShimmerBlock(modifier = Modifier.width(72.dp).height(13.dp), brush = brush)
+                        DsmgrShimmerBlock(modifier = Modifier.width(56.dp).height(13.dp), brush = brush)
+                    }
+                    DsmgrShimmerBlock(modifier = Modifier.fillMaxWidth().height(8.dp), brush = brush, cornerRadius = 4.dp)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.width(108.dp).height(12.dp), brush = brush)
+                DsmgrShimmerBlock(modifier = Modifier.width(108.dp).height(12.dp), brush = brush)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageSkeletonCard(brush: Brush) {
+    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DsmgrShimmerBlock(modifier = Modifier.size(20.dp), brush = brush, cornerRadius = 6.dp)
+                DsmgrShimmerBlock(modifier = Modifier.width(84.dp).height(18.dp), brush = brush)
+            }
+            repeat(2) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        DsmgrShimmerBlock(modifier = Modifier.width(130.dp).height(13.dp), brush = brush)
+                        DsmgrShimmerBlock(modifier = Modifier.width(90.dp).height(13.dp), brush = brush)
+                    }
+                    DsmgrShimmerBlock(modifier = Modifier.fillMaxWidth().height(8.dp), brush = brush, cornerRadius = 4.dp)
+                }
+            }
+        }
     }
 }
 

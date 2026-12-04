@@ -2,6 +2,7 @@ package com.iky.dsmgr.core.ui.i18n
 
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.resolveLanguageTag
+import com.iky.dsmgr.core.model.resolvePreferredLanguageTags
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -12,8 +13,13 @@ class I18nTest {
     fun resolvesSystemLanguageTagsAccurately() {
         assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-CN"))
         assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh_Hans_SG"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-HK"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-TW"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-MO"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-HK@calendar=gregorian"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-TW"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-Hant-HK"))
+        assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-Hant-CN"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh_MO"))
         assertEquals(AppLanguage.EN, resolveLanguageTag("en-US"))
         assertEquals(AppLanguage.ES, resolveLanguageTag("es-ES"))
@@ -22,6 +28,8 @@ class I18nTest {
         assertEquals(AppLanguage.DE, resolveLanguageTag("de-AT"))
         assertEquals(AppLanguage.EN, resolveLanguageTag("fr-FR"))
         assertEquals(AppLanguage.EN, resolveLanguageTag(null))
+        assertEquals(AppLanguage.ZH_HANS, resolvePreferredLanguageTags(listOf("ja-JP", "zh-Hans-HK")))
+        assertEquals(AppLanguage.EN, resolvePreferredLanguageTags(listOf("fr-FR", "ko-KR")))
     }
 
     @Test

@@ -19,28 +19,30 @@ enum class AppLanguage(val nativeLabel: String) {
     DE("Deutsch"),
 }
 
-fun resolveLanguageTag(rawTag: String?): AppLanguage {
-    val tag = rawTag?.trim()?.replace('_', '-')?.lowercase().orEmpty()
-    if (tag.isEmpty()) return AppLanguage.EN
-    return when {
-        tag.startsWith("zh") -> {
-            if (
-                tag.contains("hant") ||
-                tag.contains("-tw") ||
-                tag.contains("-hk") ||
-                tag.contains("-mo")
-            ) {
-                AppLanguage.ZH_HANT
-            } else {
-                AppLanguage.ZH_HANS
-            }
+fun resolveLanguageTagOrNull(rawTag: String?): AppLanguage? {
+    val tag = rawTag?.trim()?.substringBefore('@')?.replace('_', '-')?.lowercase().orEmpty()
+    if (tag.isEmpty()) return null
+    val subtags = tag.split('-').filter { it.isNotEmpty() }
+    val primary = subtags.firstOrNull().orEmpty()
+    return when (primary) {
+        "zh" -> when {
+            "hans" in subtags -> AppLanguage.ZH_HANS
+            "hant" in subtags -> AppLanguage.ZH_HANT
+            "tw" in subtags || "hk" in subtags || "mo" in subtags -> AppLanguage.ZH_HANT
+            else -> AppLanguage.ZH_HANS
         }
-        tag.startsWith("es") -> AppLanguage.ES
-        tag.startsWith("de") -> AppLanguage.DE
-        tag.startsWith("en") -> AppLanguage.EN
-        else -> AppLanguage.EN
+        "es" -> AppLanguage.ES
+        "de" -> AppLanguage.DE
+        "en" -> AppLanguage.EN
+        else -> null
     }
 }
+
+fun resolveLanguageTag(rawTag: String?): AppLanguage =
+    resolveLanguageTagOrNull(rawTag) ?: AppLanguage.EN
+
+fun resolvePreferredLanguageTags(tags: List<String>): AppLanguage =
+    tags.firstNotNullOfOrNull { resolveLanguageTagOrNull(it) } ?: AppLanguage.EN
 
 enum class TransferDirection {
     DOWNLOAD,

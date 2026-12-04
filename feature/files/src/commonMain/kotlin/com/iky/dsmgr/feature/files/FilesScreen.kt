@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -78,7 +79,9 @@ fun FilesScreen(
     val transferTasks by transferRepository.tasks.collectAsState()
 
     var currentPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var entries by remember {
+        mutableStateOf(fileStationRepository.getCachedDirectory(currentPath).orEmpty())
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -101,17 +104,33 @@ fun FilesScreen(
     var isLoadingPreview by remember { mutableStateOf(false) }
     var listRequestSeq by remember { mutableStateOf(0) }
     var previewRequestSeq by remember { mutableStateOf(0) }
+    val listState = rememberLazyListState()
+    val scrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    var loadedPathKey by remember { mutableStateOf<String?>(null) }
+    var pendingScrollTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    fun navigateTo(targetPath: String?, restoreScroll: Boolean) {
+        if (targetPath == currentPath) return
+        val currentKey = currentPath.orEmpty()
+        if (pendingScrollTarget?.first != currentKey && loadedPathKey == currentKey) {
+            scrollPositions[currentKey] =
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+        pendingScrollTarget = targetPath.orEmpty() to restoreScroll
+        currentPath = targetPath
+    }
 
     suspend fun reload(path: String? = currentPath) {
         val seq = ++listRequestSeq
         isLoading = true
         try {
             when (val result = fileStationRepository.listDirectory(path)) {
-                is DsmResult.Success -> if (seq == listRequestSeq) {
+                is DsmResult.Success -> if (seq == listRequestSeq && path == currentPath) {
                     entries = result.data
+                    loadedPathKey = path.orEmpty()
                     errorText = null
                 }
-                is DsmResult.Failure -> if (seq == listRequestSeq) {
+                is DsmResult.Failure -> if (seq == listRequestSeq && path == currentPath) {
                     errorText = s.filesLoadFailed(s.errorMessage(result.error))
                 }
             }
@@ -159,12 +178,32 @@ fun FilesScreen(
 
     LaunchedEffect(currentPath) {
         searchQuery = ""
-        reload(currentPath)
+        val cached = fileStationRepository.getCachedDirectory(currentPath)
+        if (cached != null) {
+            entries = cached
+            loadedPathKey = currentPath.orEmpty()
+            errorText = null
+        } else {
+            reload(currentPath)
+        }
     }
 
     val filteredEntries = remember(entries, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    LaunchedEffect(currentPath, loadedPathKey, filteredEntries.size, isLoading) {
+        val targetKey = currentPath.orEmpty()
+        val pending = pendingScrollTarget
+        if (pending != null && pending.first == targetKey && loadedPathKey == targetKey && !isLoading) {
+            val saved = if (pending.second) scrollPositions[targetKey] else null
+            val maxIndex = (filteredEntries.size - 1).coerceAtLeast(0)
+            val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
+            val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
+            listState.scrollToItem(targetIndex, targetOffset)
+            pendingScrollTarget = null
+        }
     }
 
     val breadcrumbs = remember(currentPath, s.filesRootBreadcrumb) {
@@ -176,14 +215,14 @@ fun FilesScreen(
     var showHeaderMenu by remember { mutableStateOf(false) }
 
     backHandler(currentPath != null) {
-        currentPath = parentPathOf(currentPath)
+        navigateTo(parentPathOf(currentPath), restoreScroll = true)
     }
 
     DsmgrPageShell(
         title = s.filesTitle,
         subtitle = currentPath ?: s.filesRootBreadcrumb,
         onBack = if (currentPath != null) {
-            { currentPath = parentPathOf(currentPath) }
+            { navigateTo(parentPathOf(currentPath), restoreScroll = true) }
         } else {
             null
         },
@@ -291,7 +330,7 @@ fun FilesScreen(
         ) {
             breadcrumbs.forEach { (label, path) ->
                 AssistChip(
-                    onClick = { currentPath = path },
+                    onClick = { navigateTo(path, restoreScroll = true) },
                     label = { Text(label) },
                 )
             }
@@ -334,6 +373,7 @@ fun FilesScreen(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottomDockPadding),
                     ) {
@@ -344,7 +384,7 @@ fun FilesScreen(
                                 isShareRoot = currentPath == null,
                                 onClick = {
                                     when {
-                                        entry.isDirectory -> currentPath = entry.path
+                                        entry.isDirectory -> navigateTo(entry.path, restoreScroll = false)
                                         isTextPreviewable(entry.name) -> openTextPreview(entry)
                                         else -> inspectingEntry = entry
                                     }
@@ -415,7 +455,10 @@ fun FilesScreen(
                     val task = transferRepository.uploadTextFile(parent, fileName, content)
                     if (task.status == TransferStatus.COMPLETED) {
                         statusMessage = s.filesUploaded(fileName)
-                        reload(parent)
+                        fileStationRepository.invalidateDirectory(parent)
+                        if (currentPath == parent) {
+                            reload(parent)
+                        }
                     } else {
                         errorText = s.filesUploadFailed(task.errorMessage.orEmpty())
                     }

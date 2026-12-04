@@ -8,8 +8,8 @@ import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 data class PhotoCoverRef(
@@ -19,6 +19,10 @@ data class PhotoCoverRef(
 
 interface PhotosRepository {
     fun activeCacheNamespace(): String
+    fun getCachedItems(space: PhotoSpace, albumId: Long?, folderId: Long?): List<PhotoItem>? = null
+    fun getCachedFolders(space: PhotoSpace, parentId: Long?): List<PhotoFolder>? = null
+    fun getCachedAlbums(): List<PhotoAlbum>? = null
+    fun clearSessionCache() {}
 
     suspend fun listItems(
         space: PhotoSpace = PhotoSpace.PERSONAL,
@@ -61,11 +65,48 @@ class DefaultPhotosRepository(
     private val authRepository: AuthRepository,
 ) : PhotosRepository {
 
-    private val coverCacheMutex = Mutex()
-    private val folderCoverCache = LinkedHashMap<String, PhotoCoverRef?>()
+    private val folderCoverCache = MutableStateFlow<Map<String, PhotoCoverRef?>>(emptyMap())
+    private val itemsCache = MutableStateFlow<Map<String, List<PhotoItem>>>(emptyMap())
+    private val foldersCache = MutableStateFlow<Map<String, List<PhotoFolder>>>(emptyMap())
+    private val albumsCache = MutableStateFlow<Map<String, List<PhotoAlbum>>>(emptyMap())
+
+    private fun currentSessionNamespace(): String? {
+        val session = authRepository.activeSession.value ?: return null
+        val profileId = session.profile.id
+        if (profileId.isBlank()) return null
+        return "${profileId}::${session.sid}"
+    }
 
     override fun activeCacheNamespace(): String =
-        authRepository.activeSession.value?.profile?.id?.ifBlank { "default" } ?: "default"
+        currentSessionNamespace() ?: "no_session"
+
+    private fun itemsKey(ns: String, space: PhotoSpace, albumId: Long?, folderId: Long?): String =
+        "${ns}_${space.name}_${albumId}_${folderId}"
+
+    private fun foldersKey(ns: String, space: PhotoSpace, parentId: Long?): String =
+        "${ns}_${space.name}_${parentId}"
+
+    override fun getCachedItems(space: PhotoSpace, albumId: Long?, folderId: Long?): List<PhotoItem>? {
+        val ns = currentSessionNamespace() ?: return null
+        return itemsCache.value[itemsKey(ns, space, albumId, folderId)]
+    }
+
+    override fun getCachedFolders(space: PhotoSpace, parentId: Long?): List<PhotoFolder>? {
+        val ns = currentSessionNamespace() ?: return null
+        return foldersCache.value[foldersKey(ns, space, parentId)]
+    }
+
+    override fun getCachedAlbums(): List<PhotoAlbum>? {
+        val ns = currentSessionNamespace() ?: return null
+        return albumsCache.value[ns]
+    }
+
+    override fun clearSessionCache() {
+        folderCoverCache.value = emptyMap()
+        itemsCache.value = emptyMap()
+        foldersCache.value = emptyMap()
+        albumsCache.value = emptyMap()
+    }
 
     override suspend fun listItems(
         space: PhotoSpace,
@@ -73,43 +114,61 @@ class DefaultPhotosRepository(
         folderId: Long?,
         offset: Int,
         limit: Int,
-    ): DsmResult<List<PhotoItem>> =
-        authRepository.withActiveClient { PhotosApi(it).listItems(space, albumId, folderId, offset, limit) }
+    ): DsmResult<List<PhotoItem>> {
+        val ns = currentSessionNamespace()
+        val res = authRepository.withActiveClient { PhotosApi(it).listItems(space, albumId, folderId, offset, limit) }
+        if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
+            val key = itemsKey(ns, space, albumId, folderId)
+            itemsCache.update { prev -> putBounded(prev, key, res.data, MAX_LIST_CACHE_ENTRIES) }
+        }
+        return res
+    }
 
-    override suspend fun listAlbums(offset: Int, limit: Int): DsmResult<List<PhotoAlbum>> =
-        authRepository.withActiveClient { PhotosApi(it).listAlbums(offset, limit) }
+    override suspend fun listAlbums(offset: Int, limit: Int): DsmResult<List<PhotoAlbum>> {
+        val ns = currentSessionNamespace()
+        val res = authRepository.withActiveClient { PhotosApi(it).listAlbums(offset, limit) }
+        if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
+            albumsCache.update { prev -> putBounded(prev, ns, res.data, MAX_ALBUMS_CACHE_ENTRIES) }
+        }
+        return res
+    }
 
     override suspend fun listFolders(
         space: PhotoSpace,
         parentId: Long?,
         offset: Int,
         limit: Int,
-    ): DsmResult<List<PhotoFolder>> =
-        authRepository.withActiveClient { PhotosApi(it).listFolders(space, parentId, offset, limit) }
+    ): DsmResult<List<PhotoFolder>> {
+        val ns = currentSessionNamespace()
+        val res = authRepository.withActiveClient { PhotosApi(it).listFolders(space, parentId, offset, limit) }
+        if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
+            val key = foldersKey(ns, space, parentId)
+            foldersCache.update { prev -> putBounded(prev, key, res.data, MAX_LIST_CACHE_ENTRIES) }
+        }
+        return res
+    }
 
     override suspend fun resolveFolderCover(
         space: PhotoSpace,
         folderId: Long,
     ): PhotoCoverRef? {
-        val ns = activeCacheNamespace()
+        val ns = currentSessionNamespace() ?: return null
         val key = "${ns}_${space.name}_$folderId"
-        coverCacheMutex.withLock {
-            if (folderCoverCache.containsKey(key)) {
-                return folderCoverCache[key]
-            }
+        val snapshot = folderCoverCache.value
+        if (snapshot.containsKey(key)) {
+            return snapshot[key]
         }
-        val res = listItems(space = space, folderId = folderId, offset = 0, limit = 1)
+        // Query PhotosApi directly so a 1-item cover probe never pollutes itemsCache.
+        val res = authRepository.withActiveClient {
+            PhotosApi(it).listItems(space = space, albumId = null, folderId = folderId, offset = 0, limit = 1)
+        }
         if (res !is DsmResult.Success) {
             // Do not cache transient network/auth errors so retries can succeed later.
             return null
         }
         val cover = res.data.firstOrNull()?.let { PhotoCoverRef(unitId = it.unitId, cacheKey = it.cacheKey) }
-        coverCacheMutex.withLock {
-            if (folderCoverCache.size >= MAX_COVER_CACHE_ENTRIES) {
-                val oldestKey = folderCoverCache.keys.firstOrNull()
-                if (oldestKey != null) folderCoverCache.remove(oldestKey)
-            }
-            folderCoverCache[key] = cover
+        if (currentSessionNamespace() == ns) {
+            folderCoverCache.update { prev -> putBounded(prev, key, cover, MAX_COVER_CACHE_ENTRIES) }
         }
         return cover
     }
@@ -236,7 +295,26 @@ class DefaultPhotosRepository(
     }
 
     companion object {
+        private const val MAX_LIST_CACHE_ENTRIES = 24
+        private const val MAX_ALBUMS_CACHE_ENTRIES = 8
         private const val MAX_COVER_CACHE_ENTRIES = 200
         private const val MAX_ORIGINAL_PREVIEW_BYTES = 50L * 1024L * 1024L
+
+        private fun <V> putBounded(
+            prev: Map<String, V>,
+            key: String,
+            value: V,
+            maxSize: Int,
+        ): Map<String, V> {
+            val next = LinkedHashMap<String, V>(prev.size + 1)
+            next.putAll(prev)
+            next.remove(key)
+            while (next.size >= maxSize) {
+                val oldest = next.keys.firstOrNull() ?: break
+                next.remove(oldest)
+            }
+            next[key] = value
+            return next
+        }
     }
 }

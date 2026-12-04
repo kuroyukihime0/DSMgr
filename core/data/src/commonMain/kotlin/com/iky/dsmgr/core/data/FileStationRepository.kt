@@ -7,8 +7,19 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 interface FileStationRepository {
+    fun getCachedDirectory(
+        path: String?,
+        sortBy: FileSortBy = FileSortBy.NAME,
+        sortDirection: SortDirection = SortDirection.ASC,
+    ): List<FileEntry>? = null
+
+    fun invalidateDirectory(path: String?) {}
+    fun clearSessionCache() {}
+
     suspend fun listDirectory(
         path: String?,
         sortBy: FileSortBy = FileSortBy.NAME,
@@ -28,27 +39,127 @@ class DefaultFileStationRepository(
     private val authRepository: AuthRepository,
 ) : FileStationRepository {
 
+    private data class DirCacheKey(
+        val sessionNamespace: String,
+        val path: String,
+        val sortBy: FileSortBy,
+        val sortDirection: SortDirection,
+    )
+
+    private val dirCache = MutableStateFlow<Map<DirCacheKey, List<FileEntry>>>(emptyMap())
+
+    private fun currentSessionNamespace(): String? {
+        val session = authRepository.activeSession.value ?: return null
+        val profileId = session.profile.id
+        if (profileId.isBlank()) return null
+        return "${profileId}::${session.sid}"
+    }
+
+    private fun normalizePath(path: String?): String {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == "/") return "/"
+        return trimmed.trimEnd('/').ifEmpty { "/" }
+    }
+
+    private fun parentDirectoryOf(path: String): String {
+        val norm = normalizePath(path)
+        if (norm == "/") return "/"
+        val idx = norm.lastIndexOf('/')
+        return if (idx <= 0) "/" else norm.substring(0, idx)
+    }
+
+    private fun invalidatePathAndDescendants(path: String?) {
+        val norm = normalizePath(path)
+        val prefix = if (norm == "/") "/" else "$norm/"
+        dirCache.update { prev ->
+            if (prev.isEmpty()) return@update prev
+            val next = LinkedHashMap<DirCacheKey, List<FileEntry>>(prev.size)
+            for ((k, v) in prev) {
+                val matchesTarget = k.path == norm || (norm != "/" && k.path.startsWith(prefix))
+                if (!matchesTarget) next[k] = v
+            }
+            next
+        }
+    }
+
+    override fun getCachedDirectory(
+        path: String?,
+        sortBy: FileSortBy,
+        sortDirection: SortDirection,
+    ): List<FileEntry>? {
+        val ns = currentSessionNamespace() ?: return null
+        return dirCache.value[DirCacheKey(ns, normalizePath(path), sortBy, sortDirection)]
+    }
+
+    override fun invalidateDirectory(path: String?) {
+        val norm = normalizePath(path)
+        dirCache.update { prev ->
+            if (prev.isEmpty()) return@update prev
+            prev.filterKeys { it.path != norm }
+        }
+    }
+
+    override fun clearSessionCache() {
+        dirCache.value = emptyMap()
+    }
+
     override suspend fun listDirectory(
         path: String?,
         sortBy: FileSortBy,
         sortDirection: SortDirection,
-    ): DsmResult<List<FileEntry>> = authRepository.withActiveClient { client ->
-        val api = FileStationApi(client)
-        if (path.isNullOrBlank() || path == "/") {
-            api.listShares(sortBy, sortDirection)
-        } else {
-            api.listFolder(path, sortBy, sortDirection)
+    ): DsmResult<List<FileEntry>> {
+        val ns = currentSessionNamespace()
+        val norm = normalizePath(path)
+        val res = authRepository.withActiveClient { client ->
+            val api = FileStationApi(client)
+            if (norm == "/") {
+                api.listShares(sortBy, sortDirection)
+            } else {
+                api.listFolder(norm, sortBy, sortDirection)
+            }
         }
+        if (res is DsmResult.Success && ns != null && currentSessionNamespace() == ns) {
+            val key = DirCacheKey(ns, norm, sortBy, sortDirection)
+            dirCache.update { prev ->
+                val next = LinkedHashMap<DirCacheKey, List<FileEntry>>(prev.size + 1)
+                next.putAll(prev)
+                next.remove(key)
+                while (next.size >= MAX_DIR_CACHE_ENTRIES) {
+                    val oldest = next.keys.firstOrNull() ?: break
+                    next.remove(oldest)
+                }
+                next[key] = res.data
+                next
+            }
+        }
+        return res
     }
 
-    override suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit> =
-        authRepository.withActiveClient { FileStationApi(it).createFolder(parentPath, name) }
+    override suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).createFolder(parentPath, name) }
+        if (res is DsmResult.Success) {
+            invalidateDirectory(parentPath)
+        }
+        return res
+    }
 
-    override suspend fun rename(path: String, newName: String): DsmResult<Unit> =
-        authRepository.withActiveClient { FileStationApi(it).rename(path, newName) }
+    override suspend fun rename(path: String, newName: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).rename(path, newName) }
+        if (res is DsmResult.Success) {
+            invalidateDirectory(parentDirectoryOf(path))
+            invalidatePathAndDescendants(path)
+        }
+        return res
+    }
 
-    override suspend fun delete(path: String): DsmResult<Unit> =
-        authRepository.withActiveClient { FileStationApi(it).delete(listOf(path)) }
+    override suspend fun delete(path: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).delete(listOf(path)) }
+        if (res is DsmResult.Success) {
+            invalidateDirectory(parentDirectoryOf(path))
+            invalidatePathAndDescendants(path)
+        }
+        return res
+    }
 
     override suspend fun listSharingLinks(): DsmResult<List<SharedLink>> =
         authRepository.withActiveClient { FileStationApi(it).listSharingLinks() }
@@ -61,4 +172,8 @@ class DefaultFileStationRepository(
 
     override suspend fun readTextPreview(path: String): DsmResult<String> =
         authRepository.withActiveClient { FileStationApi(it).readTextPreview(path) }
+
+    companion object {
+        private const val MAX_DIR_CACHE_ENTRIES = 24
+    }
 }
