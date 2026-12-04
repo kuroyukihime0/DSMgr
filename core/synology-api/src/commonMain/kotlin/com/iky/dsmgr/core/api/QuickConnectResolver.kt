@@ -78,27 +78,28 @@ class QuickConnectResolver(
         preferHttps: Boolean,
     ): List<String> {
         val scheme = if (preferHttps) "https" else "http"
-        val service = root["service"]?.jsonObject
+        val service = root["service"] as? JsonObject
         val localPort = service?.intValue("port") ?: if (preferHttps) 5001 else 5000
         val extPort = service?.intValue("ext_port")?.takeIf { it > 0 } ?: localPort
         val relayIp = service?.stringValue("relay_ip")?.takeIf { it.isNotBlank() }
         val relayPort = service?.intValue("relay_port")?.takeIf { it > 0 }
         val relayRegion = service?.stringValue("relay_region")?.takeIf { it.isNotBlank() }
 
-        val server = root["server"]?.jsonObject
+        val server = root["server"] as? JsonObject
         val ddns = server?.stringValue("ddns")?.takeIf { it.isNotBlank() && it != "NULL" }
-        val externalIp = server?.get("external")?.jsonObject?.stringValue("ip")?.takeIf { it.isNotBlank() }
-        val lanIps = runCatching {
-            server?.get("interface")?.jsonArray.orEmpty().mapNotNull { iface ->
-                iface.jsonObject.stringValue("ip")?.takeIf { it.isNotBlank() }
-            }
-        }.getOrDefault(emptyList())
+        val externalIp = (server?.get("external") as? JsonObject)?.stringValue("ip")?.takeIf { it.isNotBlank() }
+        val lanIps = (server?.get("interface") as? JsonArray).orEmpty().mapNotNull { iface ->
+            (iface as? JsonObject)?.stringValue("ip")?.takeIf { it.isNotBlank() }
+        }
+
+        fun formatHost(host: String): String =
+            if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
 
         val urls = linkedSetOf<String>()
-        lanIps.forEach { ip -> urls.add("$scheme://$ip:$localPort") }
-        if (ddns != null) urls.add("$scheme://$ddns:$extPort")
-        if (externalIp != null) urls.add("$scheme://$externalIp:$extPort")
-        if (relayIp != null && relayPort != null) urls.add("$scheme://$relayIp:$relayPort")
+        lanIps.forEach { ip -> urls.add("$scheme://${formatHost(ip)}:$localPort") }
+        if (ddns != null) urls.add("$scheme://${formatHost(ddns)}:$extPort")
+        if (externalIp != null) urls.add("$scheme://${formatHost(externalIp)}:$extPort")
+        if (relayIp != null && relayPort != null) urls.add("$scheme://${formatHost(relayIp)}:$relayPort")
         if (relayRegion != null) urls.add("https://$serverId.$relayRegion.quickconnect.to")
         urls.add("https://$serverId.quickconnect.to")
         return urls.toList()

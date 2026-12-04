@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -76,6 +77,7 @@ class DefaultUpdateRepository(
 
     private val _installState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
     override val installState: StateFlow<UpdateInstallState> = _installState.asStateFlow()
+    private val installMutex = Mutex()
 
     override suspend fun checkForUpdates(manual: Boolean): UpdateCheckResult {
         val currentVerStr = versionProvider()
@@ -163,11 +165,13 @@ class DefaultUpdateRepository(
             return
         }
 
-        val client = httpClientFactory()
+        if (!installMutex.tryLock()) return
+        var client: HttpClient? = null
         _installState.value = UpdateInstallState.Downloading(0L, info.assetSizeBytes)
         try {
+            val activeClient = httpClientFactory().also { client = it }
             val result = downloadAndInstallUpdate(
-                httpClient = client,
+                httpClient = activeClient,
                 downloadUrl = info.downloadUrl,
                 fileName = apkName,
                 onProgress = { downloaded, total ->
@@ -186,7 +190,8 @@ class DefaultUpdateRepository(
             }
             _installState.value = UpdateInstallState.Error(t.message ?: "Download failed")
         } finally {
-            runCatching { client.close() }
+            runCatching { client?.close() }
+            installMutex.unlock()
         }
     }
 

@@ -50,9 +50,20 @@ private class DesktopAesKeyValueStore : KeyValueStore {
 
     private fun getOrCreateKey(): SecretKey {
         if (keyFile.exists()) {
-            val raw = Base64.getDecoder().decode(keyFile.readText().trim())
-            return SecretKeySpec(raw, "AES")
+            val existing = runCatching {
+                val raw = Base64.getDecoder().decode(keyFile.readText().trim())
+                if (raw.size == 16 || raw.size == 24 || raw.size == 32) {
+                    SecretKeySpec(raw, "AES")
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (existing != null) return existing
         }
+        return regenerateKey()
+    }
+
+    private fun regenerateKey(): SecretKey {
         val keyGen = KeyGenerator.getInstance("AES").apply { init(256, SecureRandom()) }
         val key = keyGen.generateKey()
         writeTextAtomically(keyFile, Base64.getEncoder().encodeToString(key.encoded))
@@ -74,14 +85,20 @@ private class DesktopAesKeyValueStore : KeyValueStore {
 
     private fun writeMap(map: Map<String, String>) {
         val plain = json.encodeToString(mapSerializer, map).toByteArray(Charsets.UTF_8)
-        val iv = ByteArray(12).apply { SecureRandom().nextBytes(this) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        val cipherBytes = cipher.doFinal(plain)
-        val combined = ByteArray(iv.size + cipherBytes.size)
-        iv.copyInto(combined, destinationOffset = 0)
-        cipherBytes.copyInto(combined, destinationOffset = iv.size)
-        writeTextAtomically(dataFile, Base64.getEncoder().encodeToString(combined))
+        fun encryptWith(key: SecretKey): String {
+            val iv = ByteArray(12).apply { SecureRandom().nextBytes(this) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val cipherBytes = cipher.doFinal(plain)
+            val combined = ByteArray(iv.size + cipherBytes.size)
+            iv.copyInto(combined, destinationOffset = 0)
+            cipherBytes.copyInto(combined, destinationOffset = iv.size)
+            return Base64.getEncoder().encodeToString(combined)
+        }
+        val encoded = runCatching { encryptWith(getOrCreateKey()) }.getOrElse {
+            encryptWith(regenerateKey())
+        }
+        writeTextAtomically(dataFile, encoded)
     }
 
     private fun writeTextAtomically(target: File, content: String) {

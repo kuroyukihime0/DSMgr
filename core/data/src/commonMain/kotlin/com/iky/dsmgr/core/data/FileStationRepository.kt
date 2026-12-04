@@ -48,6 +48,10 @@ class DefaultFileStationRepository(
 
     private val dirCache = MutableStateFlow<Map<DirCacheKey, List<FileEntry>>>(emptyMap())
 
+    init {
+        authRepository.addSessionChangeListener { clearSessionCache() }
+    }
+
     private fun currentSessionNamespace(): String? {
         val session = authRepository.activeSession.value ?: return null
         val profileId = session.profile.id

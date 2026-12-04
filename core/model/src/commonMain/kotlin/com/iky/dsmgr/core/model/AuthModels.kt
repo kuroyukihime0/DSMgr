@@ -42,5 +42,20 @@ data class LoginRequest(
     val quickConnectId: String? = null,
 ) {
     val baseUrl: String
-        get() = "${if (useHttps) "https" else "http"}://${host.trim()}:$port"
+        get() {
+            val cleaned = host.trim()
+                .replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+                .substringBefore('/')
+                .trim()
+            val formattedHost = when {
+                cleaned.startsWith('[') -> {
+                    val closingIdx = cleaned.indexOf(']')
+                    if (closingIdx > 0) cleaned.substring(0, closingIdx + 1) else cleaned
+                }
+                cleaned.count { it == ':' } > 1 -> "[$cleaned]"
+                cleaned.contains(':') -> cleaned.substringBefore(':')
+                else -> cleaned
+            }
+            return "${if (useHttps) "https" else "http"}://$formattedHost:$port"
+        }
 }

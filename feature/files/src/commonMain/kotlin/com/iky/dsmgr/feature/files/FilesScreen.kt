@@ -189,8 +189,9 @@ fun FilesScreen(
     }
 
     val filteredEntries = remember(entries, searchQuery) {
+        val unique = entries.distinctBy { it.path }
         val q = searchQuery.trim()
-        if (q.isEmpty()) entries else entries.filter { it.name.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) unique else unique.filter { it.name.contains(q, ignoreCase = true) }
     }
 
     LaunchedEffect(currentPath, loadedPathKey, filteredEntries.size, isLoading) {

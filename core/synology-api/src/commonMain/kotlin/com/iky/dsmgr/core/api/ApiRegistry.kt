@@ -266,8 +266,10 @@ class ApiRegistry(
         hasContainerManager = hasApi(CoreApiSpecs.DockerContainer.apiName),
         hasContainerProjects = hasApi(CoreApiSpecs.DockerProject.apiName),
         hasDownloadStation = hasApi(CoreApiSpecs.DownloadStationTask.apiName) || hasApi("SYNO.DownloadStation.Task"),
-        hasVirtualMachineManager = hasApi(CoreApiSpecs.VirtualizationGuest.apiName),
+        hasVirtualMachineManager = hasApi(CoreApiSpecs.VirtualizationGuest.apiName) ||
+            hasApi(CoreApiSpecs.VirtualizationLegacyGuest.apiName),
         hasStorageTiering = entries.keys.any { it.startsWith("SYNO.Storage.Tiering") || it.contains("Tiering") },
-        hasPhotos = hasApi(CoreApiSpecs.PhotosBrowse.apiName),
+        hasPhotos = hasApi(CoreApiSpecs.PhotosBrowse.apiName) ||
+            hasApi(CoreApiSpecs.PhotosTeamBrowse.apiName),
     )
 }

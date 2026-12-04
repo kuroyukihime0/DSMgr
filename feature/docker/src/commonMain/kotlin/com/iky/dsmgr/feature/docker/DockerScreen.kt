@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -407,7 +407,7 @@ fun DockerScreen(
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(filteredContainers, key = { it.name }) { container ->
+                                itemsIndexed(filteredContainers, key = { idx, it -> "${it.name}_$idx" }) { _, container ->
                                     ContainerCard(
                                         container = container,
                                         s = s,
@@ -467,7 +467,7 @@ fun DockerScreen(
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(filteredProjects, key = { it.id }) { project ->
+                                itemsIndexed(filteredProjects, key = { idx, it -> "${it.id}_$idx" }) { _, project ->
                                     ComposeProjectCard(
                                         project = project,
                                         s = s,
@@ -548,7 +548,7 @@ fun DockerScreen(
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                items(filteredImages, key = { "${it.repository}:${it.tags.joinToString(",")}:${it.id}" }) { image ->
+                                itemsIndexed(filteredImages, key = { idx, it -> "${it.repository}:${it.tags.joinToString(",")}:${it.id}_$idx" }) { _, image ->
                                     val firstTag = image.tags.firstOrNull() ?: "latest"
                                     val busyKey = "${image.repository}:$firstTag"
                                     DsmgrCard(modifier = Modifier.fillMaxWidth()) {

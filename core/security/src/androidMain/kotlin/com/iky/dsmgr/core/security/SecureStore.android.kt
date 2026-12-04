@@ -26,23 +26,33 @@ private class AndroidKeystoreKeyValueStore(
     private val prefs: SharedPreferences,
 ) : KeyValueStore {
 
+    private val keyLock = Any()
+
     override fun getString(key: String): String? {
         val encoded = prefs.getString(key, null) ?: return null
         return runCatching { decrypt(encoded) }.getOrNull()
     }
 
-    override fun putString(key: String, value: String) {
-        prefs.edit().putString(key, encrypt(value)).apply()
+    override fun putString(key: String, value: String) = synchronized(keyLock) {
+        val encrypted = runCatching { encrypt(value) }.getOrElse {
+            resetKeyAndClearPrefs()
+            encrypt(value)
+        }
+        prefs.edit().putString(key, encrypted).apply()
     }
 
     override fun remove(key: String) {
         prefs.edit().remove(key).apply()
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val existing = runCatching { keyStore.getKey(KEY_ALIAS, null) as? SecretKey }.getOrNull()
+        if (existing != null) return existing
+        generateKey()
+    }
 
+    private fun generateKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -54,6 +64,17 @@ private class AndroidKeystoreKeyValueStore(
             .build()
         generator.init(spec)
         return generator.generateKey()
+    }
+
+    private fun resetKeyAndClearPrefs() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+        prefs.edit().clear().apply()
+        generateKey()
     }
 
     private fun encrypt(plainText: String): String {

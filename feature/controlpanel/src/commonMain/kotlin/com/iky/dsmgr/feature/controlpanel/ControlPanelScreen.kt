@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -237,7 +237,7 @@ fun ControlPanelScreen(
                                     contentPadding = PaddingValues(bottom = bottomDockPadding),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    items(tasks, key = { it.id }) { task ->
+                                    itemsIndexed(tasks, key = { idx, it -> "${it.id}_$idx" }) { _, task ->
                                         val taskBusy = task.id in busyTaskIds
                                         DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                             Column(
@@ -354,7 +354,7 @@ fun ControlPanelScreen(
                                     contentPadding = PaddingValues(bottom = bottomDockPadding),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    items(shares, key = { it.name }) { share ->
+                                    itemsIndexed(shares, key = { idx, it -> "${it.name}_$idx" }) { _, share ->
                                         DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                             Column(
                                                 modifier = Modifier.padding(16.dp),
@@ -417,7 +417,7 @@ fun ControlPanelScreen(
                                     contentPadding = PaddingValues(bottom = bottomDockPadding),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    items(users, key = { it.name }) { user ->
+                                    itemsIndexed(users, key = { idx, it -> "${it.name}_$idx" }) { _, user ->
                                         DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                             Column(
                                                 modifier = Modifier.padding(16.dp),

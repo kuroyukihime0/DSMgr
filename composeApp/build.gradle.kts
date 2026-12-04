@@ -79,8 +79,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 15
-        versionName = "0.5.3"
+        versionCode = providers.gradleProperty("dsmgr.versionCode").get().toInt()
+        versionName = providers.gradleProperty("dsmgr.versionName").get()
     }
 
     packaging {
@@ -119,13 +119,15 @@ dependencies {
 }
 
 compose.desktop {
+    val dsmgrVersionName = providers.gradleProperty("dsmgr.versionName").get()
     application {
         mainClass = "com.iky.dsmgr.MainKt"
+        jvmArgs("-Ddsmgr.app.version=$dsmgrVersionName")
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.5.2"
+            packageVersion = dsmgrVersionName
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(
@@ -149,4 +151,38 @@ compose.desktop {
             }
         }
     }
+}
+
+val syncIosVersion = tasks.register("syncIosVersion") {
+    val versionName = providers.gradleProperty("dsmgr.versionName").get()
+    val versionCode = providers.gradleProperty("dsmgr.versionCode").get()
+    val plistFile = rootProject.file("iosApp/iosApp/Info.plist")
+    inputs.property("versionName", versionName)
+    inputs.property("versionCode", versionCode)
+    outputs.file(plistFile)
+    doLast {
+        if (!plistFile.exists()) return@doLast
+        val original = plistFile.readText()
+        val safeVersionName = Regex.escapeReplacement(versionName)
+        val safeVersionCode = Regex.escapeReplacement(versionCode)
+        val updated = original
+            .replace(
+                Regex("(<key>CFBundleShortVersionString</key>\\s*<string>)[^<]*(</string>)"),
+                "$1$safeVersionName$2",
+            )
+            .replace(
+                Regex("(<key>CFBundleVersion</key>\\s*<string>)[^<]*(</string>)"),
+                "$1$safeVersionCode$2",
+            )
+        if (updated != original) {
+            plistFile.writeText(updated)
+        }
+    }
+}
+
+tasks.matching {
+    (it.name.startsWith("link") && it.name.contains("FrameworkIos")) ||
+        it.name == "embedAndSignAppleFrameworkForXcode"
+}.configureEach {
+    dependsOn(syncIosVersion)
 }

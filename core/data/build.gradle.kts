@@ -6,6 +6,30 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
+val dsmgrVersionName = providers.gradleProperty("dsmgr.versionName").get()
+val dsmgrVersionCode = providers.gradleProperty("dsmgr.versionCode").get().toInt()
+val generatedBuildInfoDir = layout.buildDirectory.dir("generated/dsmgrBuildInfo/commonMain/kotlin")
+
+val generateDsmgrBuildInfo = tasks.register("generateDsmgrBuildInfo") {
+    inputs.property("versionName", dsmgrVersionName)
+    inputs.property("versionCode", dsmgrVersionCode)
+    outputs.dir(generatedBuildInfoDir)
+    doLast {
+        val outFile = generatedBuildInfoDir.get().file("com/iky/dsmgr/core/data/DsmgrBuildInfo.kt").asFile
+        outFile.parentFile.mkdirs()
+        outFile.writeText(
+            """
+            package com.iky.dsmgr.core.data
+
+            internal object DsmgrBuildInfo {
+                const val VERSION_NAME: String = "$dsmgrVersionName"
+                const val VERSION_CODE: Int = $dsmgrVersionCode
+            }
+            """.trimIndent() + "\n",
+        )
+    }
+}
+
 kotlin {
     androidTarget {
         compilerOptions {
@@ -22,6 +46,9 @@ kotlin {
     iosSimulatorArm64()
 
     sourceSets {
+        commonMain {
+            kotlin.srcDir(generateDsmgrBuildInfo)
+        }
         commonMain.dependencies {
             api(projects.core.model)
             api(projects.core.synologyApi)
