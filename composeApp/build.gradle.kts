@@ -52,6 +52,7 @@ kotlin {
             implementation(projects.feature.vmm)
             implementation(projects.feature.logs)
             implementation(projects.feature.controlpanel)
+            implementation(projects.feature.photos)
             implementation(projects.feature.settings)
             implementation(libs.koin.core)
             implementation(libs.koin.compose)
@@ -71,8 +72,8 @@ android {
         applicationId = "com.iky.dsmgr"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 11
-        versionName = "0.4.3"
+        versionCode = 12
+        versionName = "0.5.0"
     }
 
     packaging {
@@ -113,7 +114,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "DSMgr"
-            packageVersion = "1.4.3"
+            packageVersion = "1.5.0"
             description = "Synology DSM Manager"
             vendor = "com.iky.dsmgr"
             modules(

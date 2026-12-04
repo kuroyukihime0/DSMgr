@@ -70,6 +70,8 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 enum class DashboardQuickTool {
+    FILES,
+    PHOTOS,
     DOCKER,
     DOWNLOADS,
     STORAGE,
@@ -276,6 +278,12 @@ fun DashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 QuickToolPill(
+                                    icon = DsmgrIcons.Image,
+                                    label = s.tabPhotos,
+                                    tint = Color(0xFFEC4899),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.PHOTOS) },
+                                )
+                                QuickToolPill(
                                     icon = DsmgrIcons.Container,
                                     label = s.tabDocker,
                                     tint = Color(0xFF0284C7),
@@ -337,13 +345,13 @@ fun DashboardScreen(
 
                 session?.capabilities?.let { caps ->
                     val detectedFeatures = buildList<Pair<String, DashboardQuickTool?>> {
-                        if (caps.hasFileStation) add("File Station" to null)
+                        if (caps.hasFileStation) add("File Station" to DashboardQuickTool.FILES)
                         if (caps.hasContainerManager) add("Container Manager" to DashboardQuickTool.DOCKER)
                         if (caps.hasContainerProjects) add("Compose Projects" to DashboardQuickTool.DOCKER)
                         if (caps.hasDownloadStation) add("Download Station" to DashboardQuickTool.DOWNLOADS)
                         if (caps.hasVirtualMachineManager) add("VMM" to DashboardQuickTool.VMM)
                         if (caps.hasStorageTiering) add("Storage Tiering" to DashboardQuickTool.STORAGE)
-                        if (caps.hasPhotos) add("Synology Photos" to null)
+                        if (caps.hasPhotos) add("Synology Photos" to DashboardQuickTool.PHOTOS)
                     }
                     if (detectedFeatures.isNotEmpty()) {
                         DsmgrSectionLabel(s.dashDetectedCapabilities)
@@ -352,15 +360,36 @@ fun DashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             detectedFeatures.forEach { (feature, targetTool) ->
-                                AssistChip(
+                                val clickable = targetTool != null && onOpenQuickTool != null
+                                Surface(
                                     onClick = {
                                         if (targetTool != null) {
                                             onOpenQuickTool?.invoke(targetTool)
                                         }
                                     },
-                                    enabled = targetTool != null && onOpenQuickTool != null,
-                                    label = { Text(feature) },
-                                )
+                                    enabled = clickable,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = palette.cardSurface,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.statusSuccess),
+                                        )
+                                        Text(
+                                            text = feature,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

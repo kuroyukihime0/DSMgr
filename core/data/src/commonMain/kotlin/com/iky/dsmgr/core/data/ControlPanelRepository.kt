@@ -15,7 +15,7 @@ interface ControlPanelRepository {
     suspend fun listSharedFolders(): DsmResult<List<SharedFolderInfo>>
     suspend fun listUsers(): DsmResult<List<DsmUserInfo>>
     suspend fun getSshSettings(): DsmResult<SshSettings>
-    suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit>
+    suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean = false): DsmResult<Unit>
 }
 
 class DefaultControlPanelRepository(
@@ -39,6 +39,6 @@ class DefaultControlPanelRepository(
     override suspend fun getSshSettings(): DsmResult<SshSettings> =
         authRepository.withActiveClient { ControlPanelApi(it).getSshSettings() }
 
-    override suspend fun setSshSettings(enabled: Boolean, port: Int): DsmResult<Unit> =
-        authRepository.withActiveClient { ControlPanelApi(it).setSshSettings(enabled, port) }
+    override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean): DsmResult<Unit> =
+        authRepository.withActiveClient { ControlPanelApi(it).setSshSettings(enabled, port, enableTelnet) }
 }

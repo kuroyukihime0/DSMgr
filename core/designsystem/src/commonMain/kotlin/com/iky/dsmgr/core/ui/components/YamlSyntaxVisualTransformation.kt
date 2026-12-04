@@ -128,7 +128,7 @@ class YamlVisualTransformation(
         }
 
         // Boolean / null keywords
-        if (value.lowercase() in setOf("true", "false", "null", "~", "yes", "no")) {
+        if (value.lowercase() in BOOLEAN_KEYWORDS) {
             builder.addStyle(
                 SpanStyle(color = boolColor, fontWeight = FontWeight.Medium),
                 valStart,
@@ -169,6 +169,17 @@ class YamlVisualTransformation(
         }
     }
 
+    private fun isUnescapedDoubleQuote(text: String, index: Int): Boolean {
+        if (text[index] != '"') return false
+        var backslashes = 0
+        var i = index - 1
+        while (i >= 0 && text[i] == '\\') {
+            backslashes++
+            i--
+        }
+        return backslashes % 2 == 0
+    }
+
     private fun findCommentIndex(line: String): Int {
         var inSingle = false
         var inDouble = false
@@ -176,7 +187,7 @@ class YamlVisualTransformation(
             val ch = line[i]
             when {
                 ch == '\'' && !inDouble -> inSingle = !inSingle
-                ch == '"' && !inSingle && (i == 0 || line[i - 1] != '\\') -> inDouble = !inDouble
+                ch == '"' && !inSingle && isUnescapedDoubleQuote(line, i) -> inDouble = !inDouble
                 ch == '#' && !inSingle && !inDouble && (i == 0 || line[i - 1].isWhitespace()) -> return i
             }
         }
@@ -190,7 +201,7 @@ class YamlVisualTransformation(
             val ch = code[i]
             when {
                 ch == '\'' && !inDouble -> inSingle = !inSingle
-                ch == '"' && !inSingle && (i == 0 || code[i - 1] != '\\') -> inDouble = !inDouble
+                ch == '"' && !inSingle && isUnescapedDoubleQuote(code, i) -> inDouble = !inDouble
                 ch == ':' && !inSingle && !inDouble -> {
                     val nextIsSpaceOrEnd = (i == code.lastIndex) || code[i + 1].isWhitespace()
                     if (nextIsSpaceOrEnd && i > from) return i
@@ -201,7 +212,8 @@ class YamlVisualTransformation(
     }
 
     companion object {
+        private val BOOLEAN_KEYWORDS = setOf("true", "false", "null", "~", "yes", "no")
         private val NUMBER_OR_PORT_REGEX = Regex("""^-?\d+(\.\d+)?(:\d+(/tcp|/udp)?)?$""")
-        private val ENV_VAR_REGEX = Regex("""\$\{[^}]+}""")
+        private val ENV_VAR_REGEX = Regex("""\$\{[^}]+\}""")
     }
 }

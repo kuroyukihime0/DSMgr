@@ -20,7 +20,7 @@ actual fun currentAppVersion(): String {
     if (jpkgVer != null && jpkgVer.startsWith("1.")) {
         return "0." + jpkgVer.removePrefix("1.")
     }
-    return "0.4.3"
+    return "0.5.0"
 }
 
 actual fun currentEpochMillis(): Long = System.currentTimeMillis()

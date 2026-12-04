@@ -335,4 +335,25 @@ object StringsEn : DsmgrStrings {
     override val dockerImagePull = "Pull Image"
     override val dockerImagePullHint = "Image name (e.g. nginx:latest)"
     override val dockerDetailTitle: (String) -> String = { "Container Details: $it" }
+
+    override val tabPhotos = "Photos"
+    override val photosTitle = "Synology Photos"
+    override val photosSubtitle = "Personal library, shared space & albums"
+    override val photosTabPersonal = "Personal"
+    override val photosTabShared = "Shared"
+    override val photosTabAlbums = "Albums"
+    override val photosEmpty = "No photos or videos found"
+    override val photosAlbumsEmpty = "No albums found"
+    override val photosLoadMore = "Load More"
+    override val photosDownloadOriginal = "Download Original"
+    override val photosSavedTo: (String) -> String = { "Saved to: $it" }
+    override val photosUnsupported = "Synology Photos is not installed or enabled on this NAS"
+    override val photosItemCount: (Int) -> String = { "$it items" }
+    override val photosBackToAlbums = "Back to Albums"
+    override val photosViewAll = "All Photos"
+    override val photosViewFolders = "Folders"
+    override val photosFoldersEmpty = "No folders found"
+    override val photosBackToParent = "Up"
+    override val photosPrev = "Prev"
+    override val photosNext = "Next"
 }

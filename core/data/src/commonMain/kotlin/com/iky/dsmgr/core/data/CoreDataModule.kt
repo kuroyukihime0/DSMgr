@@ -23,4 +23,5 @@ val coreDataModule = module {
     single<VmmRepository> { DefaultVmmRepository(get()) }
     single<LogCenterRepository> { DefaultLogCenterRepository(get()) }
     single<ControlPanelRepository> { DefaultControlPanelRepository(get()) }
+    single<PhotosRepository> { DefaultPhotosRepository(get()) }
 }

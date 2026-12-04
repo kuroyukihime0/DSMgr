@@ -84,6 +84,7 @@ import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
 import com.iky.dsmgr.feature.logs.LogsScreen
 import com.iky.dsmgr.feature.packages.PackagesScreen
+import com.iky.dsmgr.feature.photos.PhotosScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
 import com.iky.dsmgr.feature.storage.StorageScreen
 import com.iky.dsmgr.feature.vmm.VmmScreen
@@ -112,6 +113,7 @@ internal enum class MainTab(val icon: ImageVector) {
     Vmm(DsmgrIcons.Memory),
     Logs(DsmgrIcons.Terminal),
     ControlPanel(DsmgrIcons.Tune),
+    Photos(DsmgrIcons.Image),
     Settings(DsmgrIcons.Settings);
 
     fun label(s: DsmgrStrings): String = when (this) {
@@ -125,6 +127,7 @@ internal enum class MainTab(val icon: ImageVector) {
         Vmm -> s.tabVmm
         Logs -> s.tabLogs
         ControlPanel -> s.tabControlPanel
+        Photos -> s.tabPhotos
         Settings -> s.tabSettings
     }
 
@@ -136,6 +139,7 @@ internal enum class MainTab(val icon: ImageVector) {
         Vmm -> s.settingsToolVmmDesc
         Logs -> s.settingsToolLogsDesc
         ControlPanel -> s.settingsToolCpDesc
+        Photos -> s.photosSubtitle
         else -> ""
     }
 }
@@ -150,6 +154,7 @@ private val MobileRootTabs = listOf(
 private val DesktopRailTabs = listOf(
     MainTab.Dashboard,
     MainTab.Files,
+    MainTab.Photos,
     MainTab.Docker,
     MainTab.Downloads,
     MainTab.Storage,
@@ -161,6 +166,7 @@ private val DesktopRailTabs = listOf(
 )
 
 private val OpsToolTabs = listOf(
+    MainTab.Photos,
     MainTab.Docker,
     MainTab.Downloads,
     MainTab.Storage,
@@ -695,6 +701,7 @@ private fun TabContent(
         MainTab.Dashboard -> DashboardScreen(
             onOpenQuickTool = { tool ->
                 val target = when (tool) {
+                    DashboardQuickTool.FILES -> MainTab.Files
                     DashboardQuickTool.DOCKER -> MainTab.Docker
                     DashboardQuickTool.DOWNLOADS -> MainTab.Downloads
                     DashboardQuickTool.STORAGE -> MainTab.Storage
@@ -702,6 +709,7 @@ private fun TabContent(
                     DashboardQuickTool.VMM -> MainTab.Vmm
                     DashboardQuickTool.LOGS -> MainTab.Logs
                     DashboardQuickTool.CONTROL_PANEL -> MainTab.ControlPanel
+                    DashboardQuickTool.PHOTOS -> MainTab.Photos
                 }
                 onSelectTab(target)
             },
@@ -712,6 +720,11 @@ private fun TabContent(
             },
         )
         MainTab.OpsHub -> OpsHubScreen(onOpenTool = onSelectTab)
+        MainTab.Photos -> PhotosScreen(
+            backHandler = { enabled, onBack ->
+                PlatformBackHandler(enabled = enabled, onBack = onBack)
+            },
+        )
         MainTab.Docker -> DockerScreen()
         MainTab.Downloads -> DownloadStationScreen()
         MainTab.Storage -> StorageScreen()
