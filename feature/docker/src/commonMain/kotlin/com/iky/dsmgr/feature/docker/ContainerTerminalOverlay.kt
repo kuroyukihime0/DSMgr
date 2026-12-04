@@ -11,16 +11,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +55,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -70,7 +75,6 @@ import com.iky.dsmgr.core.data.ContainerRepository
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 
 private val TerminalCanvasBg = Color(0xFF0B1020)
@@ -163,62 +167,67 @@ internal fun ContainerTerminalOverlay(
     val terminalBuffer = remember(containerName, entryCommand, reconnectGeneration) { TerminalLineBuffer() }
     var bufferVersion by remember(containerName, entryCommand, reconnectGeneration) { mutableIntStateOf(0) }
     var commandInput by remember { mutableStateOf("") }
+    var activeSession by remember { mutableStateOf<ContainerTerminalSession?>(null) }
 
-    val session: ContainerTerminalSession? = remember(containerName, entryCommand, reconnectGeneration) {
-        containerRepository.openTerminal(
+    LaunchedEffect(containerName, entryCommand, reconnectGeneration) {
+        val created = containerRepository.openTerminal(
             containerName = containerName,
             command = entryCommand,
-            scope = scope,
+            scope = this,
         )
-    }
-
-    DisposableEffect(session) {
-        onDispose {
-            if (session != null) {
-                @Suppress("OPT_IN_USAGE")
-                GlobalScope.launch { session.close() }
+        activeSession = created
+        if (created != null) {
+            try {
+                created.outputChunks.collect { chunk ->
+                    terminalBuffer.append(chunk)
+                    bufferVersion++
+                }
+            } finally {
+                created.close()
+                if (activeSession === created) {
+                    activeSession = null
+                }
             }
         }
     }
 
-    val connState by (session?.state?.collectAsState()
-        ?: remember { mutableStateOf<TerminalConnectionState>(TerminalConnectionState.Error("Not logged in")) })
-
-    LaunchedEffect(session) {
-        session?.outputChunks?.collect { chunk ->
-            terminalBuffer.append(chunk)
-            bufferVersion++
-        }
+    val fallbackState = remember {
+        mutableStateOf<TerminalConnectionState>(TerminalConnectionState.Connecting)
     }
+    val connState by (activeSession?.state?.collectAsState() ?: fallbackState)
 
     val listState = rememberLazyListState()
     val renderedLines = remember(bufferVersion) { terminalBuffer.snapshot() }
 
     LaunchedEffect(renderedLines.size, bufferVersion) {
         if (renderedLines.isNotEmpty()) {
-            listState.scrollToItem(renderedLines.lastIndex)
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = listState.layoutInfo.totalItemsCount
+            val isNearBottom = total == 0 || lastVisible >= (total - 3).coerceAtLeast(0)
+            if (isNearBottom) {
+                listState.scrollToItem(renderedLines.lastIndex)
+            }
         }
     }
 
     PlatformDarkSystemBarsEffect(darkBackground = true)
 
     fun sendCurrentInput() {
-        val activeSession = session ?: return
+        val session = activeSession ?: return
         val toSend = commandInput + "\r"
         commandInput = ""
-        scope.launch { activeSession.sendInput(toSend) }
+        scope.launch { session.sendInput(toSend) }
     }
 
     fun sendRaw(raw: String) {
-        val activeSession = session ?: return
-        scope.launch { activeSession.sendInput(raw) }
+        val session = activeSession ?: return
+        scope.launch { session.sendInput(raw) }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(TerminalCanvasBg)
-            .imePadding(),
+            .background(TerminalCanvasBg),
     ) {
         // Top header bar
         Row(
@@ -312,7 +321,12 @@ internal fun ContainerTerminalOverlay(
             }
 
             Surface(
-                onClick = { reconnectGeneration++ },
+                onClick = {
+                    scope.launch {
+                        activeSession?.close()
+                        reconnectGeneration++
+                    }
+                },
                 shape = CircleShape,
                 color = Color.White.copy(alpha = 0.10f),
                 modifier = Modifier.size(34.dp),
@@ -338,9 +352,9 @@ internal fun ContainerTerminalOverlay(
             val estimatedCols = ((maxWidth.value - 24f) / 7.8f).toInt().coerceIn(36, 160)
             val estimatedRows = ((maxHeight.value - 16f) / 18f).toInt().coerceIn(16, 80)
 
-            LaunchedEffect(session, connState, estimatedRows, estimatedCols) {
+            LaunchedEffect(activeSession, connState, estimatedRows, estimatedCols) {
                 if (connState == TerminalConnectionState.Connected) {
-                    session?.resize(estimatedRows, estimatedCols)
+                    activeSession?.resize(estimatedRows, estimatedCols)
                 }
             }
 
@@ -368,9 +382,9 @@ internal fun ContainerTerminalOverlay(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
-                        itemsIndexed(renderedLines, key = { idx, _ -> idx }) { _, line ->
+                        itemsIndexed(renderedLines, key = { _, line -> line.id }) { _, line ->
                             Text(
-                                text = line.ifEmpty { AnnotatedString(" ") },
+                                text = line.text.ifEmpty { AnnotatedString(" ") },
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
@@ -388,7 +402,7 @@ internal fun ContainerTerminalOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(TerminalBarBg)
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -443,7 +457,20 @@ internal fun ContainerTerminalOverlay(
                     shape = RoundedCornerShape(10.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { sendCurrentInput() }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPreviewKeyEvent { event ->
+                            if (
+                                canSend &&
+                                event.type == KeyEventType.KeyDown &&
+                                (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                            ) {
+                                sendCurrentInput()
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 )
 
                 Surface(
@@ -474,7 +501,7 @@ internal fun ContainerTerminalOverlay(
             title = { Text(s.dockerTerminalOccupiedTitle) },
             text = { Text(s.dockerTerminalOccupiedMessage) },
             confirmButton = {
-                Button(onClick = { scope.launch { session?.forceAttach() } }) {
+                Button(onClick = { scope.launch { activeSession?.forceAttach() } }) {
                     Text(s.dockerTerminalForceAttach)
                 }
             },
@@ -510,16 +537,65 @@ private fun TerminalKeyChip(
     }
 }
 
+internal data class RenderedTerminalLine(
+    val id: Long,
+    val text: AnnotatedString,
+)
+
 /**
- * Lightweight ANSI-aware line buffer supporting SGR colors, CR overwrite, backspace,
- * CSI erase/clear, and OSC title stripping with bounded scrollback.
+ * Lightweight ANSI-aware line buffer supporting SGR colors (with 256-color/RGB skipping),
+ * CR overwrite, backspace, CSI erase/clear, OSC title stripping, per-line cached rendering,
+ * stable line IDs, and bounded scrollback / column width.
  */
 internal class TerminalLineBuffer(
     private val maxLines: Int = 600,
+    private val maxCols: Int = 1024,
 ) {
     private data class StyledChar(val ch: Char, val fg: Color?, val bold: Boolean)
 
-    private val lines = ArrayList<MutableList<StyledChar>>().apply { add(ArrayList()) }
+    private class LineEntry(val id: Long) {
+        val cells = ArrayList<StyledChar>()
+        var cached: AnnotatedString? = null
+
+        fun invalidate() {
+            cached = null
+        }
+
+        fun render(): AnnotatedString {
+            cached?.let { return it }
+            val result = if (cells.isEmpty()) {
+                AnnotatedString("")
+            } else {
+                val builder = AnnotatedString.Builder(cells.size)
+                var i = 0
+                while (i < cells.size) {
+                    val fg = cells[i].fg
+                    val bold = cells[i].bold
+                    val start = i
+                    while (i < cells.size && cells[i].fg == fg && cells[i].bold == bold) {
+                        builder.append(cells[i].ch)
+                        i++
+                    }
+                    if (fg != null || bold) {
+                        builder.addStyle(
+                            style = SpanStyle(
+                                color = fg ?: Color.Unspecified,
+                                fontWeight = if (bold) FontWeight.Bold else null,
+                            ),
+                            start = start,
+                            end = i,
+                        )
+                    }
+                }
+                builder.toAnnotatedString()
+            }
+            cached = result
+            return result
+        }
+    }
+
+    private var nextLineId = 1L
+    private val lines = ArrayList<LineEntry>().apply { add(LineEntry(nextLineId++)) }
     private var cursorCol = 0
     private var currentFg: Color? = null
     private var currentBold = false
@@ -528,7 +604,7 @@ internal class TerminalLineBuffer(
 
     fun clear() {
         lines.clear()
-        lines.add(ArrayList())
+        lines.add(LineEntry(nextLineId++))
         cursorCol = 0
         pendingEsc.clear()
         inEsc = false
@@ -553,7 +629,7 @@ internal class TerminalLineBuffer(
                     cursorCol = 0
                 }
                 '\n' -> {
-                    lines.add(ArrayList())
+                    lines.add(LineEntry(nextLineId++))
                     cursorCol = 0
                     trimToMaxLines()
                 }
@@ -577,17 +653,20 @@ internal class TerminalLineBuffer(
     }
 
     private fun writeChar(ch: Char) {
-        val line = lines.last()
-        while (line.size < cursorCol) {
-            line.add(StyledChar(' ', null, false))
+        if (cursorCol >= maxCols) return
+        val entry = lines.last()
+        val cells = entry.cells
+        while (cells.size < cursorCol) {
+            cells.add(StyledChar(' ', null, false))
         }
         val cell = StyledChar(ch, currentFg, currentBold)
-        if (cursorCol < line.size) {
-            line[cursorCol] = cell
+        if (cursorCol < cells.size) {
+            cells[cursorCol] = cell
         } else {
-            line.add(cell)
+            cells.add(cell)
         }
-        cursorCol++
+        entry.invalidate()
+        cursorCol = (cursorCol + 1).coerceAtMost(maxCols)
     }
 
     private fun handleEscapeIfComplete(): Boolean {
@@ -595,7 +674,6 @@ internal class TerminalLineBuffer(
         if (seq.isEmpty()) return false
         return when (seq[0]) {
             '[' -> {
-                // CSI sequence terminates with 0x40..0x7E
                 val last = seq[seq.lastIndex]
                 if (seq.length >= 2 && last.code in 0x40..0x7E) {
                     applyCsi(seq.substring(1, seq.lastIndex), last)
@@ -605,7 +683,6 @@ internal class TerminalLineBuffer(
                 }
             }
             ']' -> {
-                // OSC sequence terminates with BEL or ST (ESC \)
                 val endsWithBel = seq[seq.lastIndex] == '\u0007'
                 val endsWithSt = seq.length >= 3 && seq[seq.lastIndex - 1] == '\u001b' && seq[seq.lastIndex] == '\\'
                 endsWithBel || endsWithSt || seq.length > 128
@@ -619,14 +696,24 @@ internal class TerminalLineBuffer(
         when (cmd) {
             'm' -> {
                 val codes = if (params.isBlank()) listOf(0) else params.split(';').mapNotNull { it.toIntOrNull() }
-                for (code in codes) {
-                    when (code) {
+                var idx = 0
+                while (idx < codes.size) {
+                    when (val code = codes[idx]) {
                         0 -> {
                             currentFg = null
                             currentBold = false
                         }
                         1 -> currentBold = true
                         22 -> currentBold = false
+                        38, 48 -> {
+                            // Extended 256-color (38;5;n) or 24-bit RGB (38;2;r;g;b): skip argument tokens cleanly
+                            val mode = codes.getOrNull(idx + 1)
+                            idx += when (mode) {
+                                5 -> 2
+                                2 -> 4
+                                else -> 0
+                            }
+                        }
                         39 -> currentFg = null
                         30 -> currentFg = Color(0xFF64748B)
                         31 -> currentFg = Color(0xFFF87171)
@@ -645,33 +732,37 @@ internal class TerminalLineBuffer(
                         96 -> currentFg = Color(0xFF67E8F9)
                         97 -> currentFg = Color.White
                     }
+                    idx++
                 }
             }
             'J' -> {
                 if (params == "2" || params == "3") {
                     lines.clear()
-                    lines.add(ArrayList())
+                    lines.add(LineEntry(nextLineId++))
                     cursorCol = 0
                 }
             }
             'K' -> {
-                val line = lines.last()
+                val entry = lines.last()
+                val cells = entry.cells
                 if (params.isEmpty() || params == "0") {
-                    while (line.size > cursorCol) {
-                        line.removeAt(line.lastIndex)
+                    while (cells.size > cursorCol) {
+                        cells.removeAt(cells.lastIndex)
                     }
+                    entry.invalidate()
                 } else if (params == "2") {
-                    line.clear()
+                    cells.clear()
                     cursorCol = 0
+                    entry.invalidate()
                 }
             }
             'D' -> {
-                val n = params.toIntOrNull() ?: 1
+                val n = (params.toIntOrNull() ?: 1).coerceIn(1, maxCols)
                 cursorCol = (cursorCol - n).coerceAtLeast(0)
             }
             'C' -> {
-                val n = params.toIntOrNull() ?: 1
-                cursorCol += n
+                val n = (params.toIntOrNull() ?: 1).coerceIn(1, maxCols)
+                cursorCol = (cursorCol + n).coerceAtMost(maxCols)
             }
         }
     }
@@ -682,32 +773,6 @@ internal class TerminalLineBuffer(
         }
     }
 
-    fun snapshot(): List<AnnotatedString> = lines.map { cells ->
-        if (cells.isEmpty()) {
-            AnnotatedString("")
-        } else {
-            val builder = AnnotatedString.Builder(cells.size)
-            var i = 0
-            while (i < cells.size) {
-                val fg = cells[i].fg
-                val bold = cells[i].bold
-                val start = i
-                while (i < cells.size && cells[i].fg == fg && cells[i].bold == bold) {
-                    builder.append(cells[i].ch)
-                    i++
-                }
-                if (fg != null || bold) {
-                    builder.addStyle(
-                        style = SpanStyle(
-                            color = fg ?: Color.Unspecified,
-                            fontWeight = if (bold) FontWeight.Bold else null,
-                        ),
-                        start = start,
-                        end = i,
-                    )
-                }
-            }
-            builder.toAnnotatedString()
-        }
-    }
+    fun snapshot(): List<RenderedTerminalLine> =
+        lines.map { RenderedTerminalLine(id = it.id, text = it.render()) }
 }

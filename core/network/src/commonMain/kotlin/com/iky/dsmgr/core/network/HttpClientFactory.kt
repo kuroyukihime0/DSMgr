@@ -28,7 +28,9 @@ fun HttpClientConfig<*>.installDsmDefaults() {
         json(DsmJson)
     }
     install(HttpCookies)
-    install(WebSockets)
+    install(WebSockets) {
+        pingIntervalMillis = 20_000L
+    }
     install(HttpTimeout) {
         requestTimeoutMillis = 30_000
         connectTimeoutMillis = 15_000

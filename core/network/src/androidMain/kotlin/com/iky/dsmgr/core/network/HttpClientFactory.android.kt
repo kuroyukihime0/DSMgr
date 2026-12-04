@@ -8,6 +8,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
@@ -17,8 +18,9 @@ actual fun createPlatformHttpClient(
     block: HttpClientConfig<*>.() -> Unit,
 ): HttpClient = HttpClient(OkHttp) {
     engine {
-        if (sslPolicy == SslPolicy.TRUST_ALL || sslPolicy == SslPolicy.TOFU_PINNING) {
-            config {
+        config {
+            pingInterval(20, TimeUnit.SECONDS)
+            if (sslPolicy == SslPolicy.TRUST_ALL || sslPolicy == SslPolicy.TOFU_PINNING) {
                 val normalizedPin = pinnedCertSha256?.replace(":", "")?.trim()?.lowercase()
                 val trustManager = object : X509TrustManager {
                     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
