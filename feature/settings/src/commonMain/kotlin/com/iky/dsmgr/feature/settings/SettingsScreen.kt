@@ -100,6 +100,7 @@ fun SettingsScreen(
     var switchErrorText by remember { mutableStateOf<String?>(null) }
     var otpTargetProfile by remember { mutableStateOf<NasProfile?>(null) }
     var otpInput by remember { mutableStateOf("") }
+    var revealEndpoints by remember { mutableStateOf(false) }
 
     fun switchToProfile(profile: NasProfile, otpCode: String? = null) {
         if (switchingProfileId != null) return
@@ -130,7 +131,7 @@ fun SettingsScreen(
 
     DsmgrPageShell(
         title = s.settingsTitle,
-        subtitle = session?.profile?.displayEndpoint,
+        subtitle = session?.serverName,
         modifier = modifier,
     ) {
         Column(
@@ -168,11 +169,31 @@ fun SettingsScreen(
                                             .background(palette.statusSuccess),
                                     )
                                     Text(
-                                        text = active.profile.displayEndpoint,
+                                        text = if (revealEndpoints) active.profile.displayEndpoint else "••••••••••••",
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
+                                    Surface(
+                                        onClick = { revealEndpoints = !revealEndpoints },
+                                        shape = CircleShape,
+                                        color = androidx.compose.ui.graphics.Color.Transparent,
+                                        modifier = Modifier.size(26.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (revealEndpoints) {
+                                                    DsmgrIcons.VisibilityOff
+                                                } else {
+                                                    DsmgrIcons.Visibility
+                                                },
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = s.settingsAccountSsl(active.profile.username, active.profile.sslPolicy.name),
@@ -274,8 +295,9 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
+                                    val maskedEndpoint = if (revealEndpoints) profile.displayEndpoint else "••••••••••••"
                                     Text(
-                                        text = "${profile.displayEndpoint} · ${profile.username}",
+                                        text = "$maskedEndpoint · ${profile.username}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -556,7 +578,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showLogoutConfirm = false },
             title = { Text(s.settingsLogout) },
-            text = { Text(session?.profile?.displayEndpoint.orEmpty()) },
+            text = { Text(session?.serverName.orEmpty()) },
             confirmButton = {
                 TextButton(
                     onClick = {

@@ -55,6 +55,7 @@ data class DsmInfoDataDto(
     @SerialName("temperature_warn")
     val temperatureWarn: Boolean = false,
     val uptime: Long = 0,
+    val hostname: String? = null,
 )
 
 @Serializable
