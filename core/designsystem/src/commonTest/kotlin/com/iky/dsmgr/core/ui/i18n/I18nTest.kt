@@ -12,8 +12,13 @@ class I18nTest {
     fun resolvesSystemLanguageTagsAccurately() {
         assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-CN"))
         assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh_Hans_SG"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-HK"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-TW"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-MO"))
+        assertEquals(AppLanguage.ZH_HANS, resolveLanguageTag("zh-Hans-HK@calendar=gregorian"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-TW"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-Hant-HK"))
+        assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh-Hant-CN"))
         assertEquals(AppLanguage.ZH_HANT, resolveLanguageTag("zh_MO"))
         assertEquals(AppLanguage.EN, resolveLanguageTag("en-US"))
         assertEquals(AppLanguage.ES, resolveLanguageTag("es-ES"))
