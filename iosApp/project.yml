@@ -32,6 +32,7 @@ targets:
           - "$(inherited)"
           - "-framework"
           - "ComposeApp"
+          - "-lsqlite3"
       configs:
         Debug:
           FRAMEWORK_SEARCH_PATHS:
