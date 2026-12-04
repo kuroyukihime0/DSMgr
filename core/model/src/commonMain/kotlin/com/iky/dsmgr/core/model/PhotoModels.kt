@@ -82,6 +82,8 @@ data class PhotoDetailInfo(
     val timeEpochSec: Long = 0L,
     val width: Int = 0,
     val height: Int = 0,
+    val unitId: Long = id,
+    val cacheKey: String = "",
     val orientation: Int? = null,
     val description: String = "",
     val rating: Int = 0,
