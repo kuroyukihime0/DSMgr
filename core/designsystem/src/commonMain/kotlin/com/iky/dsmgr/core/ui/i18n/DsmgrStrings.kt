@@ -342,6 +342,25 @@ interface DsmgrStrings {
     val dockerSearchPlaceholder: String
     val dockerActionForceStop: String
     val dockerActionDelete: String
+    val dockerOpenTerminal: String
+    fun dockerTerminalEntryTitle(name: String): String
+    val dockerTerminalEntryHint: String
+    val dockerTerminalDefaultEntry: String
+    val dockerTerminalCommandLabel: String
+    val dockerTerminalCommandPlaceholder: String
+    val dockerTerminalConnect: String
+    val dockerTerminalConnecting: String
+    val dockerTerminalConnected: String
+    val dockerTerminalExited: String
+    val dockerTerminalDetached: String
+    val dockerTerminalClosed: String
+    val dockerTerminalClear: String
+    val dockerTerminalReconnect: String
+    val dockerTerminalInputPlaceholder: String
+    val dockerTerminalSend: String
+    val dockerTerminalOccupiedTitle: String
+    val dockerTerminalOccupiedMessage: String
+    val dockerTerminalForceAttach: String
     val dockerDeleteConfirm: (String) -> String
     val dockerProjectBuildStart: String
     val dockerProjectClean: String

@@ -51,6 +51,8 @@ class SynologyApiClient(
     initialRegistry: ApiRegistry = ApiRegistry(),
 ) {
     private val normalizedBaseUrl: String = baseUrl.trimEnd('/')
+    val originUrl: String get() = normalizedBaseUrl
+    internal val rawHttpClient: HttpClient get() = httpClient
 
     @Volatile
     var registry: ApiRegistry = initialRegistry

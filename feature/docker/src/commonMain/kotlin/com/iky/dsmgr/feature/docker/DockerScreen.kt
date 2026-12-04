@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +61,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
+import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.YamlVisualTransformation
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -93,6 +96,7 @@ private data class PendingConfirm(
 fun DockerScreen(
     modifier: Modifier = Modifier,
     containerRepository: ContainerRepository = koinInject(),
+    backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val s = strings
     val palette = dsmgrColors
@@ -134,6 +138,15 @@ fun DockerScreen(
 
     // Confirmation dialog for destructive actions (delete, force stop, clean)
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
+
+    // Interactive container terminal
+    var terminalEntryTarget by remember { mutableStateOf<String?>(null) }
+    var lastTerminalCommand by rememberSaveable { mutableStateOf("/bin/sh") }
+    var activeTerminal by remember { mutableStateOf<Pair<String, String?>?>(null) }
+
+    backHandler(activeTerminal != null) {
+        activeTerminal = null
+    }
 
     suspend fun reload(tab: DockerTab = activeTab) {
         val seq = ++reloadSeq
@@ -426,6 +439,7 @@ fun DockerScreen(
                                             }
                                         },
                                         onRestart = { runBusyAction(container.name, s.dockerActionRestart) { containerRepository.restart(container.name) } },
+                                        onOpenTerminal = { terminalEntryTarget = container.name },
                                         onViewLogs = { scope.launch { loadLogs(container.name) } },
                                         onViewDetail = { scope.launch { loadDetail(container.name) } },
                                         onDelete = {
@@ -865,6 +879,32 @@ fun DockerScreen(
             },
         )
     }
+
+    terminalEntryTarget?.let { targetName ->
+        ContainerTerminalEntryDialog(
+            containerName = targetName,
+            initialCommand = lastTerminalCommand,
+            s = s,
+            onDismiss = { terminalEntryTarget = null },
+            onConnect = { cmd ->
+                lastTerminalCommand = cmd.orEmpty()
+                terminalEntryTarget = null
+                activeTerminal = targetName to cmd
+            },
+        )
+    }
+
+    activeTerminal?.let { (targetName, entryCmd) ->
+        FullScreenOverlay {
+            ContainerTerminalOverlay(
+                containerName = targetName,
+                entryCommand = entryCmd,
+                containerRepository = containerRepository,
+                s = s,
+                onDismiss = { activeTerminal = null },
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -877,6 +917,7 @@ private fun ContainerCard(
     onStop: () -> Unit,
     onForceStop: () -> Unit,
     onRestart: () -> Unit,
+    onOpenTerminal: () -> Unit,
     onViewLogs: () -> Unit,
     onViewDetail: () -> Unit,
     onDelete: () -> Unit,
@@ -953,74 +994,114 @@ private fun ContainerCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    var menuExpanded by remember { mutableStateOf(false) }
-                    if (container.isRunning) {
-                        IconButton(onClick = onStop) {
-                            Icon(DsmgrIcons.Stop, contentDescription = s.dockerActionStop)
-                        }
-                        IconButton(onClick = onRestart) {
-                            Icon(DsmgrIcons.Refresh, contentDescription = s.dockerActionRestart)
-                        }
-                    } else {
-                        IconButton(onClick = onStart) {
-                            Icon(DsmgrIcons.Play, contentDescription = s.dockerActionStart)
-                        }
-                    }
-                    IconButton(onClick = onViewLogs) {
-                        Icon(DsmgrIcons.Terminal, contentDescription = s.dockerViewLogs)
-                    }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(DsmgrIcons.MoreVert, contentDescription = null)
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
+                if (container.isRunning && !isBusy) {
+                    Surface(
+                        onClick = onOpenTerminal,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            if (container.isRunning) {
+                            Icon(
+                                imageVector = DsmgrIcons.Terminal,
+                                contentDescription = s.dockerOpenTerminal,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = s.dockerOpenTerminal,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        var menuExpanded by remember { mutableStateOf(false) }
+                        if (container.isRunning) {
+                            IconButton(onClick = onStop) {
+                                Icon(DsmgrIcons.Stop, contentDescription = s.dockerActionStop)
+                            }
+                            IconButton(onClick = onRestart) {
+                                Icon(DsmgrIcons.Refresh, contentDescription = s.dockerActionRestart)
+                            }
+                        } else {
+                            IconButton(onClick = onStart) {
+                                Icon(DsmgrIcons.Play, contentDescription = s.dockerActionStart)
+                            }
+                        }
+                        IconButton(onClick = onViewLogs) {
+                            Icon(DsmgrIcons.File, contentDescription = s.dockerViewLogs)
+                        }
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(DsmgrIcons.MoreVert, contentDescription = null)
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
+                                if (container.isRunning) {
+                                    DropdownMenuItem(
+                                        text = { Text(s.dockerOpenTerminal) },
+                                        leadingIcon = { Icon(DsmgrIcons.Terminal, contentDescription = null) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onOpenTerminal()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.dockerActionForceStop) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = DsmgrIcons.Bolt,
+                                                contentDescription = null,
+                                                tint = palette.statusWarning,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onForceStop()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
-                                    text = { Text(s.dockerActionForceStop) },
+                                    text = { Text(s.dockerDetailTitle(container.name)) },
+                                    leadingIcon = { Icon(DsmgrIcons.Info, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onViewDetail()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.dockerActionDelete, color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = DsmgrIcons.Bolt,
+                                            imageVector = DsmgrIcons.Delete,
                                             contentDescription = null,
-                                            tint = palette.statusWarning,
+                                            tint = MaterialTheme.colorScheme.error,
                                         )
                                     },
                                     onClick = {
                                         menuExpanded = false
-                                        onForceStop()
+                                        onDelete()
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(s.dockerDetailTitle(container.name)) },
-                                leadingIcon = { Icon(DsmgrIcons.Info, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onViewDetail()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(s.dockerActionDelete, color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = DsmgrIcons.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDelete()
-                                },
-                            )
                         }
                     }
                 }
