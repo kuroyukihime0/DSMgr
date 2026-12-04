@@ -4,6 +4,15 @@
 
 ---
 
+## [v1.4.1] - 2026-12-04
+
+### 优化与修复
+- **Android / iOS 安装包大幅瘦身（APK 体积减少 ~7 MB）**：
+  - 将 Android 与 iOS 端的本地 SQLite 驱动由 `sqlite-bundled` 切换为系统原生驱动（`AndroidSQLiteDriver` / `NativeSQLiteDriver`），移除 APK 中 4 个 ABI 共 7.52 MB 的 `libsqliteJni.so` 动态库，仅 Desktop JVM 保留 `BundledSQLiteDriver`；
+  - 将会话存储 SQL 的 `ON CONFLICT ... DO UPDATE` 改为标准的 `INSERT OR REPLACE` 与事务内 `INSERT OR IGNORE + UPDATE`，全面兼容 Android 8/9（SQLite 3.19+）及现有会话数据库。
+
+---
+
 ## [v1.4.0] - 2026-12-04
 
 ### 新增功能
