@@ -395,7 +395,10 @@ internal fun PhotoFullScreenViewer(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(contentAlignment = Alignment.CenterStart) {
+                            Box(
+                                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
                                 if (!currentItem.isVideo) {
                                     when {
                                         isOriginalLoaded -> {
@@ -421,6 +424,7 @@ internal fun PhotoFullScreenViewer(
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = if (isAppDark) Color.White else Color(0xFF166534),
                                                         maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
                                             }
@@ -480,6 +484,7 @@ internal fun PhotoFullScreenViewer(
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = chromeInk,
                                                         maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 }
                                             }

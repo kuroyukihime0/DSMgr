@@ -129,6 +129,8 @@ fun DockerScreen(
 
     // Compose dialogs
     var showCreateProjectDialog by remember { mutableStateOf(false) }
+    var isCreatingProject by remember { mutableStateOf(false) }
+    var isPullingImage by remember { mutableStateOf(false) }
     var editingProject by remember { mutableStateOf<DockerProject?>(null) }
     var editingYaml by remember { mutableStateOf("") }
     var isLoadingYaml by remember { mutableStateOf(false) }
@@ -291,33 +293,51 @@ fun DockerScreen(
             if (activeTab == DockerTab.PROJECTS) {
                 Surface(
                     onClick = { showCreateProjectDialog = true },
+                    enabled = !isCreatingProject,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(38.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = DsmgrIcons.Add,
-                            contentDescription = s.dockerProjectCreate,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        if (isCreatingProject) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = DsmgrIcons.Add,
+                                contentDescription = s.dockerProjectCreate,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             } else if (activeTab == DockerTab.IMAGES) {
                 Surface(
                     onClick = { showPullImageDialog = true },
+                    enabled = !isPullingImage,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(38.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = DsmgrIcons.Download,
-                            contentDescription = s.dockerImagePull,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        if (isPullingImage) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = DsmgrIcons.Download,
+                                contentDescription = s.dockerImagePull,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -570,8 +590,8 @@ fun DockerScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 itemsIndexed(filteredImages, key = { idx, it -> "${it.repository}:${it.tags.joinToString(",")}:${it.id}_$idx" }) { _, image ->
-                                    val firstTag = image.tags.firstOrNull() ?: "latest"
-                                    val busyKey = "${image.repository}:$firstTag"
+                                    val firstTag = image.tags.firstOrNull()?.takeIf { it.isNotBlank() && it != "<none>" }
+                                    val busyKey = if (firstTag != null) "${image.repository}:$firstTag" else image.id.ifBlank { image.repository }
                                     DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                         Row(
                                             modifier = Modifier
@@ -591,14 +611,14 @@ fun DockerScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    text = "${image.tags.joinToString(", ")}  ·  ${formatImageSize(image.sizeBytes)}",
+                                                    text = "${image.tags.joinToString(", ").ifBlank { "<none>" }}  ·  ${formatImageSize(image.sizeBytes)}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
                                             if (busyKey in busyKeys) {
                                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                            } else {
+                                            } else if (firstTag != null) {
                                                 IconButton(
                                                     onClick = {
                                                         pendingConfirm = PendingConfirm(
@@ -661,7 +681,10 @@ fun DockerScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { scope.launch { loadLogs(target) } }) {
+                TextButton(
+                    enabled = !isLoadingLogs,
+                    onClick = { scope.launch { loadLogs(target) } },
+                ) {
                     Text(s.dockerRefreshLogs)
                 }
             },
@@ -813,11 +836,21 @@ fun DockerScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = newName.isNotBlank() && newPath.isNotBlank() && newYaml.isNotBlank(),
+                    enabled = !isCreatingProject && newName.isNotBlank() && newPath.isNotBlank() && newYaml.isNotBlank(),
                     onClick = {
+                        val trimmedName = newName.trim()
+                        val trimmedPath = newPath.trim()
                         showCreateProjectDialog = false
-                        runBusyAction(newName.trim(), s.dockerProjectCreate) {
-                            containerRepository.createProject(newName, newPath, newYaml)
+                        scope.launch {
+                            isCreatingProject = true
+                            try {
+                                when (val res = containerRepository.createProject(trimmedName, trimmedPath, newYaml)) {
+                                    is DsmResult.Success -> reload(DockerTab.PROJECTS)
+                                    is DsmResult.Failure -> errorText = s.dockerActionFailed(s.dockerProjectCreate, trimmedName, s.errorMessage(res.error))
+                                }
+                            } finally {
+                                isCreatingProject = false
+                            }
                         }
                     },
                 ) {
@@ -849,7 +882,7 @@ fun DockerScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = imageSpec.isNotBlank(),
+                    enabled = !isPullingImage && imageSpec.isNotBlank(),
                     onClick = {
                         val trimmed = imageSpec.trim()
                         val lastColon = trimmed.lastIndexOf(':')
@@ -860,8 +893,16 @@ fun DockerScreen(
                             trimmed to "latest"
                         }
                         showPullImageDialog = false
-                        runBusyAction(trimmed, s.dockerImagePull) {
-                            containerRepository.pullImage(repo, tag)
+                        scope.launch {
+                            isPullingImage = true
+                            try {
+                                when (val res = containerRepository.pullImage(repo, tag)) {
+                                    is DsmResult.Success -> reload(DockerTab.IMAGES)
+                                    is DsmResult.Failure -> errorText = s.dockerActionFailed(s.dockerImagePull, trimmed, s.errorMessage(res.error))
+                                }
+                            } finally {
+                                isPullingImage = false
+                            }
                         }
                     },
                 ) {

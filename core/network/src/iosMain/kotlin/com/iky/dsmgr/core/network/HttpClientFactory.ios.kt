@@ -48,7 +48,8 @@ actual fun createPlatformHttpClient(
                     val serverTrust = challenge.protectionSpace.serverTrust
                     if (serverTrust != null) {
                         val trusted = when {
-                            sslPolicy == SslPolicy.TRUST_ALL || normalizedPin == null -> true
+                            sslPolicy == SslPolicy.TRUST_ALL -> true
+                            normalizedPin == null -> false
                             else -> verifyLeafCertSha256(serverTrust, normalizedPin)
                         }
                         if (trusted) {

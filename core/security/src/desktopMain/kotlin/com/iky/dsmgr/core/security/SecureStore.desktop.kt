@@ -103,8 +103,11 @@ private class DesktopAesKeyValueStore : KeyValueStore {
 
     private fun writeTextAtomically(target: File, content: String) {
         val tmpFile = File(target.parentFile, "${target.name}.tmp")
-        tmpFile.writeText(content)
+        if (!tmpFile.exists()) {
+            tmpFile.createNewFile()
+        }
         restrictFilePermissions(tmpFile)
+        tmpFile.writeText(content)
         try {
             Files.move(
                 tmpFile.toPath(),

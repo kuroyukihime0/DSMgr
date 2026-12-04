@@ -294,7 +294,7 @@ fun DashboardScreen(
                                     val endpointDisplay = if (revealEndpoint) {
                                         active.profile.displayEndpoint
                                     } else {
-                                        "••••••••••••"
+                                        "********"
                                     }
                                     Text(
                                         text = "$endpointDisplay  ·  ${s.commonUser}: ${active.profile.username}",
@@ -512,7 +512,13 @@ fun DashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(s.dashCpuMemTrend, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = s.dashCpuMemTrend,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
                             val cpuNow = snapshot?.utilization?.cpuTotalPercent ?: 0
                             val memNow = snapshot?.utilization?.memoryUsagePercent ?: 0
                             Text(
@@ -541,7 +547,13 @@ fun DashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(s.dashNetworkThroughput, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = s.dashNetworkThroughput,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
                             val rxNow = snapshot?.utilization?.networkRxBytesPerSec ?: 0L
                             val txNow = snapshot?.utilization?.networkTxBytesPerSec ?: 0L
                             Text(
@@ -733,7 +745,13 @@ private fun ConnectionsCard(connections: List<ConnectedUser>, s: DsmgrStrings) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("${user.username} (${user.protocol})", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "${user.username} (${user.protocol})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
                     Text(
                         user.ipAddress,
                         style = MaterialTheme.typography.bodySmall,
@@ -756,7 +774,13 @@ private fun MetricProgressRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,

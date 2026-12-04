@@ -108,6 +108,7 @@ fun PhotosScreen(
     var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
+    var nextOffset by remember { mutableStateOf(0) }
 
     var isLoading by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
@@ -191,6 +192,7 @@ fun PhotosScreen(
             items = emptyList()
             folders = emptyList()
             hasMore = false
+            nextOffset = 0
             errorText = null
         }
         try {
@@ -239,10 +241,12 @@ fun PhotosScreen(
                             when (itemsRes) {
                                 is DsmResult.Success -> {
                                     items = itemsRes.data.distinctBy { it.id }
+                                    nextOffset = itemsRes.data.size
                                     hasMore = itemsRes.data.size >= PAGE_SIZE
                                 }
                                 is DsmResult.Failure -> {
                                     items = emptyList()
+                                    nextOffset = 0
                                     hasMore = false
                                     if (parentId != null && errorText == null) {
                                         errorText = mapError(itemsRes.error)
@@ -263,6 +267,7 @@ fun PhotosScreen(
                         is DsmResult.Success -> if (seq == reloadSeq) {
                             folders = emptyList()
                             items = res.data.distinctBy { it.id }
+                            nextOffset = res.data.size
                             hasMore = res.data.size >= PAGE_SIZE
                             errorText = null
                         }
@@ -294,7 +299,7 @@ fun PhotosScreen(
                     space = space,
                     albumId = albumId,
                     folderId = folderId,
-                    offset = items.size,
+                    offset = nextOffset,
                     limit = PAGE_SIZE,
                 )
             ) {
@@ -302,7 +307,8 @@ fun PhotosScreen(
                     val existingIds = items.map { it.id }.toSet()
                     val appended = res.data.distinctBy { it.id }.filter { it.id !in existingIds }
                     items = items + appended
-                    hasMore = res.data.size >= PAGE_SIZE
+                    nextOffset += res.data.size
+                    hasMore = res.data.size >= PAGE_SIZE && appended.isNotEmpty()
                 }
                 is DsmResult.Failure -> if (seq == reloadSeq) {
                     errorText = s.errorMessage(res.error)

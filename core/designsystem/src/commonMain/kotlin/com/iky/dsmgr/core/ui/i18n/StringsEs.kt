@@ -381,7 +381,7 @@ object StringsEs : DsmgrStrings {
     override val agentShortLabel = "IA Ops"
     override val agentTitle = "Asistente IA de NAS"
     override val agentWelcomeTitle = "Asistente IA DSMgr"
-    override val agentWelcomeSubtitle = "33 herramientas NAS integradas: salud de discos/SMART, Docker/Compose, shell de contenedores, archivos, paquetes, registros, tareas, VMM y descargas"
+    override val agentWelcomeSubtitle = "34 herramientas NAS integradas: salud de discos/SMART, espera programada, Docker/Compose, shell de contenedores, archivos, paquetes, registros, tareas, VMM y descargas"
     override val agentOpsCardSubtitle = "Inspecciona tu NAS, analiza logs de contenedores, despliega Compose y ejecuta shells controlados"
     override val agentNotConfiguredHint = "Sin configurar · Toca Modelo para ajustar"
     override val agentConfigureBtn = "Configurar modelo IA (DeepSeek / OpenAI / Gemini / Ollama)"
@@ -449,6 +449,20 @@ object StringsEs : DsmgrStrings {
         "Mostrar $step filas más ($rem restantes / $total total)"
     }
     override val agentMarkdownCollapseRows: (Int) -> String = { "Contraer tabla ($it filas)" }
+    override val agentStatsTitle = "Detalles de la sesión"
+    override val agentStatsSourceApi = "Uso API"
+    override val agentStatsSourceEst = "Estimado"
+    override val agentStatsContextLabel = "Ventana de contexto"
+    override val agentStatsRoundsLabel = "Rondas de solicitud"
+    override val agentStatsLastTokenLabel = "Último turno"
+    override val agentStatsTotalTokenLabel = "Tokens totales"
+    override val agentStatsInOutFormat: (String, String) -> String = { i, o -> "Ent $i · Sal $o" }
+    override val agentStatsCacheRateLabel = "Tasa de caché"
+    override val agentStatsCacheDetail: (String, String) -> String = { pct, cached -> "$pct ($cached en caché)" }
+    override val agentStatsToolsLabel: (Int) -> String = { "Herramientas usadas ($it)" }
+    override val agentStatsToolsEmpty = "Sin herramientas usadas aún"
+    override val agentSpeedStreaming: (String) -> String = { "En vivo · $it tok/s" }
+    override val agentSpeedLast: (String) -> String = { "Última vel. · $it tok/s" }
     override val dockerAskAi = "Diagnóstico IA"
     override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
         "Diagnostica el contenedor $name (imagen $image, estado $status), revisa sus logs recientes y sugiere soluciones."

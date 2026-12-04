@@ -74,6 +74,8 @@ fun DownloadStationScreen(
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
     var filter by remember { mutableStateOf(DownloadFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
+    var isUnsupported by remember { mutableStateOf(false) }
+    var reloadSeq by remember { mutableStateOf(0) }
     var isCreating by remember { mutableStateOf(false) }
     var busyTaskIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -82,14 +84,19 @@ fun DownloadStationScreen(
     var deletingTask by remember { mutableStateOf<DownloadTask?>(null) }
 
     suspend fun reload() {
+        val seq = ++reloadSeq
         isLoading = true
         try {
             when (val result = repository.listTasks()) {
-                is DsmResult.Success -> {
+                is DsmResult.Success -> if (seq == reloadSeq) {
                     tasks = result.data
+                    isUnsupported = false
                     errorText = null
                 }
-                is DsmResult.Failure -> {
+                is DsmResult.Failure -> if (seq == reloadSeq) {
+                    if (result.error is DsmError.ApiUnsupported) {
+                        isUnsupported = true
+                    }
                     errorText = when (result.error) {
                         is DsmError.ApiUnsupported -> s.dlUnsupported
                         else -> s.dlLoadFailed(s.errorMessage(result.error))
@@ -97,13 +104,15 @@ fun DownloadStationScreen(
                 }
             }
         } finally {
-            isLoading = false
+            if (seq == reloadSeq) {
+                isLoading = false
+            }
         }
     }
 
     LaunchedEffect(Unit) {
         while (isActive) {
-            if (!isLoading) reload()
+            if (!isLoading && !isUnsupported) reload()
             delay(5_000L)
         }
     }

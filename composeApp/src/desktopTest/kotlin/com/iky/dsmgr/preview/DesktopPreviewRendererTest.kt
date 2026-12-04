@@ -29,6 +29,7 @@ import com.iky.dsmgr.core.data.agent.DsmAgentService
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
+import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentSessionSummary
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
@@ -588,6 +589,7 @@ private class MockAgentService : DsmAgentService {
         ),
     )
     override val isBusy: StateFlow<Boolean> = MutableStateFlow(false)
+    override val isStreaming: StateFlow<Boolean> = MutableStateFlow(false)
     override val sessions: StateFlow<List<AgentSessionSummary>> = MutableStateFlow(
         listOf(
             AgentSessionSummary("s1", "NAS 存储与容器健康巡检", 1764500000L, 2, 14_200, isActive = true),
@@ -597,6 +599,20 @@ private class MockAgentService : DsmAgentService {
     override val activeSessionId: StateFlow<String?> = MutableStateFlow("s1")
     override val contextUsage: StateFlow<AgentContextUsage> = MutableStateFlow(
         AgentContextUsage(estimatedTokens = 14_200, contextWindowTokens = 272_000, compactionCount = 0),
+    )
+    override val sessionStats: StateFlow<AgentSessionStats> = MutableStateFlow(
+        AgentSessionStats(
+            requestRounds = 2,
+            lastInputTokens = 8_400,
+            lastOutputTokens = 520,
+            lastCachedTokens = 5_200,
+            totalInputTokens = 14_200L,
+            totalOutputTokens = 890L,
+            totalCachedTokens = 8_600L,
+            usageReportedByApi = true,
+            lastTokensPerSecond = 68.4f,
+            toolCallCounts = mapOf("get_storage_health" to 1, "list_containers" to 1),
+        ),
     )
     override fun sendMessage(userPrompt: String) = Unit
     override fun approveToolCall(callId: String, approved: Boolean) = Unit

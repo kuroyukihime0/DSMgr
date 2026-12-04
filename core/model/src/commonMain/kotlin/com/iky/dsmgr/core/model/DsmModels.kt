@@ -24,7 +24,11 @@ data class NasProfile(
     val quickConnectId: String? = null,
 ) {
     val baseUrl: String
-        get() = "${if (useHttps) "https" else "http"}://$host:$port"
+        get() {
+            val trimmed = host.trim()
+            val formattedHost = if (trimmed.contains(":") && !trimmed.startsWith("[")) "[$trimmed]" else trimmed
+            return "${if (useHttps) "https" else "http"}://$formattedHost:$port"
+        }
 
     val displayEndpoint: String
         get() = quickConnectId?.takeIf { it.isNotBlank() }?.let { "QuickConnect: $it" } ?: baseUrl

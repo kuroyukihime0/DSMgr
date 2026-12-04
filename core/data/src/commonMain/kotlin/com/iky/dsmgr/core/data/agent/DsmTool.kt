@@ -8,6 +8,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
@@ -125,8 +126,16 @@ internal fun JsonObject.str(key: String): String =
 internal fun JsonObject.intOr(key: String, default: Int): Int =
     (this[key] as? JsonPrimitive)?.intOrNull ?: default
 
-internal fun JsonObject.intOrNull(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.intOrNull
+internal fun JsonObject.intOrNull(key: String): Int? {
+    val prim = this[key] as? JsonPrimitive ?: return null
+    prim.intOrNull?.let { return it }
+    val dbl = prim.doubleOrNull ?: return null
+    return if (dbl.isFinite() && dbl % 1.0 == 0.0 && dbl in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) {
+        dbl.toInt()
+    } else {
+        null
+    }
+}
 
 internal fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
