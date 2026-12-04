@@ -1,8 +1,8 @@
 package com.iky.dsmgr.core.data.agent
 
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.iky.dsmgr.core.data.ioDispatcher
 import com.iky.dsmgr.core.data.resolvePrivateDataFilePath
@@ -52,15 +52,15 @@ internal data class PersistedAgentIndex(
 
 /**
  * SQLite-backed multi-session store (unlimited history per NAS + cross-session search).
- * Uses AndroidX BundledSQLiteDriver across Android, iOS, and Desktop with WAL + FK cascade.
+ * Uses system SQLite on Android/iOS and BundledSQLiteDriver on Desktop JVM, with WAL + FK cascade.
  */
 internal class AgentSessionStore(
     private val dbPathProvider: () -> String = {
         resolvePrivateDataFilePath("agent_sessions/agent_sessions.db")
     },
+    private val driver: SQLiteDriver = createPlatformSqliteDriver(),
 ) {
     private val dbMutex = Mutex()
-    private val driver = BundledSQLiteDriver()
     private var connection: SQLiteConnection? = null
 
     private fun requireConnectionLocked(): SQLiteConnection {
@@ -194,9 +194,8 @@ internal class AgentSessionStore(
                 val conn = requireConnectionLocked()
                 conn.prepare(
                     """
-                    INSERT INTO agent_namespace_state(namespace_key, active_session_id)
+                    INSERT OR REPLACE INTO agent_namespace_state(namespace_key, active_session_id)
                     VALUES (?, ?)
-                    ON CONFLICT(namespace_key) DO UPDATE SET active_session_id = excluded.active_session_id
                     """.trimIndent(),
                 ).useStmt { stmt ->
                     stmt.bindText(1, namespaceKey)
@@ -301,20 +300,13 @@ internal class AgentSessionStore(
 
                 conn.execSQL("BEGIN IMMEDIATE;")
                 try {
+                    val effectiveTokens = if (msgCount == 0) 0L else estimatedTokens.toLong()
                     conn.prepare(
                         """
-                        INSERT INTO agent_sessions(
+                        INSERT OR IGNORE INTO agent_sessions(
                             id, namespace_key, title, created_at, updated_at,
                             compaction_count, message_count, estimated_tokens, llm_history_json, stats_json
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(id) DO UPDATE SET
-                            title = excluded.title,
-                            updated_at = excluded.updated_at,
-                            compaction_count = excluded.compaction_count,
-                            message_count = excluded.message_count,
-                            estimated_tokens = excluded.estimated_tokens,
-                            llm_history_json = excluded.llm_history_json,
-                            stats_json = excluded.stats_json
                         """.trimIndent(),
                     ).useStmt { stmt ->
                         stmt.bindText(1, clean.id)
@@ -324,9 +316,27 @@ internal class AgentSessionStore(
                         stmt.bindLong(5, clean.updatedAtEpochMs)
                         stmt.bindLong(6, clean.compactionCount.toLong())
                         stmt.bindLong(7, msgCount.toLong())
-                        stmt.bindLong(8, if (msgCount == 0) 0L else estimatedTokens.toLong())
+                        stmt.bindLong(8, effectiveTokens)
                         stmt.bindText(9, historyJson)
                         stmt.bindText(10, statsJson)
+                        stmt.step()
+                    }
+                    conn.prepare(
+                        """
+                        UPDATE agent_sessions
+                        SET title = ?, updated_at = ?, compaction_count = ?,
+                            message_count = ?, estimated_tokens = ?, llm_history_json = ?, stats_json = ?
+                        WHERE id = ?
+                        """.trimIndent(),
+                    ).useStmt { stmt ->
+                        stmt.bindText(1, clean.title)
+                        stmt.bindLong(2, clean.updatedAtEpochMs)
+                        stmt.bindLong(3, clean.compactionCount.toLong())
+                        stmt.bindLong(4, msgCount.toLong())
+                        stmt.bindLong(5, effectiveTokens)
+                        stmt.bindText(6, historyJson)
+                        stmt.bindText(7, statsJson)
+                        stmt.bindText(8, clean.id)
                         stmt.step()
                     }
 
@@ -373,9 +383,8 @@ internal class AgentSessionStore(
                     if (markAsActive) {
                         conn.prepare(
                             """
-                            INSERT INTO agent_namespace_state(namespace_key, active_session_id)
+                            INSERT OR REPLACE INTO agent_namespace_state(namespace_key, active_session_id)
                             VALUES (?, ?)
-                            ON CONFLICT(namespace_key) DO UPDATE SET active_session_id = excluded.active_session_id
                             """.trimIndent(),
                         ).useStmt { stmt ->
                             stmt.bindText(1, namespaceKey)

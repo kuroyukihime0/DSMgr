@@ -58,10 +58,19 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.ktor.client.core)
-            implementation(libs.androidx.sqlite.bundled)
+            implementation(libs.androidx.sqlite)
         }
         androidMain.dependencies {
             implementation(libs.androidx.core.ktx)
+            implementation(libs.androidx.sqlite.framework)
+        }
+        iosMain.dependencies {
+            implementation(libs.androidx.sqlite.framework)
+        }
+        val desktopMain by getting {
+            dependencies {
+                implementation(libs.androidx.sqlite.bundled)
+            }
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
