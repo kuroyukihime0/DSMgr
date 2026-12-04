@@ -73,6 +73,7 @@ import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -96,6 +97,8 @@ fun AuthScreen(
     val defaultProfileId by preferencesRepository.defaultProfileId.collectAsState()
     val sessionExpiredMessage by authRepository.sessionExpiredMessage.collectAsState()
     var autoConnectingName by remember { mutableStateOf<String?>(null) }
+    var autoConnectCancelled by remember { mutableStateOf(false) }
+    var autoConnectJob by remember { mutableStateOf<Job?>(null) }
 
     var useQuickConnect by remember { mutableStateOf(false) }
     var quickConnectId by remember { mutableStateOf("") }
@@ -119,12 +122,17 @@ fun AuthScreen(
     fun connectSavedProfile(profile: NasProfile) {
         isLoading = true
         errorMessage = null
-        scope.launch {
+        autoConnectJob?.cancel()
+        autoConnectJob = scope.launch {
             val result = authRepository.loginWithSavedProfile(profile.id)
             isLoading = false
             autoConnectingName = null
             when (result) {
-                is DsmResult.Success -> Unit
+                is DsmResult.Success -> {
+                    if (preferencesRepository.defaultProfileId.value.isNullOrBlank()) {
+                        preferencesRepository.setDefaultProfileId(result.data.profile.id)
+                    }
+                }
                 is DsmResult.Failure -> {
                     if (!profile.quickConnectId.isNullOrBlank()) {
                         useQuickConnect = true
@@ -147,8 +155,8 @@ fun AuthScreen(
         }
     }
 
-    LaunchedEffect(autoConnectDefault, defaultProfileId, savedProfiles) {
-        if (autoConnectDefault && !isLoading) {
+    LaunchedEffect(autoConnectDefault, autoConnectCancelled, defaultProfileId, savedProfiles) {
+        if (autoConnectDefault && !autoConnectCancelled && !isLoading) {
             val targetId = defaultProfileId
             if (targetId == null) {
                 onAutoConnectAttempted()
@@ -227,7 +235,11 @@ fun AuthScreen(
             )
             isLoading = false
             when (result) {
-                is DsmResult.Success -> Unit
+                is DsmResult.Success -> {
+                    if (preferencesRepository.defaultProfileId.value.isNullOrBlank()) {
+                        preferencesRepository.setDefaultProfileId(result.data.profile.id)
+                    }
+                }
                 is DsmResult.Failure -> {
                     if (result.error is DsmError.TwoFactorRequired) {
                         requireOtp = true
@@ -236,6 +248,82 @@ fun AuthScreen(
                 }
             }
         }
+    }
+
+    val pendingAutoTarget = if (autoConnectDefault && !autoConnectCancelled && defaultProfileId != null) {
+        savedProfiles.firstOrNull { it.id == defaultProfileId }
+    } else {
+        null
+    }
+    val autoConnectDisplayName = autoConnectingName ?: pendingAutoTarget?.name
+    val showAutoConnectSplash = !autoConnectCancelled && ((autoConnectingName != null && isLoading) || pendingAutoTarget != null)
+
+    if (showAutoConnectSplash) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            palette.headerTint,
+                            palette.headerTint.copy(alpha = 0.85f),
+                            palette.sheetCanvas,
+                        ),
+                    ),
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.widthIn(max = 360.dp),
+            ) {
+                DsmgrBrandMark(
+                    size = 84.dp,
+                    modifier = Modifier.shadow(
+                        elevation = 16.dp,
+                        shape = RoundedCornerShape(22.dp),
+                        ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                    ),
+                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "DSMgr",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.headerTitle,
+                    )
+                    Text(
+                        text = s.authAutoConnecting(autoConnectDisplayName.orEmpty()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.headerSubtitle,
+                    )
+                }
+                CircularProgressIndicator(
+                    modifier = Modifier.size(30.dp),
+                    strokeWidth = 3.dp,
+                )
+                TextButton(
+                    onClick = {
+                        autoConnectCancelled = true
+                        autoConnectJob?.cancel()
+                        autoConnectJob = null
+                        autoConnectingName = null
+                        isLoading = false
+                        onAutoConnectAttempted()
+                    },
+                ) {
+                    Text(s.commonCancel)
+                }
+            }
+        }
+        return
     }
 
     val fieldShape = RoundedCornerShape(14.dp)
@@ -310,25 +398,6 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    if (autoConnectingName != null && isLoading) {
-                        DsmgrCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Text(
-                                    text = s.authAutoConnecting(autoConnectingName.orEmpty()),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-                    }
-
                     if (savedProfiles.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DsmgrSectionLabel(s.authSavedNodes)

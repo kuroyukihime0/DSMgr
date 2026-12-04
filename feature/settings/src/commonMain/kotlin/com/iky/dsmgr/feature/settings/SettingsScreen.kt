@@ -1,6 +1,7 @@
 package com.iky.dsmgr.feature.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +23,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -46,7 +49,9 @@ import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.AppThemeMode
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.NasProfile
 import com.iky.dsmgr.core.model.UpdateCheckResult
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
@@ -78,6 +83,7 @@ fun SettingsScreen(
     val palette = dsmgrColors
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
     val session by authRepository.activeSession.collectAsState()
+    val savedProfiles by authRepository.savedProfiles.collectAsState()
     val themeMode by preferencesRepository.themeMode.collectAsState()
     val language by preferencesRepository.language.collectAsState()
     val autoCheckUpdates by preferencesRepository.autoCheckUpdates.collectAsState()
@@ -90,6 +96,37 @@ fun SettingsScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var switchingProfileId by remember { mutableStateOf<String?>(null) }
+    var switchErrorText by remember { mutableStateOf<String?>(null) }
+    var otpTargetProfile by remember { mutableStateOf<NasProfile?>(null) }
+    var otpInput by remember { mutableStateOf("") }
+
+    fun switchToProfile(profile: NasProfile, otpCode: String? = null) {
+        if (switchingProfileId != null) return
+        switchingProfileId = profile.id
+        switchErrorText = null
+        scope.launch {
+            try {
+                when (val res = authRepository.loginWithSavedProfile(profile.id, otpCode)) {
+                    is DsmResult.Success -> {
+                        otpTargetProfile = null
+                        otpInput = ""
+                        switchErrorText = null
+                    }
+                    is DsmResult.Failure -> {
+                        if (res.error is DsmError.TwoFactorRequired) {
+                            otpTargetProfile = profile
+                            otpInput = ""
+                        } else {
+                            switchErrorText = s.errorMessage(res.error)
+                        }
+                    }
+                }
+            } finally {
+                switchingProfileId = null
+            }
+        }
+    }
 
     DsmgrPageShell(
         title = s.settingsTitle,
@@ -163,6 +200,112 @@ fun SettingsScreen(
                                     preferencesRepository.setDefaultProfileId(if (checked) active.profile.id else null)
                                 },
                             )
+                        }
+                    }
+                }
+            }
+
+            // Saved NAS nodes switcher (switch between saved nodes in-place)
+            if (savedProfiles.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DsmgrSectionLabel(s.authSavedNodes)
+                    if (switchErrorText != null) {
+                        Text(
+                            text = switchErrorText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                        savedProfiles.forEachIndexed { idx, profile ->
+                            val isActive = profile.id == session?.profile?.id
+                            val isDefault = profile.id == defaultProfileId
+                            val isSwitching = switchingProfileId == profile.id
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    thickness = 0.6.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isActive && switchingProfileId == null) {
+                                        switchToProfile(profile)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isActive) palette.statusSuccess else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = profile.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (isDefault) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = s.authDefaultBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "${profile.displayEndpoint} · ${profile.username}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                when {
+                                    isSwitching -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    isActive -> Surface(
+                                        shape = CircleShape,
+                                        color = palette.statusSuccess.copy(alpha = 0.14f),
+                                    ) {
+                                        Text(
+                                            text = "✓",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.statusSuccess,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    else -> Icon(
+                                        imageVector = DsmgrIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -375,6 +518,38 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(bottomDockPadding))
         }
+    }
+
+    otpTargetProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (switchingProfileId == null) otpTargetProfile = null },
+            title = { Text(target.name) },
+            text = {
+                OutlinedTextField(
+                    value = otpInput,
+                    onValueChange = { otpInput = it },
+                    label = { Text(s.authOtpLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = otpInput.isNotBlank() && switchingProfileId == null,
+                    onClick = { switchToProfile(target, otpInput.trim()) },
+                ) {
+                    Text(s.commonConfirm)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = switchingProfileId == null,
+                    onClick = { otpTargetProfile = null },
+                ) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 
     if (showLogoutConfirm) {
