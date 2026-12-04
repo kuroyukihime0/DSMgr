@@ -155,7 +155,7 @@ internal fun ContainerTerminalEntryDialog(
 }
 
 @Composable
-internal fun ContainerTerminalOverlay(
+fun ContainerTerminalOverlay(
     containerName: String,
     entryCommand: String?,
     containerRepository: ContainerRepository,

@@ -377,4 +377,83 @@ object StringsEs : DsmgrStrings {
     override val photosNext = "Siguiente"
     override val photosViewOriginal = "Ver original"
     override val photosOriginalLoaded = "Original"
+
+    override val agentShortLabel = "IA Ops"
+    override val agentTitle = "Asistente IA de NAS"
+    override val agentWelcomeTitle = "Asistente IA DSMgr"
+    override val agentWelcomeSubtitle = "33 herramientas NAS integradas: salud de discos/SMART, Docker/Compose, shell de contenedores, archivos, paquetes, registros, tareas, VMM y descargas"
+    override val agentOpsCardSubtitle = "Inspecciona tu NAS, analiza logs de contenedores, despliega Compose y ejecuta shells controlados"
+    override val agentNotConfiguredHint = "Sin configurar · Toca Modelo para ajustar"
+    override val agentConfigureBtn = "Configurar modelo IA (DeepSeek / OpenAI / Gemini / Ollama)"
+    override val agentQuickPromptsTitle = "Accesos rápidos"
+    override val agentQuickPrompts = listOf(
+        "Revisar salud del NAS y discos" to "Revisa CPU, memoria, red, volúmenes y temperatura/SMART de cada disco en mi NAS y resume cualquier riesgo.",
+        "Revisar contenedores con problemas" to "Lista todos los contenedores Docker, identifica los detenidos o con mayor uso de CPU/RAM y sugiere mejoras.",
+        "Crear un proyecto Compose" to "Quiero crear un proyecto Docker Compose en /docker. Revisa primero /docker y pregúntame qué servicio desplegar.",
+        "Analizar errores en logs" to "Lista los contenedores en ejecución y revisa sus registros recientes en busca de errores.",
+    )
+    override val agentSessionsBtn = "Chats"
+    override val agentSessionsCountBtn: (Int) -> String = { "Chats($it)" }
+    override val agentModelBtn = "Modelo"
+    override val agentClearDesc = "Limpiar chat"
+    override val agentClearConfirmTitle = "Limpiar conversación"
+    override val agentClearConfirmBody = "¿Seguro que deseas borrar todos los mensajes y el contexto de esta sesión?"
+    override val agentClearConfirmAction = "Limpiar"
+    override val agentInputPlaceholder = "Escribe tu consulta NAS, ej.: revisa los logs de nginx..."
+    override val agentStopDesc = "Detener"
+    override val agentSendDesc = "Enviar"
+    override val agentWaitingApproval = "Esperando tu aprobación..."
+    override val agentThinking = "Analizando y ejecutando..."
+    override val agentRiskDangerousTitle: (String) -> String = { "Aprobación de alto riesgo · $it" }
+    override val agentRiskMutationTitle: (String) -> String = { "Confirmar cambio · $it" }
+    override val agentApproveAction = "Permitir"
+    override val agentRejectAction = "Rechazar"
+    override val agentStatusRunning = "Ejecutando"
+    override val agentStatusSucceeded = "Listo"
+    override val agentStatusRejected = "Rechazado"
+    override val agentStatusFailed = "Error"
+    override val agentStatusPending = "Pendiente"
+    override val agentConfigDialogTitle = "Configuración IA (Compatible OpenAI)"
+    override val agentConfigModelLabel = "Nombre del modelo"
+    override val agentConfigApiKeyLabel = "API Key (opcional para Ollama local)"
+    override val agentConfigContextWindowLabel = "Ventana de contexto (tokens, por defecto 272000)"
+    override val agentConfigContextWindowHint: (String, String) -> String = { compactAt, toolMax ->
+        "Compactación automática al 80% (~$compactAt); límite por herramienta 50% (~$toolMax)"
+    }
+    override val agentConfigContextWindowRangeError: (Int, Int) -> String = { min, max ->
+        "Introduce un valor válido: $min ~ $max"
+    }
+    override val agentConfigTestBtn = "Probar conexión"
+    override val agentConfigTestOk: (String) -> String = { "Conectado (respuesta: $it)" }
+    override val agentConfigTestFail: (String) -> String = { "Error de conexión: $it" }
+    override val agentConfigCloudKeyHint = "Los endpoints en la nube requieren una API Key"
+    override val agentSessionsDialogTitle = "Sesiones y contexto"
+    override val agentSessionsNewBtn = "Nuevo"
+    override val agentSessionsContextSummary: (String, String) -> String = { used, total -> "Contexto: $used / $total" }
+    override val agentSessionsCompactionCount: (Int) -> String = { "Compactado $it vez/veces en esta sesión" }
+    override val agentSessionsCompactNowBtn = "Compactar contexto ahora"
+    override val agentSessionsSearchPlaceholder = "Buscar títulos o mensajes..."
+    override val agentSessionsClearSearchDesc = "Borrar búsqueda"
+    override val agentSessionsListHeader: (Int) -> String = { "Sesiones SQLite locales ($it en total)" }
+    override val agentSessionsSearchHeader: (Int) -> String = { "Resultados: $it sesión(es)" }
+    override val agentSessionsEmpty = "Aún no hay sesiones guardadas"
+    override val agentSessionsSearchEmpty: (String) -> String = { "No hay sesiones que coincidan con \"$it\"" }
+    override val agentSessionsUntitled = "Nuevo chat"
+    override val agentSessionsMeta: (Int, String) -> String = { count, tokens -> "$count mensajes · ~$tokens tokens" }
+    override val agentSessionsDeleteTitle = "Eliminar sesión"
+    override val agentSessionsDeleteBody: (String) -> String = { "¿Eliminar la sesión \"$it\"? Esta acción no se puede deshacer." }
+    override val agentSessionsDeleteDesc = "Eliminar sesión"
+    override val agentMarkdownCopy = "Copiar"
+    override val agentMarkdownCopied = "Copiado ✓"
+    override val agentMarkdownExpandRows: (Int, Int, Int) -> String = { step, rem, total ->
+        "Mostrar $step filas más ($rem restantes / $total total)"
+    }
+    override val agentMarkdownCollapseRows: (Int) -> String = { "Contraer tabla ($it filas)" }
+    override val dockerAskAi = "Diagnóstico IA"
+    override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
+        "Diagnostica el contenedor $name (imagen $image, estado $status), revisa sus logs recientes y sugiere soluciones."
+    }
+    override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
+        "Analiza los registros recientes del contenedor $name en busca de errores y sugiere soluciones:\n```\n$snippet\n```"
+    }
 }

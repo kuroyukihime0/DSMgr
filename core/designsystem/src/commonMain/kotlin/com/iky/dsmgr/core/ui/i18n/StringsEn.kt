@@ -377,4 +377,83 @@ object StringsEn : DsmgrStrings {
     override val photosNext = "Next"
     override val photosViewOriginal = "View Original"
     override val photosOriginalLoaded = "Original"
+
+    override val agentShortLabel = "AI Ops"
+    override val agentTitle = "AI Ops Assistant"
+    override val agentWelcomeTitle = "DSMgr AI Ops Assistant"
+    override val agentWelcomeSubtitle = "33 built-in NAS tools: system & disk SMART health, Docker/Compose, container shell, files, packages, logs, tasks, VMM & downloads"
+    override val agentOpsCardSubtitle = "Inspect NAS health, diagnose container logs, deploy Compose & run controlled shells in natural language"
+    override val agentNotConfiguredHint = "Not configured · Tap Model to set up"
+    override val agentConfigureBtn = "Configure AI Model (DeepSeek / OpenAI / Gemini / Ollama)"
+    override val agentQuickPromptsTitle = "Quick Actions"
+    override val agentQuickPrompts = listOf(
+        "Inspect NAS & disk health" to "Please inspect CPU, memory, network, storage volumes, and per-disk temperatures/SMART health on my NAS and highlight any risks.",
+        "Find unhealthy or heavy containers" to "List all Docker containers, identify stopped or high CPU/RAM containers, and suggest improvements.",
+        "Create a Docker Compose stack" to "I want to create a new Docker Compose project under /docker. Please inspect /docker first and ask what service I want to deploy.",
+        "Check container error logs" to "List running containers and check recent logs of key containers for errors or warnings.",
+    )
+    override val agentSessionsBtn = "Chats"
+    override val agentSessionsCountBtn: (Int) -> String = { "Chats($it)" }
+    override val agentModelBtn = "Model"
+    override val agentClearDesc = "Clear conversation"
+    override val agentClearConfirmTitle = "Clear Conversation"
+    override val agentClearConfirmBody = "Clear all messages and context in the current session? This cannot be undone."
+    override val agentClearConfirmAction = "Clear"
+    override val agentInputPlaceholder = "Ask your NAS assistant, e.g. check nginx logs for errors..."
+    override val agentStopDesc = "Stop"
+    override val agentSendDesc = "Send"
+    override val agentWaitingApproval = "Waiting for your approval..."
+    override val agentThinking = "Thinking and running tools..."
+    override val agentRiskDangerousTitle: (String) -> String = { "High-Risk Approval · $it" }
+    override val agentRiskMutationTitle: (String) -> String = { "Confirm Action · $it" }
+    override val agentApproveAction = "Allow"
+    override val agentRejectAction = "Reject"
+    override val agentStatusRunning = "Running"
+    override val agentStatusSucceeded = "Done"
+    override val agentStatusRejected = "Rejected"
+    override val agentStatusFailed = "Failed"
+    override val agentStatusPending = "Pending"
+    override val agentConfigDialogTitle = "AI Model Config (OpenAI-Compatible)"
+    override val agentConfigModelLabel = "Model Name"
+    override val agentConfigApiKeyLabel = "API Key (optional for local Ollama)"
+    override val agentConfigContextWindowLabel = "Context Window (tokens, default 272000)"
+    override val agentConfigContextWindowHint: (String, String) -> String = { compactAt, toolMax ->
+        "Auto-compacts at 80% (~$compactAt); single tool output capped at 50% (~$toolMax)"
+    }
+    override val agentConfigContextWindowRangeError: (Int, Int) -> String = { min, max ->
+        "Enter a valid value: $min ~ $max"
+    }
+    override val agentConfigTestBtn = "Test Connection"
+    override val agentConfigTestOk: (String) -> String = { "Connected (reply: $it)" }
+    override val agentConfigTestFail: (String) -> String = { "Connection failed: $it" }
+    override val agentConfigCloudKeyHint = "An API key is required for cloud model endpoints"
+    override val agentSessionsDialogTitle = "Sessions & Context"
+    override val agentSessionsNewBtn = "New"
+    override val agentSessionsContextSummary: (String, String) -> String = { used, total -> "Context: $used / $total" }
+    override val agentSessionsCompactionCount: (Int) -> String = { "Compacted $it time(s) in this session" }
+    override val agentSessionsCompactNowBtn = "Compact Context Now"
+    override val agentSessionsSearchPlaceholder = "Search session titles or messages..."
+    override val agentSessionsClearSearchDesc = "Clear search"
+    override val agentSessionsListHeader: (Int) -> String = { "Local SQLite Sessions (per NAS, $it total)" }
+    override val agentSessionsSearchHeader: (Int) -> String = { "Search results: $it matching session(s)" }
+    override val agentSessionsEmpty = "No saved sessions yet"
+    override val agentSessionsSearchEmpty: (String) -> String = { "No sessions matching \"$it\"" }
+    override val agentSessionsUntitled = "New Chat"
+    override val agentSessionsMeta: (Int, String) -> String = { count, tokens -> "$count messages · ~$tokens tokens" }
+    override val agentSessionsDeleteTitle = "Delete Session"
+    override val agentSessionsDeleteBody: (String) -> String = { "Delete session \"$it\"? This cannot be undone." }
+    override val agentSessionsDeleteDesc = "Delete session"
+    override val agentMarkdownCopy = "Copy"
+    override val agentMarkdownCopied = "Copied ✓"
+    override val agentMarkdownExpandRows: (Int, Int, Int) -> String = { step, rem, total ->
+        "Show $step more rows ($rem remaining / $total total)"
+    }
+    override val agentMarkdownCollapseRows: (Int) -> String = { "Collapse table ($it rows)" }
+    override val dockerAskAi = "AI Diagnose"
+    override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
+        "Please diagnose container $name (image $image, status $status), inspect its recent logs and config, and suggest fixes if needed."
+    }
+    override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
+        "Please analyze the recent logs of container $name for errors or anomalies and suggest fixes:\n```\n$snippet\n```"
+    }
 }

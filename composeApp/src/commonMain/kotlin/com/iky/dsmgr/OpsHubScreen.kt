@@ -55,8 +55,8 @@ internal fun OpsHubScreen(
                 DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                     DsmgrListRow(
                         icon = DsmgrIcons.Bolt,
-                        title = "AI 运维助手",
-                        subtitle = "自然语言巡检 NAS、排查容器日志、部署 Compose 与受控执行 Shell",
+                        title = s.agentTitle,
+                        subtitle = s.agentOpsCardSubtitle,
                         iconTint = Color(0xFF7C3AED),
                         iconBg = Color(0xFF7C3AED).copy(alpha = 0.14f),
                         onClick = onOpenAiAssistant,

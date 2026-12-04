@@ -377,4 +377,83 @@ object StringsZhHant : DsmgrStrings {
     override val photosNext = "下一張"
     override val photosViewOriginal = "檢視原圖"
     override val photosOriginalLoaded = "原圖"
+
+    override val agentShortLabel = "AI 助手"
+    override val agentTitle = "AI 維運助手"
+    override val agentWelcomeTitle = "DSMgr 智慧維運助手"
+    override val agentWelcomeSubtitle = "已內建 33 項 NAS 能力：系統/硬碟健康、Docker/Compose、容器 Shell、檔案、套件、日誌、排程任務、VMM 與下載"
+    override val agentOpsCardSubtitle = "以自然語言巡檢 NAS、排查容器日誌、部署 Compose 與受控執行 Shell"
+    override val agentNotConfiguredHint = "尚未設定模型 · 點擊右側設定"
+    override val agentConfigureBtn = "設定 AI 模型介面（支援 DeepSeek / OpenAI / Gemini / Ollama）"
+    override val agentQuickPromptsTitle = "快捷指令"
+    override val agentQuickPrompts = listOf(
+        "巡檢 NAS 資源與儲存健康" to "請幫我全面巡檢目前 NAS 的 CPU、記憶體、網路與儲存空間健康狀態，並檢查各實體硬碟溫度與 SMART，總結是否有潛在風險。",
+        "排查異常或高負載容器" to "請列出目前所有 Docker 容器，找出已停止或 CPU/記憶體佔用最高的容器並給予建議。",
+        "撰寫並部署 Compose 服務" to "我想在 /docker 目錄下建立新的 Docker Compose 專案，請先檢視 /docker 目錄並詢問我想部署什麼服務。",
+        "檢查容器錯誤日誌" to "請列出執行中的容器，幫我檢查關鍵容器近期是否有錯誤日誌。",
+    )
+    override val agentSessionsBtn = "工作階段"
+    override val agentSessionsCountBtn: (Int) -> String = { "工作階段($it)" }
+    override val agentModelBtn = "模型"
+    override val agentClearDesc = "清空對話"
+    override val agentClearConfirmTitle = "清空目前對話"
+    override val agentClearConfirmBody = "確定要清空目前工作階段的所有聊天記錄與上下文嗎？此操作無法復原。"
+    override val agentClearConfirmAction = "清空"
+    override val agentInputPlaceholder = "輸入 NAS 維運需求，例如：檢查 nginx 日誌並排查錯誤..."
+    override val agentStopDesc = "停止"
+    override val agentSendDesc = "傳送"
+    override val agentWaitingApproval = "等待你的確認..."
+    override val agentThinking = "正在思考與執行..."
+    override val agentRiskDangerousTitle: (String) -> String = { "高風險操作審批 · $it" }
+    override val agentRiskMutationTitle: (String) -> String = { "變更確認 · $it" }
+    override val agentApproveAction = "允許執行"
+    override val agentRejectAction = "拒絕"
+    override val agentStatusRunning = "執行中"
+    override val agentStatusSucceeded = "已完成"
+    override val agentStatusRejected = "已拒絕"
+    override val agentStatusFailed = "失敗"
+    override val agentStatusPending = "待確認"
+    override val agentConfigDialogTitle = "AI 模型設定（OpenAI 相容）"
+    override val agentConfigModelLabel = "模型名稱"
+    override val agentConfigApiKeyLabel = "API Key（本機 Ollama 可留空）"
+    override val agentConfigContextWindowLabel = "上下文壓縮視窗（tokens，預設 272000）"
+    override val agentConfigContextWindowHint: (String, String) -> String = { compactAt, toolMax ->
+        "達到 80%（約 $compactAt）自動壓縮；單次工具輸出上限 50%（約 $toolMax）"
+    }
+    override val agentConfigContextWindowRangeError: (Int, Int) -> String = { min, max ->
+        "請輸入有效數值：$min ~ $max"
+    }
+    override val agentConfigTestBtn = "測試連線"
+    override val agentConfigTestOk: (String) -> String = { "連線成功（模型回覆: $it）" }
+    override val agentConfigTestFail: (String) -> String = { "連線失敗：$it" }
+    override val agentConfigCloudKeyHint = "雲端模型端點需要填寫 API Key 才能儲存使用"
+    override val agentSessionsDialogTitle = "工作階段與上下文管理"
+    override val agentSessionsNewBtn = "新增"
+    override val agentSessionsContextSummary: (String, String) -> String = { used, total -> "目前上下文：$used / $total" }
+    override val agentSessionsCompactionCount: (Int) -> String = { "本工作階段已自動/手動壓縮 $it 次" }
+    override val agentSessionsCompactNowBtn = "立即壓縮目前上下文"
+    override val agentSessionsSearchPlaceholder = "搜尋歷史工作階段標題或聊天內容..."
+    override val agentSessionsClearSearchDesc = "清除搜尋"
+    override val agentSessionsListHeader: (Int) -> String = { "本機 SQLite 歷史工作階段（依目前 NAS 隔離，共 $it 個）" }
+    override val agentSessionsSearchHeader: (Int) -> String = { "搜尋結果：符合 $it 個工作階段" }
+    override val agentSessionsEmpty = "尚無歷史工作階段"
+    override val agentSessionsSearchEmpty: (String) -> String = { "找不到符合「$it」的歷史工作階段" }
+    override val agentSessionsUntitled = "新對話"
+    override val agentSessionsMeta: (Int, String) -> String = { count, tokens -> "$count 則訊息 · 約 $tokens tokens" }
+    override val agentSessionsDeleteTitle = "刪除歷史工作階段"
+    override val agentSessionsDeleteBody: (String) -> String = { "確定要刪除工作階段「$it」嗎？刪除後無法復原。" }
+    override val agentSessionsDeleteDesc = "刪除工作階段"
+    override val agentMarkdownCopy = "複製"
+    override val agentMarkdownCopied = "已複製 ✓"
+    override val agentMarkdownExpandRows: (Int, Int, Int) -> String = { step, rem, total ->
+        "繼續展開 $step 列（剩餘 $rem / 共 $total 列）"
+    }
+    override val agentMarkdownCollapseRows: (Int) -> String = { "收合表格（共 $it 列）" }
+    override val dockerAskAi = "AI 診斷"
+    override val dockerAskAiContainerPrompt: (String, String, String) -> String = { name, image, status ->
+        "請幫我診斷容器 $name（映像檔 $image，狀態 $status），檢視其近期日誌與設定，排查是否有異常並給予建議。"
+    }
+    override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
+        "請幫我分析容器 $name 的近期日誌是否有異常或錯誤，並給予排查與修復建議：\n```\n$snippet\n```"
+    }
 }
