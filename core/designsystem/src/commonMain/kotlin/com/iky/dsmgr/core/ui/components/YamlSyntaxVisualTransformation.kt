@@ -202,6 +202,6 @@ class YamlVisualTransformation(
 
     companion object {
         private val NUMBER_OR_PORT_REGEX = Regex("""^-?\d+(\.\d+)?(:\d+(/tcp|/udp)?)?$""")
-        private val ENV_VAR_REGEX = Regex("""\$\{[^}]+}""")
+        private val ENV_VAR_REGEX = Regex("""\$\{[^}]+\}""")
     }
 }
