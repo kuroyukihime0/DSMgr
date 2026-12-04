@@ -49,6 +49,11 @@ interface PhotosRepository {
         size: String = "m",
     ): DsmResult<ByteArray>
 
+    suspend fun fetchOriginalBytes(
+        item: PhotoItem,
+        onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): DsmResult<ByteArray>
+
     suspend fun downloadOriginal(item: PhotoItem): DsmResult<String>
 }
 
@@ -118,6 +123,42 @@ class DefaultPhotosRepository(
         authRepository.withActiveClient {
             PhotosApi(it).fetchThumbnailBytes(space, unitId, cacheKey, size)
         }
+
+    override suspend fun fetchOriginalBytes(
+        item: PhotoItem,
+        onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit,
+    ): DsmResult<ByteArray> {
+        return authRepository.withActiveClient { client ->
+            withContext(ioDispatcher) {
+                val chunks = ArrayList<ByteArray>()
+                var totalLoaded = 0L
+                val expectedTotal = item.fileSizeBytes
+                val res = PhotosApi(client).downloadOriginalStream(
+                    space = item.space,
+                    unitId = item.unitId,
+                    onChunk = { buffer, length ->
+                        if (length > 0) {
+                            chunks.add(buffer.copyOf(length))
+                            totalLoaded += length
+                            onProgress(totalLoaded, expectedTotal)
+                        }
+                    },
+                )
+                when (res) {
+                    is DsmResult.Success -> {
+                        val merged = ByteArray(totalLoaded.toInt())
+                        var pos = 0
+                        for (chunk in chunks) {
+                            chunk.copyInto(merged, pos)
+                            pos += chunk.size
+                        }
+                        DsmResult.Success(merged)
+                    }
+                    is DsmResult.Failure -> res
+                }
+            }
+        }
+    }
 
     override suspend fun downloadOriginal(item: PhotoItem): DsmResult<String> {
         return authRepository.withActiveClient { client ->

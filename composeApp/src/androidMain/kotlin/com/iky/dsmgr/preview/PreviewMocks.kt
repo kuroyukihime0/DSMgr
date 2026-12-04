@@ -309,6 +309,15 @@ internal class PreviewPhotosRepository : PhotosRepository {
         size: String,
     ) = DsmResult.Success(PreviewMockData.gradientPngBytes(unitId))
 
+    override suspend fun fetchOriginalBytes(
+        item: PhotoItem,
+        onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit,
+    ): DsmResult<ByteArray> {
+        val bytes = PreviewMockData.gradientPngBytes(item.unitId)
+        onProgress(bytes.size.toLong(), bytes.size.toLong())
+        return DsmResult.Success(bytes)
+    }
+
     override suspend fun downloadOriginal(item: PhotoItem) = DsmResult.Success("/Downloads/${item.filename}")
 }
 

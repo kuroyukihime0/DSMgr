@@ -378,6 +378,7 @@ private class MockPhotosRepo : PhotosRepository {
     override suspend fun listFolders(space: PhotoSpace, parentId: Long?, offset: Int, limit: Int) = DsmResult.Success(listOf(PhotoFolder(11, "2026 旅行记录", 0, false, PhotoSpace.PERSONAL, 1001, "k1")))
     override suspend fun resolveFolderCover(space: PhotoSpace, folderId: Long) = PhotoCoverRef(1001L, "k1")
     override suspend fun fetchThumbnailBytes(space: PhotoSpace, unitId: Long, cacheKey: String, size: String) = DsmResult.Success(DesktopMockData.skiaGradientPng(unitId))
+    override suspend fun fetchOriginalBytes(item: PhotoItem, onProgress: (Long, Long) -> Unit) = DsmResult.Success(DesktopMockData.skiaGradientPng(item.unitId))
     override suspend fun downloadOriginal(item: PhotoItem) = DsmResult.Success("/Downloads/${item.filename}")
 }
 

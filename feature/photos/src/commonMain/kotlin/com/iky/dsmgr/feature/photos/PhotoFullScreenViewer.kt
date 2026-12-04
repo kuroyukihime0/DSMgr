@@ -3,6 +3,8 @@ package com.iky.dsmgr.feature.photos
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,9 +33,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,8 +45,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -52,12 +58,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
+import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
+import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,6 +75,7 @@ internal fun PhotoFullScreenViewer(
     items: List<PhotoItem>,
     initialIndex: Int,
     cacheNamespace: String,
+    photosRepository: PhotosRepository,
     imageLoader: ImageLoader,
     isDownloading: Boolean,
     feedbackMessage: String?,
@@ -82,12 +93,73 @@ internal fun PhotoFullScreenViewer(
     var showChrome by remember { mutableStateOf(true) }
     var currentPageZoomed by remember { mutableStateOf(false) }
 
+    // Per-photo loaded original image bytes (cleared when viewer closes)
+    val originalBytesMap = remember { mutableStateMapOf<String, ByteArray>() }
+    var loadingOriginalKey by remember { mutableStateOf<String?>(null) }
+    var loadingOriginalProgress by remember { mutableFloatStateOf(0f) }
+    var loadingOriginalJob by remember { mutableStateOf<Job?>(null) }
+    var originalLoadError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            loadingOriginalJob?.cancel()
+            originalBytesMap.clear()
+        }
+    }
+
     LaunchedEffect(pagerState.currentPage) {
         currentPageZoomed = false
+        originalLoadError = null
         onClearFeedback()
     }
 
     val currentItem = items.getOrNull(pagerState.currentPage) ?: items[safeInitial]
+    val currentKey = "${currentItem.space}_${currentItem.id}"
+    val isOriginalLoaded = originalBytesMap.containsKey(currentKey)
+    val isLoadingOriginal = loadingOriginalKey == currentKey
+
+    fun startLoadOriginal(target: PhotoItem) {
+        val key = "${target.space}_${target.id}"
+        if (originalBytesMap.containsKey(key) || loadingOriginalKey == key) return
+        loadingOriginalJob?.cancel()
+        loadingOriginalKey = key
+        loadingOriginalProgress = 0.04f
+        originalLoadError = null
+        loadingOriginalJob = scope.launch {
+            try {
+                when (
+                    val res = photosRepository.fetchOriginalBytes(target) { loaded, total ->
+                        loadingOriginalProgress = if (total > 0L) {
+                            (loaded.toFloat() / total.toFloat()).coerceIn(0.04f, 0.99f)
+                        } else {
+                            ((loaded % 2_000_000L).toFloat() / 2_000_000f).coerceIn(0.08f, 0.92f)
+                        }
+                    }
+                ) {
+                    is DsmResult.Success -> {
+                        if (res.data.isNotEmpty()) {
+                            // Keep at most 3 full-res originals in memory to avoid OOM on mobile
+                            if (originalBytesMap.size >= 3) {
+                                val oldest = originalBytesMap.keys.firstOrNull { it != key }
+                                if (oldest != null) originalBytesMap.remove(oldest)
+                            }
+                            originalBytesMap[key] = res.data
+                        } else {
+                            originalLoadError = s.photosEmpty
+                        }
+                    }
+                    is DsmResult.Failure -> {
+                        originalLoadError = s.errorMessage(res.error)
+                    }
+                }
+            } finally {
+                if (loadingOriginalKey == key) {
+                    loadingOriginalKey = null
+                    loadingOriginalProgress = 0f
+                }
+            }
+        }
+    }
 
     FullScreenOverlay {
         PlatformDarkSystemBarsEffect()
@@ -102,10 +174,12 @@ internal fun PhotoFullScreenViewer(
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val photo = items[page]
+                val pageKey = "${photo.space}_${photo.id}"
                 ZoomablePhotoPage(
                     item = photo,
                     cacheNamespace = cacheNamespace,
                     imageLoader = imageLoader,
+                    originalBytes = originalBytesMap[pageKey],
                     isActivePage = page == pagerState.currentPage,
                     onTap = { showChrome = !showChrome },
                     onZoomStateChanged = { zoomed ->
@@ -195,7 +269,7 @@ internal fun PhotoFullScreenViewer(
                 }
             }
 
-            // Bottom overlay bar (metadata + prev/next controls + download feedback)
+            // Bottom overlay bar (View Original pie pill + metadata + prev/next + feedback)
             AnimatedVisibility(
                 visible = showChrome,
                 enter = fadeIn(),
@@ -210,7 +284,7 @@ internal fun PhotoFullScreenViewer(
                                 colors = listOf(
                                     Color.Transparent,
                                     Color.Black.copy(alpha = 0.35f),
-                                    Color.Black.copy(alpha = 0.78f),
+                                    Color.Black.copy(alpha = 0.80f),
                                 ),
                             ),
                         )
@@ -218,10 +292,12 @@ internal fun PhotoFullScreenViewer(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (!feedbackMessage.isNullOrBlank()) {
+                    val activeBannerText = originalLoadError ?: feedbackMessage
+                    val activeBannerIsError = originalLoadError != null || feedbackIsError
+                    if (!activeBannerText.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (feedbackIsError) {
+                            color = if (activeBannerIsError) {
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f)
                             } else {
                                 Color(0xFF14532D).copy(alpha = 0.92f)
@@ -229,9 +305,9 @@ internal fun PhotoFullScreenViewer(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = feedbackMessage,
+                                text = activeBannerText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (feedbackIsError) {
+                                color = if (activeBannerIsError) {
                                     MaterialTheme.colorScheme.onErrorContainer
                                 } else {
                                     Color.White
@@ -240,6 +316,82 @@ internal fun PhotoFullScreenViewer(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
+                        }
+                    }
+
+                    // Bottom-left "View Original" button -> Pie Progress Indicator -> Loaded badge
+                    if (!currentItem.isVideo) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when {
+                                isOriginalLoaded -> {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF14532D).copy(alpha = 0.78f),
+                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.25f)),
+                                    ) {
+                                        Text(
+                                            text = "✓ ${s.photosOriginalLoaded}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+
+                                isLoadingOriginal -> {
+                                    Surface(
+                                        onClick = {
+                                            loadingOriginalJob?.cancel()
+                                            loadingOriginalKey = null
+                                            loadingOriginalProgress = 0f
+                                        },
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.58f),
+                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.35f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            PieProgressIndicator(
+                                                progress = loadingOriginalProgress,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = "${(loadingOriginalProgress * 100).toInt()}%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    val sizeLabel = if (currentItem.fileSizeBytes > 0L) {
+                                        " (${formatPhotoFileSize(currentItem.fileSizeBytes)})"
+                                    } else {
+                                        ""
+                                    }
+                                    Surface(
+                                        onClick = { startLoadOriginal(currentItem) },
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.52f),
+                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.35f)),
+                                    ) {
+                                        Text(
+                                            text = "${s.photosViewOriginal}$sizeLabel",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -312,10 +464,39 @@ internal fun PhotoFullScreenViewer(
 }
 
 @Composable
+private fun PieProgressIndicator(
+    progress: Float,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val strokePx = 1.6.dp.toPx()
+        val radius = (size.minDimension - strokePx) / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(
+            color = Color.White.copy(alpha = 0.90f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = strokePx),
+        )
+        val inset = strokePx + 1.8.dp.toPx()
+        val pieDiameter = (size.minDimension - inset * 2f).coerceAtLeast(0f)
+        drawArc(
+            color = Color.White,
+            startAngle = -90f,
+            sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
+            useCenter = true,
+            topLeft = Offset((size.width - pieDiameter) / 2f, (size.height - pieDiameter) / 2f),
+            size = Size(pieDiameter, pieDiameter),
+        )
+    }
+}
+
+@Composable
 private fun ZoomablePhotoPage(
     item: PhotoItem,
     cacheNamespace: String,
     imageLoader: ImageLoader,
+    originalBytes: ByteArray?,
     isActivePage: Boolean,
     onTap: () -> Unit,
     onZoomStateChanged: (Boolean) -> Unit,
@@ -335,7 +516,7 @@ private fun ZoomablePhotoPage(
         onZoomStateChanged(scale > 1.05f)
     }
 
-    val request = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
+    val previewRequest = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
         PhotoThumbnailRequest(
             namespace = cacheNamespace,
             space = item.space,
@@ -400,19 +581,21 @@ private fun ZoomablePhotoPage(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val transformModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = offset.x,
+                translationY = offset.y,
+            )
+
         SubcomposeAsyncImage(
-            model = request,
+            model = previewRequest,
             imageLoader = imageLoader,
             contentDescription = item.filename,
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y,
-                ),
+            modifier = transformModifier,
             loading = {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -435,6 +618,17 @@ private fun ZoomablePhotoPage(
                 }
             },
         )
+
+        // Seamless full-resolution original overlay once loaded
+        if (originalBytes != null) {
+            AsyncImage(
+                model = originalBytes,
+                imageLoader = imageLoader,
+                contentDescription = item.filename,
+                contentScale = ContentScale.Fit,
+                modifier = transformModifier,
+            )
+        }
     }
 }
 

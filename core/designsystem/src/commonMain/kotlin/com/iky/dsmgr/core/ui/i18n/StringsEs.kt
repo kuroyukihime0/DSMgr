@@ -356,4 +356,6 @@ object StringsEs : DsmgrStrings {
     override val photosBackToParent = "Subir"
     override val photosPrev = "Anterior"
     override val photosNext = "Siguiente"
+    override val photosViewOriginal = "Ver original"
+    override val photosOriginalLoaded = "Original"
 }
