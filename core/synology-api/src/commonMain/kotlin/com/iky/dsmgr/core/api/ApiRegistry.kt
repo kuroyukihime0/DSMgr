@@ -191,6 +191,36 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 5
     }
+    val PhotosTeamBrowse = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Browse.Item"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 5
+    }
+    val PhotosAlbum = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Album"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosThumbnail = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Thumbnail"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val PhotosTeamThumbnail = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Thumbnail"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val PhotosDownload = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Download"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val PhotosTeamDownload = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Download"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
 }
 
 class ApiRegistry(

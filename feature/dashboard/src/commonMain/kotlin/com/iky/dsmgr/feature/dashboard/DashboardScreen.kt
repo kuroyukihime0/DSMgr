@@ -71,6 +71,7 @@ import org.koin.compose.koinInject
 
 enum class DashboardQuickTool {
     FILES,
+    PHOTOS,
     DOCKER,
     DOWNLOADS,
     STORAGE,
@@ -277,6 +278,12 @@ fun DashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 QuickToolPill(
+                                    icon = DsmgrIcons.Image,
+                                    label = s.tabPhotos,
+                                    tint = Color(0xFFEC4899),
+                                    onClick = { onOpenQuickTool(DashboardQuickTool.PHOTOS) },
+                                )
+                                QuickToolPill(
                                     icon = DsmgrIcons.Container,
                                     label = s.tabDocker,
                                     tint = Color(0xFF0284C7),
@@ -344,7 +351,7 @@ fun DashboardScreen(
                         if (caps.hasDownloadStation) add("Download Station" to DashboardQuickTool.DOWNLOADS)
                         if (caps.hasVirtualMachineManager) add("VMM" to DashboardQuickTool.VMM)
                         if (caps.hasStorageTiering) add("Storage Tiering" to DashboardQuickTool.STORAGE)
-                        if (caps.hasPhotos) add("Synology Photos" to null)
+                        if (caps.hasPhotos) add("Synology Photos" to DashboardQuickTool.PHOTOS)
                     }
                     if (detectedFeatures.isNotEmpty()) {
                         DsmgrSectionLabel(s.dashDetectedCapabilities)

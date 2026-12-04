@@ -335,4 +335,19 @@ object StringsZhHans : DsmgrStrings {
     override val dockerImagePull = "拉取镜像"
     override val dockerImagePullHint = "镜像名称（如 nginx:latest）"
     override val dockerDetailTitle: (String) -> String = { "容器详情：$it" }
+
+    override val tabPhotos = "相册"
+    override val photosTitle = "Synology Photos"
+    override val photosSubtitle = "个人空间、共享空间与相册浏览"
+    override val photosTabPersonal = "个人空间"
+    override val photosTabShared = "共享空间"
+    override val photosTabAlbums = "相册"
+    override val photosEmpty = "暂无照片或视频"
+    override val photosAlbumsEmpty = "暂无相册"
+    override val photosLoadMore = "加载更多"
+    override val photosDownloadOriginal = "下载原图"
+    override val photosSavedTo: (String) -> String = { "已保存至：$it" }
+    override val photosUnsupported = "目标设备未安装或未启用 Synology Photos"
+    override val photosItemCount: (Int) -> String = { "$it 项" }
+    override val photosBackToAlbums = "返回相册列表"
 }
