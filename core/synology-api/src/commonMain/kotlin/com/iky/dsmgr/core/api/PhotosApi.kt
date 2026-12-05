@@ -117,6 +117,7 @@ class PhotosApi(
         offset: Int = 0,
         limit: Int = 60,
         space: PhotoSpace = PhotoSpace.PERSONAL,
+        memberItemIds: List<Long> = emptyList(),
     ): DsmResult<List<PhotoItem>> = when (
         val res = listSystemAlbumItemsPage(
             kind = kind,
@@ -125,6 +126,7 @@ class PhotosApi(
             limit = limit,
             includeTotalCount = false,
             space = space,
+            memberItemIds = memberItemIds,
         )
     ) {
         is DsmResult.Success -> DsmResult.Success(res.data.items)
@@ -138,6 +140,7 @@ class PhotosApi(
         limit: Int = 60,
         includeTotalCount: Boolean = (offset == 0),
         space: PhotoSpace = PhotoSpace.PERSONAL,
+        memberItemIds: List<Long> = emptyList(),
     ): DsmResult<PhotoPage<PhotoItem>> = when (kind) {
         PhotoSystemAlbumKind.RECENTLY_ADDED -> {
             if (client.registry.resolve(CoreApiSpecs.PhotosRecentlyAdded) != null) {
@@ -176,9 +179,9 @@ class PhotosApi(
         PhotoSystemAlbumKind.SIMILAR -> listSimilarGroupItemsPage(
             groupId = categoryId,
             space = space,
+            memberItemIds = memberItemIds,
             offset = offset,
             limit = limit,
-            includeTotalCount = includeTotalCount,
         )
 
         PhotoSystemAlbumKind.PEOPLE -> listItemsPage(
@@ -280,52 +283,218 @@ class PhotosApi(
     private suspend fun listSimilarGroupItemsPage(
         groupId: Long?,
         space: PhotoSpace,
+        memberItemIds: List<Long>,
         offset: Int,
         limit: Int,
-        includeTotalCount: Boolean,
     ): DsmResult<PhotoPage<PhotoItem>> {
-        val groupParams = groupId?.let { mapOf("group_id" to it.toString()) } ?: emptyMap()
-        val similarSpec = if (space == PhotoSpace.SHARED) {
-            CoreApiSpecs.PhotosTeamSimilarItem
+        var resolvedSpace = space
+        val resolvedIds = if (memberItemIds.isNotEmpty()) {
+            memberItemIds
+        } else if (groupId != null) {
+            when (val groupsRes = listSimilarGroupsPage(offset = 0, limit = 500)) {
+                is DsmResult.Success -> {
+                    val matched = groupsRes.data.items.firstOrNull { it.id == groupId }
+                    if (matched != null) resolvedSpace = matched.space
+                    matched?.memberItemIds.orEmpty()
+                }
+                is DsmResult.Failure -> return groupsRes
+            }
         } else {
-            CoreApiSpecs.PhotosSimilarItem
+            emptyList()
         }
-        val browseSpec = if (space == PhotoSpace.SHARED) {
+        if (resolvedIds.isEmpty()) {
+            return DsmResult.Success(PhotoPage(emptyList(), 0))
+        }
+        val pageIds = resolvedIds.drop(offset).take(limit)
+        if (pageIds.isEmpty()) {
+            return DsmResult.Success(PhotoPage(emptyList(), resolvedIds.size))
+        }
+        return when (val fetched = getItemsByIds(space = resolvedSpace, itemIds = pageIds)) {
+            is DsmResult.Success -> DsmResult.Success(PhotoPage(fetched.data, resolvedIds.size))
+            is DsmResult.Failure -> fetched
+        }
+    }
+
+    private suspend fun getItemsByIds(
+        space: PhotoSpace,
+        itemIds: List<Long>,
+    ): DsmResult<List<PhotoItem>> {
+        if (itemIds.isEmpty()) return DsmResult.Success(emptyList())
+        val spec = if (space == PhotoSpace.SHARED) {
             CoreApiSpecs.PhotosTeamBrowse
         } else {
             CoreApiSpecs.PhotosBrowse
         }
-        var lastError: DsmError? = null
-        if (client.registry.resolve(similarSpec) != null) {
-            val res = queryItemsPageBySpec(
-                spec = similarSpec,
-                targetSpace = space,
-                offset = offset,
-                limit = limit,
-                extraFilterParams = groupParams,
-                includeTotalCount = includeTotalCount,
-            )
-            if (res is DsmResult.Success) return res
-            val err = (res as DsmResult.Failure).error
-            if (!isFallbackEligible(err)) return res
-            lastError = err
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+        val candidates = listOf(resolved.version, 2, 1).distinct().map { ver ->
+            resolved.copy(version = ver)
         }
-        if (groupId != null && client.registry.resolve(browseSpec) != null) {
-            val bySimilarGroup = queryItemsPageBySpec(
-                spec = browseSpec,
-                targetSpace = space,
-                offset = offset,
-                limit = limit,
-                extraFilterParams = mapOf("similar_group_id" to groupId.toString()),
-                includeTotalCount = includeTotalCount,
-            )
-            if (bySimilarGroup is DsmResult.Success) return bySimilarGroup
-            val err = (bySimilarGroup as DsmResult.Failure).error
-            if (!isFallbackEligible(err)) return bySimilarGroup
-            lastError = err
+        return safeCall(spec.apiName) {
+            val byId = LinkedHashMap<Long, PhotoItem>(itemIds.size)
+            var activeEndpoint: ResolvedEndpoint? = null
+            for (chunk in itemIds.chunked(100)) {
+                val endpointsToTry = activeEndpoint?.let { listOf(it) } ?: candidates
+                var chunkFetched = false
+                var lastError: DsmError? = null
+                for (endpoint in endpointsToTry) {
+                    val raw = client.postAuthenticatedForm(
+                        endpoint = endpoint,
+                        method = "get",
+                        extraParams = mapOf(
+                            "id" to "[${chunk.joinToString(",")}]",
+                            "additional" to """["thumbnail","resolution"]""",
+                        ),
+                    )
+                    val envelope = DsmJson.decodeFromString(
+                        SynoEnvelope.serializer(JsonElement.serializer()),
+                        raw,
+                    )
+                    if (envelope.success && envelope.data != null) {
+                        val dataObj = envelope.data as? JsonObject
+                        val list = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
+                        parsePhotoItems(list, space).forEach { item -> byId[item.id] = item }
+                        activeEndpoint = endpoint
+                        chunkFetched = true
+                        break
+                    }
+                    lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                    val code = envelope.error?.code
+                    if (code != 103 && code != 104) break
+                }
+                if (!chunkFetched) {
+                    return@safeCall DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
+                }
+            }
+            val ordered = itemIds.mapNotNull { byId[it] }
+            DsmResult.Success(ordered)
         }
-        return DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(similarSpec.apiName))
     }
+
+    private suspend fun listSimilarGroupsPage(
+        offset: Int,
+        limit: Int,
+    ): DsmResult<PhotoPage<PhotoCategoryItem>> {
+        val spec = if (client.registry.resolve(CoreApiSpecs.PhotosSimilarItem) != null) {
+            CoreApiSpecs.PhotosSimilarItem
+        } else {
+            CoreApiSpecs.PhotosTeamSimilarItem
+        }
+        val targetSpace = if (spec == CoreApiSpecs.PhotosTeamSimilarItem) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+        val candidates = listOf(resolved.version, 2, 1).distinct().map { ver ->
+            resolved.copy(version = ver)
+        }
+
+        // SYNO.Foto.Browse.SimilarItem.list returns the stacked timeline where only top-pick rows
+        // carry a nested `similar` object (`id`, `count`, `top_pick`, `item_id`). Ungrouped photos
+        // have no `similar` key and must be skipped.
+        val scanBatchSize = 500
+        val maxScanPages = 20
+        return safeCall(spec.apiName) {
+            val groups = mutableListOf<PhotoCategoryItem>()
+            val seenGroupIds = mutableSetOf<Long>()
+            var activeEndpoint: ResolvedEndpoint? = null
+            var scanOffset = 0
+
+            for (pageIndex in 0 until maxScanPages) {
+                val endpointsToTry = activeEndpoint?.let { listOf(it) } ?: candidates
+                var pageRows: JsonArray? = null
+                var lastError: DsmError? = null
+                for (endpoint in endpointsToTry) {
+                    val raw = client.postAuthenticatedForm(
+                        endpoint = endpoint,
+                        method = "list",
+                        extraParams = mapOf(
+                            "offset" to scanOffset.toString(),
+                            "limit" to scanBatchSize.toString(),
+                            "additional" to """["thumbnail"]""",
+                        ),
+                    )
+                    val envelope = DsmJson.decodeFromString(
+                        SynoEnvelope.serializer(JsonElement.serializer()),
+                        raw,
+                    )
+                    if (envelope.success && envelope.data != null) {
+                        val dataObj = envelope.data as? JsonObject
+                        pageRows = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
+                        activeEndpoint = endpoint
+                        break
+                    }
+                    lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                    val code = envelope.error?.code
+                    if (code != 103 && code != 104) break
+                }
+                val rows = pageRows
+                    ?: return@safeCall DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
+
+                for (el in rows) {
+                    val obj = el as? JsonObject ?: continue
+                    val additional = obj["additional"] as? JsonObject
+                    val thumb = additional?.get("thumbnail") as? JsonObject
+                    val similarObj = (obj["similar"] as? JsonObject) ?: (additional?.get("similar") as? JsonObject)
+
+                    if (similarObj != null) {
+                        val groupId = similarObj.long("id") ?: obj.long("id") ?: continue
+                        if (!seenGroupIds.add(groupId)) continue
+                        val memberIds = parseLongArray(similarObj["item_id"]).ifEmpty {
+                            parseLongArray(similarObj["item_ids"])
+                        }
+                        val count = maxOf(similarObj.int("count") ?: 0, memberIds.size)
+                        if (count <= 1) continue
+                        val coverId = thumb?.long("unit_id")
+                            ?: similarObj.long("top_pick")
+                            ?: obj.long("id")
+                        val name = obj.str("filename").ifBlank { "#${groups.size + 1}" }
+                        groups += PhotoCategoryItem(
+                            id = groupId,
+                            name = name,
+                            itemCount = count,
+                            coverUnitId = coverId,
+                            coverCacheKey = thumb?.str("cache_key").orEmpty(),
+                            coverThumbnailType = "unit",
+                            kind = PhotoSystemAlbumKind.SIMILAR,
+                            space = targetSpace,
+                            memberItemIds = memberIds,
+                        )
+                    } else {
+                        val explicitGroupId = obj.long("group_id") ?: obj.long("similar_group_id") ?: continue
+                        if (!seenGroupIds.add(explicitGroupId)) continue
+                        val memberIds = parseLongArray(obj["item_id"]).ifEmpty {
+                            (obj["items"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.long("id") }.orEmpty()
+                        }
+                        val count = maxOf(obj.int("item_count") ?: obj.int("count") ?: 0, memberIds.size)
+                        if (count <= 1) continue
+                        val coverId = thumb?.long("unit_id") ?: obj.long("cover_unit_id") ?: obj.long("id")
+                        val name = obj.str("name").ifBlank { obj.str("filename") }.ifBlank { "#${groups.size + 1}" }
+                        groups += PhotoCategoryItem(
+                            id = explicitGroupId,
+                            name = name,
+                            itemCount = count,
+                            coverUnitId = coverId,
+                            coverCacheKey = thumb?.str("cache_key").orEmpty(),
+                            coverThumbnailType = "unit",
+                            kind = PhotoSystemAlbumKind.SIMILAR,
+                            space = targetSpace,
+                            memberItemIds = memberIds,
+                        )
+                    }
+                }
+
+                if (rows.size < scanBatchSize) break
+                scanOffset += rows.size
+            }
+
+            val sliced = groups.drop(offset).take(limit)
+            DsmResult.Success(PhotoPage(sliced, groups.size))
+        }
+    }
+
+    private fun parseLongArray(element: JsonElement?): List<Long> =
+        (element as? JsonArray)?.mapNotNull { el ->
+            (el as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+        }.orEmpty()
 
     suspend fun listSystemCategories(
         kind: PhotoSystemAlbumKind,
@@ -344,18 +513,14 @@ class PhotosApi(
         limit: Int = 100,
         includeTotalCount: Boolean = (offset == 0),
     ): DsmResult<PhotoPage<PhotoCategoryItem>> {
+        if (kind == PhotoSystemAlbumKind.SIMILAR) {
+            return listSimilarGroupsPage(offset = offset, limit = limit)
+        }
         val spec = when (kind) {
             PhotoSystemAlbumKind.PEOPLE -> CoreApiSpecs.PhotosPerson
             PhotoSystemAlbumKind.CONCEPTS -> CoreApiSpecs.PhotosConcept
             PhotoSystemAlbumKind.PLACES -> CoreApiSpecs.PhotosGeocoding
             PhotoSystemAlbumKind.TAGS -> CoreApiSpecs.PhotosGeneralTag
-            PhotoSystemAlbumKind.SIMILAR -> {
-                if (client.registry.resolve(CoreApiSpecs.PhotosSimilarItem) != null) {
-                    CoreApiSpecs.PhotosSimilarItem
-                } else {
-                    CoreApiSpecs.PhotosTeamSimilarItem
-                }
-            }
             else -> return DsmResult.Success(PhotoPage(emptyList(), 0))
         }
         val resolved = client.registry.resolve(spec)

@@ -77,6 +77,7 @@ data class PhotoCategoryItem(
     val coverThumbnailType: String = "unit",
     val kind: PhotoSystemAlbumKind,
     val space: PhotoSpace = PhotoSpace.PERSONAL,
+    val memberItemIds: List<Long> = emptyList(),
 )
 
 @Serializable

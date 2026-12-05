@@ -302,6 +302,7 @@ fun PhotosScreen(
                                 offset = 0,
                                 limit = PAGE_SIZE,
                                 space = cat?.space ?: PhotoSpace.PERSONAL,
+                                memberItemIds = cat?.memberItemIds.orEmpty(),
                             )
                         ) {
                             is DsmResult.Success -> if (seq == reloadSeq) {
@@ -461,6 +462,7 @@ fun PhotosScreen(
                     offset = nextOffset,
                     limit = PAGE_SIZE,
                     space = selectedCategory?.space ?: PhotoSpace.PERSONAL,
+                    memberItemIds = selectedCategory?.memberItemIds.orEmpty(),
                 )
             } else {
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
@@ -1108,11 +1110,15 @@ fun PhotosScreen(
                                 totalItemCount = totalItemCount?.let { (it - 1).coerceAtLeast(0) }
                                 selectedCategory?.let { activeCat ->
                                     val updatedCount = (activeCat.itemCount - 1).coerceAtLeast(0)
+                                    val updatedMemberIds = activeCat.memberItemIds.filterNot { it == targetItem.id }
                                     if (activeCat.kind == PhotoSystemAlbumKind.SIMILAR && updatedCount == 0 && updated.isEmpty()) {
                                         categories = categories.filterNot { it.id == activeCat.id && it.kind == activeCat.kind }
                                         totalCategoryCount = totalCategoryCount?.let { (it - 1).coerceAtLeast(0) }
                                     } else {
-                                        val updatedCat = activeCat.copy(itemCount = updatedCount)
+                                        val updatedCat = activeCat.copy(
+                                            itemCount = updatedCount,
+                                            memberItemIds = updatedMemberIds,
+                                        )
                                         selectedCategory = updatedCat
                                         categories = categories.map {
                                             if (it.id == activeCat.id && it.kind == activeCat.kind) updatedCat else it
