@@ -50,7 +50,7 @@ class DsmNewToolsTest {
         override suspend fun listFolders(space: PhotoSpace, parentId: Long?, offset: Int, limit: Int) =
             DsmResult.Success(listOf(PhotoFolder(id = 88L, name = "2026", parentId = parentId ?: 0L, space = space)))
         override suspend fun resolveRootFolderId(space: PhotoSpace) = if (space == PhotoSpace.SHARED) 12L else 0L
-        override suspend fun listSystemAlbumItems(kind: PhotoSystemAlbumKind, categoryId: Long?, offset: Int, limit: Int, space: PhotoSpace) =
+        override suspend fun listSystemAlbumItems(kind: PhotoSystemAlbumKind, categoryId: Long?, offset: Int, limit: Int, space: PhotoSpace, memberItemIds: List<Long>) =
             DsmResult.Success(listOf(PhotoItem(id = 77L, filename = "clip.mp4", type = "video", fileSizeBytes = 4096L)))
         override suspend fun listSystemCategories(kind: PhotoSystemAlbumKind, offset: Int, limit: Int) =
             DsmResult.Success(listOf(PhotoCategoryItem(id = 3L, name = "Alice", itemCount = 9, kind = kind)))

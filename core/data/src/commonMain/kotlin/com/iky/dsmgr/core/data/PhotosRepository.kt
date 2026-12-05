@@ -77,6 +77,7 @@ interface PhotosRepository {
         offset: Int = 0,
         limit: Int = 60,
         space: PhotoSpace = PhotoSpace.PERSONAL,
+        memberItemIds: List<Long> = emptyList(),
     ): DsmResult<List<PhotoItem>> = DsmResult.Success(emptyList())
 
     suspend fun listSystemAlbumItemsPage(
@@ -85,7 +86,8 @@ interface PhotosRepository {
         offset: Int = 0,
         limit: Int = 60,
         space: PhotoSpace = PhotoSpace.PERSONAL,
-    ): DsmResult<PhotoPage<PhotoItem>> = when (val res = listSystemAlbumItems(kind, categoryId, offset, limit, space)) {
+        memberItemIds: List<Long> = emptyList(),
+    ): DsmResult<PhotoPage<PhotoItem>> = when (val res = listSystemAlbumItems(kind, categoryId, offset, limit, space, memberItemIds)) {
         is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
         is DsmResult.Failure -> res
     }
@@ -304,8 +306,9 @@ class DefaultPhotosRepository(
         offset: Int,
         limit: Int,
         space: PhotoSpace,
+        memberItemIds: List<Long>,
     ): DsmResult<List<PhotoItem>> =
-        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItems(kind, categoryId, offset, limit, space) }
+        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItems(kind, categoryId, offset, limit, space, memberItemIds) }
 
     override suspend fun listSystemAlbumItemsPage(
         kind: PhotoSystemAlbumKind,
@@ -313,8 +316,18 @@ class DefaultPhotosRepository(
         offset: Int,
         limit: Int,
         space: PhotoSpace,
+        memberItemIds: List<Long>,
     ): DsmResult<PhotoPage<PhotoItem>> =
-        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItemsPage(kind, categoryId, offset, limit, space = space) }
+        authRepository.withActiveClient {
+            PhotosApi(it).listSystemAlbumItemsPage(
+                kind = kind,
+                categoryId = categoryId,
+                offset = offset,
+                limit = limit,
+                space = space,
+                memberItemIds = memberItemIds,
+            )
+        }
 
     override suspend fun listSystemCategories(
         kind: PhotoSystemAlbumKind,
