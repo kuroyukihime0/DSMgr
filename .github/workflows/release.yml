@@ -69,10 +69,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos
-            os: macos-15
-            task: :composeApp:packageDmg
-            artifact_path: composeApp/build/compose/binaries/main/dmg/*.dmg
           - platform: windows
             os: windows-latest
             task: :composeApp:packageMsi
@@ -103,8 +99,8 @@ jobs:
           name: release-desktop-${{ matrix.platform }}
           path: ${{ matrix.artifact_path }}
 
-  build-ios-ipa:
-    name: Package iOS Unsigned IPA
+  build-apple:
+    name: Package Apple (macOS DMG & iOS Unsigned IPA)
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -119,12 +115,38 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Kotlin/Native toolchain (~/.konan)
+        uses: actions/cache@v4
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-${{ runner.os }}-
+
+      - name: Package macOS Desktop DMG
+        run: ./gradlew :composeApp:packageDmg --no-daemon
+
+      - name: Upload macOS Desktop installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-macos
+          path: composeApp/build/compose/binaries/main/dmg/*.dmg
+
       - name: Link iOS Arm64 Release Framework
-        run: ./gradlew :composeApp:linkReleaseFrameworkIosArm64 --no-daemon
+        run: |
+          ./gradlew :composeApp:linkReleaseFrameworkIosArm64 \
+            --no-daemon \
+            --max-workers=2 \
+            -Pkotlin.native.disableCompilerDaemon=true \
+            -Pkotlin.native.jvmArgs="-Xmx4g" \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
 
       - name: Generate Xcode project with XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           cd iosApp
           xcodegen generate
 
@@ -141,6 +163,8 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
+            GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+            DWARF_DSYM_FILE_SHOULD_ACCOMPANY_PRODUCT=NO \
             build
 
       - name: Package Unsigned IPA
@@ -165,7 +189,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: always() && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-android, build-desktop, build-ios-ipa]
+    needs: [build-android, build-desktop, build-apple]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
