@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -27,6 +28,9 @@ class DashboardApi(
         val requests = buildList {
             client.registry.resolve(CoreApiSpecs.DsmInfo)?.let {
                 add(CompoundSubRequest(it.apiName, "getinfo", it.version))
+            }
+            client.registry.resolve(CoreApiSpecs.SystemPower)?.let {
+                add(CompoundSubRequest(it.apiName, "info", it.version))
             }
             client.registry.resolve(CoreApiSpecs.SystemUtilization)?.let {
                 add(
@@ -95,6 +99,8 @@ class DashboardApi(
 
     private fun parseSnapshot(items: List<CompoundItemResultDto>): DashboardSnapshot {
         var systemInfo: DsmSystemInfo? = null
+        var coreSystemTemp: Int? = null
+        var coreSystemTempWarn: Boolean? = null
         var utilization: SystemUtilization? = null
         var volumes: List<StorageVolumeInfo> = emptyList()
         var pools: List<StoragePoolInfo> = emptyList()
@@ -119,6 +125,13 @@ class DashboardApi(
                     }
                 }
 
+                CoreApiSpecs.SystemPower.apiName -> {
+                    // DSM Control Panel > Info Center reads thermal status from SYNO.Core.System (sys_temp),
+                    // which is more accurate than SYNO.DSM.Info (temperature) on certain hardware / DIY builds.
+                    coreSystemTemp = obj.intValue("sys_temp")?.takeIf { it > 0 }
+                    coreSystemTempWarn = obj.booleanValue("sys_tempwarn")
+                }
+
                 CoreApiSpecs.SystemUtilization.apiName -> {
                     utilization = parseUtilization(obj)
                 }
@@ -134,8 +147,19 @@ class DashboardApi(
             }
         }
 
+        val resolvedSystemInfo = systemInfo?.let { info ->
+            if (coreSystemTemp != null) {
+                info.copy(
+                    temperature = coreSystemTemp,
+                    temperatureWarn = coreSystemTempWarn ?: info.temperatureWarn,
+                )
+            } else {
+                info
+            }
+        }
+
         return DashboardSnapshot(
-            systemInfo = systemInfo,
+            systemInfo = resolvedSystemInfo,
             utilization = utilization,
             volumes = volumes,
             pools = pools,
@@ -226,4 +250,7 @@ class DashboardApi(
 
     private fun JsonObject.longValue(key: String): Long? =
         (this[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+
+    private fun JsonObject.booleanValue(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() }
 }

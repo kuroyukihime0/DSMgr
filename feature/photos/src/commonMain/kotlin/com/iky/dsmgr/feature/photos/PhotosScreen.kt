@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -22,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +82,8 @@ private enum class PhotosViewMode {
     FOLDERS,
 }
 
-private const val PAGE_SIZE = 60
+private const val PAGE_SIZE = 200
+private const val CATEGORY_PAGE_SIZE = 100
 
 @Composable
 fun PhotosScreen(
@@ -115,11 +117,19 @@ fun PhotosScreen(
     var items by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
+    var totalItemCount by remember { mutableStateOf<Int?>(null) }
+    var totalFolderCount by remember { mutableStateOf<Int?>(null) }
+    var totalCategoryCount by remember { mutableStateOf<Int?>(null) }
     var hasMore by remember { mutableStateOf(false) }
     var nextOffset by remember { mutableStateOf(0) }
+    var hasMoreCategories by remember { mutableStateOf(false) }
+    var nextCategoryOffset by remember { mutableStateOf(0) }
 
     var isLoading by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var isLoadingMoreCategories by remember { mutableStateOf(false) }
+    var loadMoreFailed by remember { mutableStateOf(false) }
+    var loadMoreCategoriesFailed by remember { mutableStateOf(false) }
     var reloadSeq by remember { mutableStateOf(0) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -129,8 +139,10 @@ fun PhotosScreen(
     var isDeletingPhoto by remember { mutableStateOf(false) }
     var viewerFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
+    val allPhotosGridState = rememberLazyGridState()
     val foldersGridState = rememberLazyGridState()
     val albumsGridState = rememberLazyGridState()
+    val categoriesGridState = rememberLazyGridState()
     val folderScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var savedAlbumsScroll by remember { mutableStateOf(0 to 0) }
     var loadedFolderKey by remember { mutableStateOf<String?>(null) }
@@ -216,14 +228,27 @@ fun PhotosScreen(
         s.errorMessage(error)
     }
 
+    fun computeHasMore(loadedCount: Int, pageCount: Int, pageSize: Int, totalCount: Int?): Boolean =
+        if (totalCount != null) loadedCount < totalCount else pageCount >= pageSize
+
     suspend fun loadInitial(clearExisting: Boolean = false) {
         val seq = ++reloadSeq
         isLoading = true
         isLoadingMore = false
+        isLoadingMoreCategories = false
+        loadMoreFailed = false
+        loadMoreCategoriesFailed = false
         if (clearExisting) {
             items = emptyList()
             folders = emptyList()
-            if (selectedCategory == null) categories = emptyList()
+            totalItemCount = null
+            totalFolderCount = null
+            if (selectedCategory == null) {
+                categories = emptyList()
+                totalCategoryCount = null
+                hasMoreCategories = false
+                nextCategoryOffset = 0
+            }
             hasMore = false
             nextOffset = 0
             errorText = null
@@ -247,36 +272,51 @@ fun PhotosScreen(
                     val sysKind = selectedSystemAlbum!!
                     val cat = selectedCategory
                     if (sysKind.isCategoryList && cat == null) {
-                        when (val res = photosRepository.listSystemCategories(sysKind)) {
+                        when (val res = photosRepository.listSystemCategoriesPage(sysKind, offset = 0, limit = CATEGORY_PAGE_SIZE)) {
                             is DsmResult.Success -> if (seq == reloadSeq) {
-                                categories = res.data.distinctBy { it.id }
+                                val page = res.data
+                                val deduped = page.items.distinctBy { it.id }
+                                categories = deduped
+                                totalCategoryCount = page.totalCount
+                                nextCategoryOffset = page.items.size
+                                hasMoreCategories = computeHasMore(deduped.size, page.items.size, CATEGORY_PAGE_SIZE, page.totalCount)
                                 items = emptyList()
+                                totalItemCount = null
                                 hasMore = false
                                 nextOffset = 0
                                 errorText = null
                             }
                             is DsmResult.Failure -> if (seq == reloadSeq) {
                                 categories = emptyList()
+                                totalCategoryCount = null
+                                hasMoreCategories = false
+                                nextCategoryOffset = 0
                                 errorText = mapError(res.error)
                             }
                         }
                     } else {
                         when (
-                            val res = photosRepository.listSystemAlbumItems(
+                            val res = photosRepository.listSystemAlbumItemsPage(
                                 kind = sysKind,
                                 categoryId = cat?.id,
                                 offset = 0,
                                 limit = PAGE_SIZE,
+                                space = cat?.space ?: PhotoSpace.PERSONAL,
                             )
                         ) {
                             is DsmResult.Success -> if (seq == reloadSeq) {
-                                items = res.data.distinctBy { it.id }
-                                nextOffset = res.data.size
-                                hasMore = res.data.size >= PAGE_SIZE
+                                val page = res.data
+                                val deduped = page.items.distinctBy { it.id }
+                                val resolvedTotal = page.totalCount ?: cat?.itemCount?.takeIf { it > 0 }
+                                items = deduped
+                                totalItemCount = resolvedTotal
+                                nextOffset = page.items.size
+                                hasMore = computeHasMore(deduped.size, page.items.size, PAGE_SIZE, resolvedTotal)
                                 errorText = null
                             }
                             is DsmResult.Failure -> if (seq == reloadSeq) {
                                 items = emptyList()
+                                totalItemCount = null
                                 nextOffset = 0
                                 hasMore = false
                                 errorText = mapError(res.error)
@@ -299,10 +339,10 @@ fun PhotosScreen(
                     val folderIdForItems = parentId ?: resolvedRootId ?: if (space == PhotoSpace.SHARED) 1L else 0L
                     coroutineScope {
                         val foldersDeferred = async {
-                            photosRepository.listFolders(space = space, parentId = folderParamForList)
+                            photosRepository.listFoldersPage(space = space, parentId = folderParamForList)
                         }
                         val itemsDeferred = async {
-                            photosRepository.listItems(
+                            photosRepository.listItemsPage(
                                 space = space,
                                 folderId = folderIdForItems,
                                 offset = 0,
@@ -314,22 +354,28 @@ fun PhotosScreen(
                         if (seq == reloadSeq) {
                             when (foldersRes) {
                                 is DsmResult.Success -> {
-                                    folders = foldersRes.data.distinctBy { it.id }
+                                    folders = foldersRes.data.items.distinctBy { it.id }
+                                    totalFolderCount = foldersRes.data.totalCount ?: folders.size
                                     errorText = null
                                 }
                                 is DsmResult.Failure -> {
                                     folders = emptyList()
+                                    totalFolderCount = null
                                     errorText = mapError(foldersRes.error)
                                 }
                             }
                             when (itemsRes) {
                                 is DsmResult.Success -> {
-                                    items = itemsRes.data.distinctBy { it.id }
-                                    nextOffset = itemsRes.data.size
-                                    hasMore = itemsRes.data.size >= PAGE_SIZE
+                                    val page = itemsRes.data
+                                    val deduped = page.items.distinctBy { it.id }
+                                    items = deduped
+                                    totalItemCount = page.totalCount
+                                    nextOffset = page.items.size
+                                    hasMore = computeHasMore(deduped.size, page.items.size, PAGE_SIZE, page.totalCount)
                                 }
                                 is DsmResult.Failure -> {
                                     items = emptyList()
+                                    totalItemCount = null
                                     nextOffset = 0
                                     hasMore = false
                                     if (parentId != null && errorText == null) {
@@ -347,12 +393,17 @@ fun PhotosScreen(
                 else -> {
                     val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
                     val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
-                    when (val res = photosRepository.listItems(space = space, albumId = albumId, offset = 0, limit = PAGE_SIZE)) {
+                    when (val res = photosRepository.listItemsPage(space = space, albumId = albumId, offset = 0, limit = PAGE_SIZE)) {
                         is DsmResult.Success -> if (seq == reloadSeq) {
+                            val page = res.data
+                            val deduped = page.items.distinctBy { it.id }
+                            val resolvedTotal = page.totalCount ?: selectedAlbum?.itemCount?.takeIf { it > 0 }
                             folders = emptyList()
-                            items = res.data.distinctBy { it.id }
-                            nextOffset = res.data.size
-                            hasMore = res.data.size >= PAGE_SIZE
+                            totalFolderCount = null
+                            items = deduped
+                            totalItemCount = resolvedTotal
+                            nextOffset = page.items.size
+                            hasMore = computeHasMore(deduped.size, page.items.size, PAGE_SIZE, resolvedTotal)
                             errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
@@ -366,18 +417,50 @@ fun PhotosScreen(
         }
     }
 
+    suspend fun loadMoreCategories() {
+        val sysKind = selectedSystemAlbum ?: return
+        if (!sysKind.isCategoryList || selectedCategory != null) return
+        if (isLoadingMoreCategories || !hasMoreCategories) return
+        val seq = reloadSeq
+        isLoadingMoreCategories = true
+        loadMoreCategoriesFailed = false
+        try {
+            when (val res = photosRepository.listSystemCategoriesPage(sysKind, offset = nextCategoryOffset, limit = CATEGORY_PAGE_SIZE)) {
+                is DsmResult.Success -> if (seq == reloadSeq) {
+                    val page = res.data
+                    val existingIds = categories.map { it.id }.toSet()
+                    val appended = page.items.distinctBy { it.id }.filter { it.id !in existingIds }
+                    val merged = categories + appended
+                    categories = merged
+                    val resolvedTotal = page.totalCount ?: totalCategoryCount
+                    if (page.totalCount != null) totalCategoryCount = page.totalCount
+                    nextCategoryOffset += page.items.size
+                    hasMoreCategories = appended.isNotEmpty() && computeHasMore(merged.size, page.items.size, CATEGORY_PAGE_SIZE, resolvedTotal)
+                }
+                is DsmResult.Failure -> if (seq == reloadSeq) {
+                    loadMoreCategoriesFailed = true
+                    errorText = s.errorMessage(res.error)
+                }
+            }
+        } finally {
+            if (seq == reloadSeq) isLoadingMoreCategories = false
+        }
+    }
+
     suspend fun loadMore() {
         if (isLoadingMore || !hasMore) return
         val seq = reloadSeq
         isLoadingMore = true
+        loadMoreFailed = false
         try {
             val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
             val res = if (activeTab == PhotosTab.ALBUMS && selectedSystemAlbum != null) {
-                photosRepository.listSystemAlbumItems(
+                photosRepository.listSystemAlbumItemsPage(
                     kind = selectedSystemAlbum!!,
                     categoryId = selectedCategory?.id,
                     offset = nextOffset,
                     limit = PAGE_SIZE,
+                    space = selectedCategory?.space ?: PhotoSpace.PERSONAL,
                 )
             } else {
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
@@ -389,7 +472,7 @@ fun PhotosScreen(
                 } else {
                     null
                 }
-                photosRepository.listItems(
+                photosRepository.listItemsPage(
                     space = space,
                     albumId = albumId,
                     folderId = folderId,
@@ -399,13 +482,18 @@ fun PhotosScreen(
             }
             when (res) {
                 is DsmResult.Success -> if (seq == reloadSeq) {
+                    val page = res.data
                     val existingIds = items.map { it.id }.toSet()
-                    val appended = res.data.distinctBy { it.id }.filter { it.id !in existingIds }
-                    items = items + appended
-                    nextOffset += res.data.size
-                    hasMore = res.data.size >= PAGE_SIZE && appended.isNotEmpty()
+                    val appended = page.items.distinctBy { it.id }.filter { it.id !in existingIds }
+                    val merged = items + appended
+                    items = merged
+                    val resolvedTotal = page.totalCount ?: totalItemCount
+                    if (page.totalCount != null) totalItemCount = page.totalCount
+                    nextOffset += page.items.size
+                    hasMore = appended.isNotEmpty() && computeHasMore(merged.size, page.items.size, PAGE_SIZE, resolvedTotal)
                 }
                 is DsmResult.Failure -> if (seq == reloadSeq) {
+                    loadMoreFailed = true
                     errorText = s.errorMessage(res.error)
                 }
             }
@@ -423,6 +511,9 @@ fun PhotosScreen(
                     reloadSeq++
                     isLoading = false
                     isLoadingMore = false
+                    isLoadingMoreCategories = false
+                    loadMoreFailed = false
+                    loadMoreCategoriesFailed = false
                     albums = cached.distinctBy { it.id }
                     loadedAlbums = true
                     errorText = null
@@ -437,11 +528,16 @@ fun PhotosScreen(
                     reloadSeq++
                     isLoading = false
                     isLoadingMore = false
+                    isLoadingMoreCategories = false
+                    loadMoreFailed = false
+                    loadMoreCategoriesFailed = false
                     items = emptyList()
+                    totalItemCount = null
                     hasMore = false
                     nextOffset = 0
                     errorText = null
                 } else {
+                    allPhotosGridState.scrollToItem(0)
                     loadInitial(clearExisting = true)
                 }
             }
@@ -455,10 +551,18 @@ fun PhotosScreen(
                     reloadSeq++
                     isLoading = false
                     isLoadingMore = false
-                    folders = cachedFolders.distinctBy { it.id }
-                    items = cachedItems.distinctBy { it.id }
+                    isLoadingMoreCategories = false
+                    loadMoreFailed = false
+                    loadMoreCategoriesFailed = false
+                    val dedupedFolders = cachedFolders.distinctBy { it.id }
+                    val dedupedItems = cachedItems.distinctBy { it.id }
+                    val cachedTotal = photosRepository.getCachedItemsTotal(space, albumId = null, folderId = effectiveId)
+                    folders = dedupedFolders
+                    items = dedupedItems
+                    totalFolderCount = photosRepository.getCachedFoldersTotal(space, effectiveId) ?: dedupedFolders.size
+                    totalItemCount = cachedTotal
                     nextOffset = cachedItems.size
-                    hasMore = cachedItems.size >= PAGE_SIZE
+                    hasMore = computeHasMore(dedupedItems.size, cachedItems.size, PAGE_SIZE, cachedTotal)
                     loadedFolderKey = "${activeTab.name}_${parentId ?: 0L}"
                     errorText = null
                 } else {
@@ -468,14 +572,23 @@ fun PhotosScreen(
             else -> {
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
                 val cachedItems = photosRepository.getCachedItems(space, albumId = albumId, folderId = null)
+                allPhotosGridState.scrollToItem(0)
                 if (cachedItems != null) {
                     reloadSeq++
                     isLoading = false
                     isLoadingMore = false
+                    isLoadingMoreCategories = false
+                    loadMoreFailed = false
+                    loadMoreCategoriesFailed = false
+                    val dedupedItems = cachedItems.distinctBy { it.id }
+                    val cachedTotal = photosRepository.getCachedItemsTotal(space, albumId = albumId, folderId = null)
+                        ?: selectedAlbum?.itemCount?.takeIf { it > 0 }
                     folders = emptyList()
-                    items = cachedItems.distinctBy { it.id }
+                    totalFolderCount = null
+                    items = dedupedItems
+                    totalItemCount = cachedTotal
                     nextOffset = cachedItems.size
-                    hasMore = cachedItems.size >= PAGE_SIZE
+                    hasMore = computeHasMore(dedupedItems.size, cachedItems.size, PAGE_SIZE, cachedTotal)
                     errorText = null
                 } else {
                     loadInitial(clearExisting = true)
@@ -491,7 +604,7 @@ fun PhotosScreen(
             if (pending != null && pending.first == key && loadedFolderKey == key && !isLoading) {
                 val saved = if (pending.second) folderScrollPositions[key] else null
                 val totalCount = folders.size + items.size
-                val maxIndex = (totalCount - 1).coerceAtLeast(0)
+                val maxIndex = totalCount.coerceAtLeast(0)
                 val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
                 val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
                 foldersGridState.scrollToItem(targetIndex, targetOffset)
@@ -511,6 +624,8 @@ fun PhotosScreen(
         }
     }
 
+    val effectiveFolderTotal = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
+    val effectiveItemTotal = totalItemCount?.takeIf { it >= items.size } ?: items.size
     val subtitle = when {
         activeTab == PhotosTab.ALBUMS && selectedCategory != null -> selectedCategory?.name ?: s.photosSubtitle
         activeTab == PhotosTab.ALBUMS && selectedSystemAlbum != null -> systemAlbumLabel(selectedSystemAlbum!!, s)
@@ -518,8 +633,8 @@ fun PhotosScreen(
         activeTab == PhotosTab.ALBUMS -> s.photosItemCount(albums.size + PhotoSystemAlbumKind.entries.size)
         viewMode == PhotosViewMode.FOLDERS && currentFolder != null ->
             folderStack.joinToString(" / ") { it.name }
-        viewMode == PhotosViewMode.FOLDERS -> s.photosItemCount(folders.size + items.size)
-        else -> s.photosItemCount(items.size)
+        viewMode == PhotosViewMode.FOLDERS -> s.photosItemCount(effectiveFolderTotal + effectiveItemTotal)
+        else -> s.photosItemCount(effectiveItemTotal)
     }
 
     val toggleViewMode: () -> Unit = {
@@ -726,13 +841,34 @@ fun PhotosScreen(
                                 modifier = Modifier.align(Alignment.Center),
                             )
                         } else {
+                            AutoLoadMoreEffect(
+                                gridState = categoriesGridState,
+                                enabled = hasMoreCategories && !isLoading && !isLoadingMoreCategories && !loadMoreCategoriesFailed,
+                                onLoadMore = { scope.launch { loadMoreCategories() } },
+                            )
+                            val knownCatTotal = totalCategoryCount?.takeIf { it >= categories.size }
+                            val catTotal = knownCatTotal ?: categories.size
+                            val rawCatLabel = if (selectedSystemAlbum == PhotoSystemAlbumKind.SIMILAR) {
+                                s.photosSimilarGroups(catTotal)
+                            } else {
+                                s.photosTotalItems(catTotal)
+                            }
+                            val catHeaderLabel = formatCountWithPlus(
+                                base = rawCatLabel,
+                                count = catTotal,
+                                showPlus = knownCatTotal == null && hasMoreCategories,
+                            )
                             LazyVerticalGrid(
+                                state = categoriesGridState,
                                 columns = GridCells.Adaptive(minSize = 140.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                item(key = "cat_count_header", span = { GridItemSpan(maxLineSpan) }) {
+                                    PhotoTotalCountStrip(label = catHeaderLabel)
+                                }
                                 items(categories, key = { "cat_${it.kind}_${it.id}" }) { cat ->
                                     CategoryAlbumCard(
                                         category = cat,
@@ -741,6 +877,11 @@ fun PhotosScreen(
                                         imageLoader = imageLoader,
                                         onClick = { selectedCategory = cat },
                                     )
+                                }
+                                if (isLoadingMoreCategories) {
+                                    item(key = "cat_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                        AutoLoadMoreFooter()
+                                    }
                                 }
                             }
                         }
@@ -755,6 +896,26 @@ fun PhotosScreen(
                                 modifier = Modifier.align(Alignment.Center),
                             )
                         } else {
+                            AutoLoadMoreEffect(
+                                gridState = foldersGridState,
+                                enabled = hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
+                                onLoadMore = { scope.launch { loadMore() } },
+                            )
+                            val folderCount = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
+                            val knownFolderItemsTotal = totalItemCount?.takeIf { it >= items.size }
+                            val itemCount = knownFolderItemsTotal ?: items.size
+                            val summaryLabel = buildList {
+                                if (folderCount > 0) add(s.photosTotalFolders(folderCount))
+                                if (itemCount > 0) {
+                                    add(
+                                        formatCountWithPlus(
+                                            base = s.photosTotalItems(itemCount),
+                                            count = itemCount,
+                                            showPlus = knownFolderItemsTotal == null && hasMore,
+                                        ),
+                                    )
+                                }
+                            }.joinToString("  ·  ")
                             LazyVerticalGrid(
                                 state = foldersGridState,
                                 columns = GridCells.Adaptive(minSize = 124.dp),
@@ -763,6 +924,11 @@ fun PhotosScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                if (summaryLabel.isNotBlank()) {
+                                    item(key = "folder_count_header", span = { GridItemSpan(maxLineSpan) }) {
+                                        PhotoTotalCountStrip(label = summaryLabel)
+                                    }
+                                }
                                 items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
                                     FolderCard(
                                         folder = folder,
@@ -783,13 +949,9 @@ fun PhotosScreen(
                                         },
                                     )
                                 }
-                                if (hasMore) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        LoadMoreFooter(
-                                            isLoadingMore = isLoadingMore,
-                                            label = s.photosLoadMore,
-                                            onLoadMore = { scope.launch { loadMore() } },
-                                        )
+                                if (isLoadingMore) {
+                                    item(key = "folder_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                        AutoLoadMoreFooter()
                                     }
                                 }
                             }
@@ -806,13 +968,29 @@ fun PhotosScreen(
                     }
 
                     else -> {
+                        AutoLoadMoreEffect(
+                            gridState = allPhotosGridState,
+                            enabled = hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
+                            onLoadMore = { scope.launch { loadMore() } },
+                        )
+                        val knownItemsTotal = totalItemCount?.takeIf { it >= items.size }
+                        val countValue = knownItemsTotal ?: items.size
+                        val countLabel = formatCountWithPlus(
+                            base = s.photosTotalItems(countValue),
+                            count = countValue,
+                            showPlus = knownItemsTotal == null && hasMore,
+                        )
                         LazyVerticalGrid(
+                            state = allPhotosGridState,
                             columns = GridCells.Adaptive(minSize = 104.dp),
                             contentPadding = PaddingValues(bottom = bottomDockPadding),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                            item(key = "items_count_header", span = { GridItemSpan(maxLineSpan) }) {
+                                PhotoTotalCountStrip(label = countLabel)
+                            }
                             items(items, key = { "${it.space}_${it.id}" }) { photo ->
                                 PhotoGridTile(
                                     item = photo,
@@ -824,13 +1002,9 @@ fun PhotosScreen(
                                     },
                                 )
                             }
-                            if (hasMore) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    LoadMoreFooter(
-                                        isLoadingMore = isLoadingMore,
-                                        label = s.photosLoadMore,
-                                        onLoadMore = { scope.launch { loadMore() } },
-                                    )
+                            if (isLoadingMore) {
+                                item(key = "items_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                    AutoLoadMoreFooter()
                                 }
                             }
                         }
@@ -885,11 +1059,16 @@ fun PhotosScreen(
             cacheNamespace = cacheNamespace,
             photosRepository = photosRepository,
             imageLoader = imageLoader,
+            totalCount = totalItemCount,
+            hasMore = hasMore,
+            isLoadingMore = isLoadingMore,
+            autoPrefetchEnabled = !loadMoreFailed,
             isDownloading = isDownloadingOriginal,
             isDeleting = isDeletingPhoto,
             feedbackMessage = viewerFeedback?.first,
             feedbackIsError = viewerFeedback?.second ?: false,
             onClearFeedback = { viewerFeedback = null },
+            onLoadMore = { scope.launch { loadMore() } },
             onDownload = { targetItem ->
                 if (isDownloadingOriginal || isDeletingPhoto) return@PhotoFullScreenViewer
                 scope.launch {
@@ -926,6 +1105,20 @@ fun PhotosScreen(
                                 }
                                 items = updated
                                 nextOffset = (nextOffset - 1).coerceAtLeast(0)
+                                totalItemCount = totalItemCount?.let { (it - 1).coerceAtLeast(0) }
+                                selectedCategory?.let { activeCat ->
+                                    val updatedCount = (activeCat.itemCount - 1).coerceAtLeast(0)
+                                    if (activeCat.kind == PhotoSystemAlbumKind.SIMILAR && updatedCount == 0 && updated.isEmpty()) {
+                                        categories = categories.filterNot { it.id == activeCat.id && it.kind == activeCat.kind }
+                                        totalCategoryCount = totalCategoryCount?.let { (it - 1).coerceAtLeast(0) }
+                                    } else {
+                                        val updatedCat = activeCat.copy(itemCount = updatedCount)
+                                        selectedCategory = updatedCat
+                                        categories = categories.map {
+                                            if (it.id == activeCat.id && it.kind == activeCat.kind) updatedCat else it
+                                        }
+                                    }
+                                }
                                 errorText = null
                                 statusText = s.photosDeleted
                                 if (updated.isEmpty()) {
@@ -993,26 +1186,62 @@ private fun SlimBreadcrumbStrip(
 }
 
 @Composable
-private fun LoadMoreFooter(
-    isLoadingMore: Boolean,
+private fun PhotoTotalCountStrip(
     label: String,
+) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp, top = 2.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun AutoLoadMoreEffect(
+    gridState: LazyGridState,
+    enabled: Boolean,
+    prefetchThreshold: Int = 24,
     onLoadMore: () -> Unit,
 ) {
+    LaunchedEffect(gridState, enabled) {
+        if (!enabled) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            total > 0 && lastVisible >= total - prefetchThreshold
+        }.collect { nearEnd ->
+            if (nearEnd) onLoadMore()
+        }
+    }
+}
+
+private fun formatCountWithPlus(base: String, count: Int, showPlus: Boolean): String {
+    if (!showPlus) return base
+    val token = count.toString()
+    val idx = base.indexOf(token)
+    return if (idx >= 0) {
+        base.substring(0, idx + token.length) + "+" + base.substring(idx + token.length)
+    } else {
+        "$base+"
+    }
+}
+
+@Composable
+private fun AutoLoadMoreFooter() {
     Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        OutlinedButton(
-            enabled = !isLoadingMore,
-            shape = RoundedCornerShape(14.dp),
-            onClick = onLoadMore,
-        ) {
-            if (isLoadingMore) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
-                Text(label)
-            }
-        }
+        CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            strokeWidth = 2.dp,
+        )
     }
 }
 
@@ -1312,11 +1541,11 @@ private fun CategoryAlbumCard(
     imageLoader: ImageLoader,
     onClick: () -> Unit,
 ) {
-    val request = remember(cacheNamespace, category.id, category.coverUnitId, category.coverCacheKey, category.coverThumbnailType) {
+    val request = remember(cacheNamespace, category.id, category.space, category.coverUnitId, category.coverCacheKey, category.coverThumbnailType) {
         category.coverUnitId?.let { unitId ->
             PhotoThumbnailRequest(
                 namespace = cacheNamespace,
-                space = PhotoSpace.PERSONAL,
+                space = category.space,
                 unitId = unitId,
                 cacheKey = category.coverCacheKey,
                 size = "m",

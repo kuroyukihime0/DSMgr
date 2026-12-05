@@ -63,12 +63,12 @@ private class ListPhotoAlbumsTool(
 ) : DsmTool {
     override val name = "list_photo_albums"
     override val displayTitle = "列出相册与分类"
-    override val description = "List user-created Synology Photos albums, or list categories inside a built-in system album (people, concepts, places, tags)."
+    override val description = "List user-created Synology Photos albums, or list categories/groups inside a built-in system album (people, concepts, similar, places, tags)."
     override val inputSchema = jsonSchema(
         properties = mapOf(
             "system_category" to stringProp(
-                "Optional built-in category album to browse instead of custom albums",
-                enumValues = listOf("people", "concepts", "places", "tags"),
+                "Optional built-in category/group album to browse instead of custom albums",
+                enumValues = listOf("people", "concepts", "similar", "places", "tags"),
             ),
             "offset" to intProp("Pagination offset (default 0)"),
             "limit" to intProp("Max items to return (default 50, max 100)"),
@@ -89,7 +89,7 @@ private class ListPhotoAlbumsTool(
         if (rawCat.isNotBlank()) {
             val kind = parseSystemAlbumKind(rawCat)
                 ?.takeIf { it.isCategoryList }
-                ?: return DsmToolResult.error("Invalid 'system_category'. Use one of: people, concepts, places, tags.")
+                ?: return DsmToolResult.error("Invalid 'system_category'. Use one of: people, concepts, similar, places, tags.")
             return when (val res = photosRepository.listSystemCategories(kind, offset = offset, limit = limit)) {
                 is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
                 is DsmResult.Success -> {
@@ -197,7 +197,7 @@ private class ListPhotosTool(
                 "Optional built-in system album",
                 enumValues = listOf("recently_added", "favorites", "people", "concepts", "similar", "places", "tags", "videos"),
             ),
-            "category_id" to intProp("Optional category ID when system_album is people, concepts, places, or tags"),
+            "category_id" to intProp("Optional category ID when system_album is people, concepts, similar, places, or tags"),
             "offset" to intProp("Pagination offset (default 0)"),
             "limit" to intProp("Max items to return (default 30, max 100)"),
         ),
@@ -257,7 +257,7 @@ private class ListPhotosTool(
             photosRepository.listSystemAlbumItems(kind = kind, categoryId = categoryId, offset = offset, limit = limit)
         } else {
             if (categoryId != null) {
-                return DsmToolResult.error("'category_id' can only be used with a category 'system_album' (people, concepts, places, tags).")
+                return DsmToolResult.error("'category_id' can only be used with a category 'system_album' (people, concepts, similar, places, tags).")
             }
             if (albumId != null && folderId != null) {
                 return DsmToolResult.error("'album_id' and 'folder_id' cannot be specified together.")

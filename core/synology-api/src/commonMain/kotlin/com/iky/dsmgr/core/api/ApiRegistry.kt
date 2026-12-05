@@ -199,12 +199,12 @@ object CoreApiSpecs {
     val PhotosBrowse = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Browse.Item"
         override val minSupportedVersion = 1
-        override val maxSupportedVersion = 5
+        override val maxSupportedVersion = 10
     }
     val PhotosTeamBrowse = object : SynoApiSpec {
         override val apiName = "SYNO.FotoTeam.Browse.Item"
         override val minSupportedVersion = 1
-        override val maxSupportedVersion = 5
+        override val maxSupportedVersion = 10
     }
     val PhotosAlbum = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Browse.Album"

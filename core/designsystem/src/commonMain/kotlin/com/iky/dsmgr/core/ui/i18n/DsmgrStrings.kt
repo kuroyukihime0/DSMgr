@@ -405,6 +405,9 @@ interface DsmgrStrings {
     val photosSavedTo: (String) -> String
     val photosUnsupported: String
     val photosItemCount: (Int) -> String
+    val photosTotalItems: (Int) -> String
+    val photosTotalFolders: (Int) -> String
+    val photosSimilarGroups: (Int) -> String
     val photosBackToAlbums: String
     val photosViewAll: String
     val photosViewFolders: String
