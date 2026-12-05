@@ -203,7 +203,7 @@ fun FilesScreen(
         val pending = pendingScrollTarget
         if (pending != null && pending.first == targetKey && loadedPathKey == targetKey && !isLoading) {
             val saved = if (pending.second) scrollPositions[targetKey] else null
-            val maxIndex = filteredEntries.size.coerceAtLeast(0)
+            val maxIndex = (filteredEntries.size - 1).coerceAtLeast(0)
             val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
             val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
             listState.scrollToItem(targetIndex, targetOffset)
@@ -382,22 +382,21 @@ fun FilesScreen(
                     } else {
                         "${filteredEntries.size} / ${uniqueEntries.size}"
                     }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = bottomDockPadding),
-                    ) {
-                        item(key = "files_count_header") {
-                            Text(
-                                text = countText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 4.dp, bottom = 6.dp),
-                            )
-                        }
-                        items(filteredEntries, key = { it.path }) { entry ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            text = countText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, bottom = 6.dp),
+                        )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(bottom = bottomDockPadding),
+                        ) {
+                            items(filteredEntries, key = { it.path }) { entry ->
                             FileEntryRow(
                                 entry = entry,
                                 s = s,
@@ -443,6 +442,7 @@ fun FilesScreen(
                                 onInspect = { inspectingEntry = entry },
                             )
                             HorizontalDivider()
+                        }
                         }
                     }
                 }

@@ -537,7 +537,7 @@ fun PhotosScreen(
                     nextOffset = 0
                     errorText = null
                 } else {
-                    allPhotosGridState.scrollToItem(0)
+                    allPhotosGridState.requestScrollToItem(0)
                     loadInitial(clearExisting = true)
                 }
             }
@@ -572,7 +572,7 @@ fun PhotosScreen(
             else -> {
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
                 val cachedItems = photosRepository.getCachedItems(space, albumId = albumId, folderId = null)
-                allPhotosGridState.scrollToItem(0)
+                allPhotosGridState.requestScrollToItem(0)
                 if (cachedItems != null) {
                     reloadSeq++
                     isLoading = false
@@ -604,7 +604,7 @@ fun PhotosScreen(
             if (pending != null && pending.first == key && loadedFolderKey == key && !isLoading) {
                 val saved = if (pending.second) folderScrollPositions[key] else null
                 val totalCount = folders.size + items.size
-                val maxIndex = totalCount.coerceAtLeast(0)
+                val maxIndex = (totalCount - 1).coerceAtLeast(0)
                 val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
                 val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
                 foldersGridState.scrollToItem(targetIndex, targetOffset)
@@ -858,29 +858,29 @@ fun PhotosScreen(
                                 count = catTotal,
                                 showPlus = knownCatTotal == null && hasMoreCategories,
                             )
-                            LazyVerticalGrid(
-                                state = categoriesGridState,
-                                columns = GridCells.Adaptive(minSize = 140.dp),
-                                contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                item(key = "cat_count_header", span = { GridItemSpan(maxLineSpan) }) {
-                                    PhotoTotalCountStrip(label = catHeaderLabel)
-                                }
-                                items(categories, key = { "cat_${it.kind}_${it.id}" }) { cat ->
-                                    CategoryAlbumCard(
-                                        category = cat,
-                                        countLabel = if (cat.itemCount > 0) s.photosItemCount(cat.itemCount) else "",
-                                        cacheNamespace = cacheNamespace,
-                                        imageLoader = imageLoader,
-                                        onClick = { selectedCategory = cat },
-                                    )
-                                }
-                                if (isLoadingMoreCategories) {
-                                    item(key = "cat_loading_more", span = { GridItemSpan(maxLineSpan) }) {
-                                        AutoLoadMoreFooter()
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                PhotoTotalCountStrip(label = catHeaderLabel)
+                                LazyVerticalGrid(
+                                    state = categoriesGridState,
+                                    columns = GridCells.Adaptive(minSize = 140.dp),
+                                    contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                ) {
+                                    items(categories, key = { "cat_${it.kind}_${it.id}" }) { cat ->
+                                        CategoryAlbumCard(
+                                            category = cat,
+                                            countLabel = if (cat.itemCount > 0) s.photosItemCount(cat.itemCount) else "",
+                                            cacheNamespace = cacheNamespace,
+                                            imageLoader = imageLoader,
+                                            onClick = { selectedCategory = cat },
+                                        )
+                                    }
+                                    if (isLoadingMoreCategories) {
+                                        item(key = "cat_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                            AutoLoadMoreFooter()
+                                        }
                                     }
                                 }
                             }
@@ -916,42 +916,42 @@ fun PhotosScreen(
                                     )
                                 }
                             }.joinToString("  ·  ")
-                            LazyVerticalGrid(
-                                state = foldersGridState,
-                                columns = GridCells.Adaptive(minSize = 124.dp),
-                                contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
                                 if (summaryLabel.isNotBlank()) {
-                                    item(key = "folder_count_header", span = { GridItemSpan(maxLineSpan) }) {
-                                        PhotoTotalCountStrip(label = summaryLabel)
+                                    PhotoTotalCountStrip(label = summaryLabel)
+                                }
+                                LazyVerticalGrid(
+                                    state = foldersGridState,
+                                    columns = GridCells.Adaptive(minSize = 124.dp),
+                                    contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                ) {
+                                    items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
+                                        FolderCard(
+                                            folder = folder,
+                                            cacheNamespace = cacheNamespace,
+                                            photosRepository = photosRepository,
+                                            imageLoader = imageLoader,
+                                            onClick = { openFolder(folder) },
+                                        )
                                     }
-                                }
-                                items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
-                                    FolderCard(
-                                        folder = folder,
-                                        cacheNamespace = cacheNamespace,
-                                        photosRepository = photosRepository,
-                                        imageLoader = imageLoader,
-                                        onClick = { openFolder(folder) },
-                                    )
-                                }
-                                items(items, key = { "item_${it.space}_${it.id}" }) { photo ->
-                                    PhotoGridTile(
-                                        item = photo,
-                                        cacheNamespace = cacheNamespace,
-                                        imageLoader = imageLoader,
-                                        onClick = {
-                                            val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
-                                            if (idx >= 0) viewingItemIndex = idx
-                                        },
-                                    )
-                                }
-                                if (isLoadingMore) {
-                                    item(key = "folder_loading_more", span = { GridItemSpan(maxLineSpan) }) {
-                                        AutoLoadMoreFooter()
+                                    items(items, key = { "item_${it.space}_${it.id}" }) { photo ->
+                                        PhotoGridTile(
+                                            item = photo,
+                                            cacheNamespace = cacheNamespace,
+                                            imageLoader = imageLoader,
+                                            onClick = {
+                                                val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                                if (idx >= 0) viewingItemIndex = idx
+                                            },
+                                        )
+                                    }
+                                    if (isLoadingMore) {
+                                        item(key = "folder_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                            AutoLoadMoreFooter()
+                                        }
                                     }
                                 }
                             }
@@ -980,31 +980,31 @@ fun PhotosScreen(
                             count = countValue,
                             showPlus = knownItemsTotal == null && hasMore,
                         )
-                        LazyVerticalGrid(
-                            state = allPhotosGridState,
-                            columns = GridCells.Adaptive(minSize = 104.dp),
-                            contentPadding = PaddingValues(bottom = bottomDockPadding),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            item(key = "items_count_header", span = { GridItemSpan(maxLineSpan) }) {
-                                PhotoTotalCountStrip(label = countLabel)
-                            }
-                            items(items, key = { "${it.space}_${it.id}" }) { photo ->
-                                PhotoGridTile(
-                                    item = photo,
-                                    cacheNamespace = cacheNamespace,
-                                    imageLoader = imageLoader,
-                                    onClick = {
-                                        val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
-                                        if (idx >= 0) viewingItemIndex = idx
-                                    },
-                                )
-                            }
-                            if (isLoadingMore) {
-                                item(key = "items_loading_more", span = { GridItemSpan(maxLineSpan) }) {
-                                    AutoLoadMoreFooter()
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            PhotoTotalCountStrip(label = countLabel)
+                            LazyVerticalGrid(
+                                state = allPhotosGridState,
+                                columns = GridCells.Adaptive(minSize = 104.dp),
+                                contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            ) {
+                                items(items, key = { "${it.space}_${it.id}" }) { photo ->
+                                    PhotoGridTile(
+                                        item = photo,
+                                        cacheNamespace = cacheNamespace,
+                                        imageLoader = imageLoader,
+                                        onClick = {
+                                            val idx = items.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                            if (idx >= 0) viewingItemIndex = idx
+                                        },
+                                    )
+                                }
+                                if (isLoadingMore) {
+                                    item(key = "items_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                        AutoLoadMoreFooter()
+                                    }
                                 }
                             }
                         }
