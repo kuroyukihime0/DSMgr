@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.4.8] - 2026-12-05
+
+### 构建与发布流水线优化
+- **Apple（macOS / iOS）Release CD 全面提速与稳定性优化**：
+  - 将 macOS Desktop（`.dmg`）与 iOS Unsigned IPA（`.ipa`）合并至同一台 `macos-15` Runner 顺序构建，只申请 1 台 macOS 机器并复用 Gradle 缓存，大幅减少排队超时；
+  - 新增 `~/.konan`（Kotlin/Native 工具链与平台库）跨次构建缓存，并为 `linkReleaseFrameworkIosArm64` 禁用独立 Kotlin/Native Compiler Daemon、配置单 JVM 4 GB 堆上限与 `--max-workers=2`，消除 7 GB Runner 内存争抢与磁盘 Swap；
+  - 为 iOS Release 关闭不必要的轻量调试信息（`-Xadd-light-debug=disable`）与 Xcode `.dSYM` 生成，并跳过 Homebrew 自动更新以加快构建速度。
+
+---
+
 ## [v1.4.7] - 2026-12-04
 
 ### 新增与优化
