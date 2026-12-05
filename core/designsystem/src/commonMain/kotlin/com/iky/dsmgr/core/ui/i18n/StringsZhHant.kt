@@ -385,6 +385,9 @@ object StringsZhHant : DsmgrStrings {
     override val photosSavedTo: (String) -> String = { "已儲存至：$it" }
     override val photosUnsupported = "目標裝置未安裝或未啟用 Synology Photos"
     override val photosItemCount: (Int) -> String = { "$it 項" }
+    override val photosTotalItems: (Int) -> String = { "共 $it 項" }
+    override val photosTotalFolders: (Int) -> String = { "$it 個資料夾" }
+    override val photosSimilarGroups: (Int) -> String = { "共 $it 組相似項目" }
     override val photosBackToAlbums = "返回相簿列表"
     override val photosViewAll = "全部相片"
     override val photosViewFolders = "資料夾"

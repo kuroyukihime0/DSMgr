@@ -107,11 +107,15 @@ fun PhotoFullScreenPreview(
         cacheNamespace = photosRepository.activeCacheNamespace(),
         photosRepository = photosRepository,
         imageLoader = imageLoader,
+        totalCount = items.size,
+        hasMore = false,
+        isLoadingMore = false,
         isDownloading = false,
         isDeleting = false,
         feedbackMessage = null,
         feedbackIsError = false,
         onClearFeedback = {},
+        onLoadMore = {},
         onDownload = {},
         onDelete = {},
         onDismiss = onDismiss,
@@ -125,11 +129,16 @@ internal fun PhotoFullScreenViewer(
     cacheNamespace: String,
     photosRepository: PhotosRepository,
     imageLoader: ImageLoader,
+    totalCount: Int?,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    autoPrefetchEnabled: Boolean = true,
     isDownloading: Boolean,
     isDeleting: Boolean,
     feedbackMessage: String?,
     feedbackIsError: Boolean,
     onClearFeedback: () -> Unit,
+    onLoadMore: () -> Unit,
     onDownload: (PhotoItem) -> Unit,
     onDelete: (PhotoItem) -> Unit,
     onDismiss: () -> Unit,
@@ -219,6 +228,13 @@ internal fun PhotoFullScreenViewer(
 
     val safeCurrentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
     val currentItem = items[safeCurrentPage]
+
+    // Seamlessly prefetch next page when swiping within 15 items of the loaded end
+    LaunchedEffect(safeCurrentPage, items.size, hasMore, isLoadingMore, autoPrefetchEnabled) {
+        if (autoPrefetchEnabled && hasMore && !isLoadingMore && items.size - 1 - safeCurrentPage <= 15) {
+            onLoadMore()
+        }
+    }
     val currentKey = "${currentItem.space}_${currentItem.id}"
     val isOriginalLoaded = originalBytesMap.containsKey(currentKey)
     val isLoadingOriginal = loadingOriginalKey == currentKey
@@ -362,8 +378,13 @@ internal fun PhotoFullScreenViewer(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val counterTotalText = when {
+                                totalCount != null && totalCount >= items.size -> totalCount.toString()
+                                hasMore -> "${items.size}+"
+                                else -> items.size.toString()
+                            }
                             Text(
-                                text = "${safeCurrentPage + 1} / ${items.size}",
+                                text = "${safeCurrentPage + 1} / $counterTotalText",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = chromeSubInk,
                             )
@@ -631,17 +652,18 @@ internal fun PhotoFullScreenViewer(
                                 }
                             }
 
-                            if (items.size > 1) {
+                            if (items.size > 1 || hasMore || isLoadingMore) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    val canPrev = pagerState.currentPage > 0
-                                    val canNext = pagerState.currentPage < items.lastIndex
+                                    val canPrev = safeCurrentPage > 0
+                                    val canNext = safeCurrentPage < items.lastIndex
                                     Surface(
                                         onClick = {
                                             if (canPrev) {
-                                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                                val target = (safeCurrentPage - 1).coerceIn(0, items.lastIndex)
+                                                scope.launch { pagerState.animateScrollToPage(target) }
                                             }
                                         },
                                         enabled = canPrev,
@@ -661,21 +683,32 @@ internal fun PhotoFullScreenViewer(
                                     Surface(
                                         onClick = {
                                             if (canNext) {
-                                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                                val target = (safeCurrentPage + 1).coerceIn(0, items.lastIndex)
+                                                scope.launch { pagerState.animateScrollToPage(target) }
+                                            } else if (hasMore && !isLoadingMore) {
+                                                onLoadMore()
                                             }
                                         },
-                                        enabled = canNext,
+                                        enabled = canNext || (hasMore && !isLoadingMore),
                                         shape = CircleShape,
                                         color = buttonBg,
                                         modifier = Modifier.size(34.dp),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = DsmgrIcons.ChevronRight,
-                                                contentDescription = s.photosNext,
-                                                tint = if (canNext) chromeInk else chromeInk.copy(alpha = 0.28f),
-                                                modifier = Modifier.size(20.dp),
-                                            )
+                                            if (!canNext && isLoadingMore) {
+                                                CircularProgressIndicator(
+                                                    color = accentColor,
+                                                    strokeWidth = 1.8.dp,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = DsmgrIcons.ChevronRight,
+                                                    contentDescription = s.photosNext,
+                                                    tint = if (canNext || hasMore) chromeInk else chromeInk.copy(alpha = 0.28f),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

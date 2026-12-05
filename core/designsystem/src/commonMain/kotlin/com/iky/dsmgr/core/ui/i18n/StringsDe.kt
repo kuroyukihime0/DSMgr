@@ -385,6 +385,9 @@ object StringsDe : DsmgrStrings {
     override val photosSavedTo: (String) -> String = { "Gespeichert unter: $it" }
     override val photosUnsupported = "Synology Photos ist auf diesem NAS nicht installiert oder aktiviert"
     override val photosItemCount: (Int) -> String = { "$it Elemente" }
+    override val photosTotalItems: (Int) -> String = { "$it Elemente" }
+    override val photosTotalFolders: (Int) -> String = { "$it Ordner" }
+    override val photosSimilarGroups: (Int) -> String = { "$it ähnliche Gruppen" }
     override val photosBackToAlbums = "Zurück zu Alben"
     override val photosViewAll = "Alle Fotos"
     override val photosViewFolders = "Ordner"
