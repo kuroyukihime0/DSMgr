@@ -296,13 +296,33 @@ class PhotosApiTest {
                     HttpStatusCode.OK,
                     headers,
                 )
-                form["api"] == "SYNO.Foto.Browse.SimilarItem" && form["method"] == "list" && form["group_id"] == null -> respond(
-                    """{"success": true, "data": {"total": 2, "list": [{"group_id": 501, "item_count": 3, "filename": "burst_1.jpg", "additional": {"thumbnail": {"unit_id": 9001, "cache_key": "k1"}}}]}}""",
+                form["api"] == "SYNO.Foto.Browse.SimilarItem" && form["method"] == "list" -> respond(
+                    """
+                    {
+                      "success": true,
+                      "data": {
+                        "list": [
+                          {
+                            "id": 9001,
+                            "filename": "burst_1.jpg",
+                            "type": "photo",
+                            "similar": {"id": 501, "count": 3, "top_pick": 9001, "item_id": [9001, 9002, 9003]},
+                            "additional": {"thumbnail": {"unit_id": 9001, "cache_key": "k1"}}
+                          },
+                          {
+                            "id": 9999,
+                            "filename": "ungrouped.jpg",
+                            "type": "photo"
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent(),
                     HttpStatusCode.OK,
                     headers,
                 )
-                form["api"] == "SYNO.Foto.Browse.SimilarItem" && form["method"] == "list" && form["group_id"] == "501" -> respond(
-                    """{"success": true, "data": {"total": 3, "list": [{"id": 9001, "filename": "burst_1.jpg", "type": "photo"}, {"id": 9002, "filename": "burst_2.jpg", "type": "photo"}]}}""",
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "get" && form["id"] == "[9001,9002,9003]" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 9001, "filename": "burst_1.jpg", "type": "photo"}, {"id": 9002, "filename": "burst_2.jpg", "type": "photo"}, {"id": 9003, "filename": "burst_3.jpg", "type": "photo"}]}}""",
                     HttpStatusCode.OK,
                     headers,
                 )
@@ -326,12 +346,17 @@ class PhotosApiTest {
         assertEquals(1, similarGroups.items.size)
         assertEquals(501L, similarGroups.items[0].id)
         assertEquals(3, similarGroups.items[0].itemCount)
-        assertEquals(2, similarGroups.totalCount)
+        assertEquals(listOf(9001L, 9002L, 9003L), similarGroups.items[0].memberItemIds)
+        assertEquals(1, similarGroups.totalCount)
 
         val groupPhotos = assertIs<DsmResult.Success<PhotoPage<PhotoItem>>>(
-            api.listSystemAlbumItemsPage(PhotoSystemAlbumKind.SIMILAR, categoryId = 501L),
+            api.listSystemAlbumItemsPage(
+                PhotoSystemAlbumKind.SIMILAR,
+                categoryId = 501L,
+                memberItemIds = similarGroups.items[0].memberItemIds,
+            ),
         ).data
-        assertEquals(2, groupPhotos.items.size)
+        assertEquals(3, groupPhotos.items.size)
         assertEquals(3, groupPhotos.totalCount)
     }
 
