@@ -134,4 +134,90 @@ class DashboardApiTest {
         assertIs<DsmResult.Success<Unit>>(api.shutdown())
         assertEquals(listOf("reboot", "shutdown"), methods)
     }
+
+    @Test
+    fun prefersCoreSystemTemperatureOverDsmInfoTemperature() = runTest {
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val compound = form["compound"].orEmpty()
+            assertEquals(true, compound.contains("SYNO.Core.System"))
+            assertEquals(true, compound.contains("\"method\":\"info\""))
+            respond(
+                """
+                {
+                  "success": true,
+                  "data": {
+                    "has_fail": false,
+                    "result": [
+                      {
+                        "api": "SYNO.Core.System",
+                        "method": "info",
+                        "version": 3,
+                        "success": true,
+                        "data": {"sys_temp": 45, "sys_tempwarn": false}
+                      },
+                      {
+                        "api": "SYNO.DSM.Info",
+                        "method": "getinfo",
+                        "version": 2,
+                        "success": true,
+                        "data": {"model": "DS923+", "version_string": "DSM 7.3.2-86009", "ram": 32768, "temperature": 60, "temperature_warn": true, "uptime": 210141}
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent(),
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val client = SynologyApiClient("https://nas.local:5001", HttpClient(engine), testRegistry)
+        val api = DashboardApi(client)
+
+        val result = assertIs<DsmResult.Success<DashboardSnapshot>>(api.fetchSnapshot(includeStorageAndConnections = false))
+        assertEquals(45, result.data.systemInfo?.temperature)
+        assertEquals(false, result.data.systemInfo?.temperatureWarn)
+    }
+
+    @Test
+    fun fallsBackToDsmInfoTemperatureWhenCoreSystemInvalidOrMissingWarn() = runTest {
+        val engine = MockEngine {
+            respond(
+                """
+                {
+                  "success": true,
+                  "data": {
+                    "has_fail": false,
+                    "result": [
+                      {
+                        "api": "SYNO.Core.System",
+                        "method": "info",
+                        "version": 3,
+                        "success": true,
+                        "data": {"sys_temp": 0}
+                      },
+                      {
+                        "api": "SYNO.DSM.Info",
+                        "method": "getinfo",
+                        "version": 2,
+                        "success": true,
+                        "data": {"model": "DS923+", "version_string": "DSM 7.3.2-86009", "ram": 32768, "temperature": 48, "temperature_warn": true, "uptime": 100}
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent(),
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val client = SynologyApiClient("https://nas.local:5001", HttpClient(engine), testRegistry)
+        val api = DashboardApi(client)
+
+        val result = assertIs<DsmResult.Success<DashboardSnapshot>>(api.fetchSnapshot(includeStorageAndConnections = false))
+        assertEquals(48, result.data.systemInfo?.temperature)
+        assertEquals(true, result.data.systemInfo?.temperatureWarn)
+    }
 }

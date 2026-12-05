@@ -55,11 +55,17 @@ enum class PhotoSystemAlbumKind(val isCategoryList: Boolean) {
     FAVORITES(false),
     PEOPLE(true),
     CONCEPTS(true),
-    SIMILAR(false),
+    SIMILAR(true),
     PLACES(true),
     TAGS(true),
     VIDEOS(false),
 }
+
+@Serializable
+data class PhotoPage<T>(
+    val items: List<T>,
+    val totalCount: Int? = null,
+)
 
 @Serializable
 data class PhotoCategoryItem(
@@ -70,6 +76,7 @@ data class PhotoCategoryItem(
     val coverCacheKey: String = "",
     val coverThumbnailType: String = "unit",
     val kind: PhotoSystemAlbumKind,
+    val space: PhotoSpace = PhotoSpace.PERSONAL,
 )
 
 @Serializable

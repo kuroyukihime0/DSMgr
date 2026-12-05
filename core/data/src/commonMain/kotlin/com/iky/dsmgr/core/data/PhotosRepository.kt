@@ -8,10 +8,12 @@ import com.iky.dsmgr.core.model.PhotoCategoryItem
 import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
+import com.iky.dsmgr.core.model.PhotoPage
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
@@ -23,7 +25,9 @@ data class PhotoCoverRef(
 interface PhotosRepository {
     fun activeCacheNamespace(): String
     fun getCachedItems(space: PhotoSpace, albumId: Long?, folderId: Long?): List<PhotoItem>? = null
+    fun getCachedItemsTotal(space: PhotoSpace, albumId: Long?, folderId: Long?): Int? = null
     fun getCachedFolders(space: PhotoSpace, parentId: Long?): List<PhotoFolder>? = null
+    fun getCachedFoldersTotal(space: PhotoSpace, parentId: Long?): Int? = null
     fun getCachedAlbums(): List<PhotoAlbum>? = null
     fun clearSessionCache() {}
 
@@ -35,6 +39,17 @@ interface PhotosRepository {
         limit: Int = 60,
     ): DsmResult<List<PhotoItem>>
 
+    suspend fun listItemsPage(
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+        albumId: Long? = null,
+        folderId: Long? = null,
+        offset: Int = 0,
+        limit: Int = 60,
+    ): DsmResult<PhotoPage<PhotoItem>> = when (val res = listItems(space, albumId, folderId, offset, limit)) {
+        is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
+        is DsmResult.Failure -> res
+    }
+
     suspend fun listAlbums(offset: Int = 0, limit: Int = 100): DsmResult<List<PhotoAlbum>>
 
     suspend fun listFolders(
@@ -44,6 +59,16 @@ interface PhotosRepository {
         limit: Int = 100,
     ): DsmResult<List<PhotoFolder>>
 
+    suspend fun listFoldersPage(
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+        parentId: Long? = null,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<PhotoPage<PhotoFolder>> = when (val res = listFolders(space, parentId, offset, limit)) {
+        is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
+        is DsmResult.Failure -> res
+    }
+
     suspend fun resolveRootFolderId(space: PhotoSpace): Long? = null
 
     suspend fun listSystemAlbumItems(
@@ -51,13 +76,34 @@ interface PhotosRepository {
         categoryId: Long? = null,
         offset: Int = 0,
         limit: Int = 60,
+        space: PhotoSpace = PhotoSpace.PERSONAL,
     ): DsmResult<List<PhotoItem>> = DsmResult.Success(emptyList())
+
+    suspend fun listSystemAlbumItemsPage(
+        kind: PhotoSystemAlbumKind,
+        categoryId: Long? = null,
+        offset: Int = 0,
+        limit: Int = 60,
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+    ): DsmResult<PhotoPage<PhotoItem>> = when (val res = listSystemAlbumItems(kind, categoryId, offset, limit, space)) {
+        is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
+        is DsmResult.Failure -> res
+    }
 
     suspend fun listSystemCategories(
         kind: PhotoSystemAlbumKind,
         offset: Int = 0,
         limit: Int = 100,
     ): DsmResult<List<PhotoCategoryItem>> = DsmResult.Success(emptyList())
+
+    suspend fun listSystemCategoriesPage(
+        kind: PhotoSystemAlbumKind,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<PhotoPage<PhotoCategoryItem>> = when (val res = listSystemCategories(kind, offset, limit)) {
+        is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
+        is DsmResult.Failure -> res
+    }
 
     suspend fun resolveFolderCover(
         space: PhotoSpace,
@@ -109,7 +155,9 @@ class DefaultPhotosRepository(
     private val folderCoverCache = MutableStateFlow<Map<String, PhotoCoverRef?>>(emptyMap())
     private val rootFolderIdCache = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val itemsCache = MutableStateFlow<Map<String, List<PhotoItem>>>(emptyMap())
+    private val itemsTotalCache = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val foldersCache = MutableStateFlow<Map<String, List<PhotoFolder>>>(emptyMap())
+    private val foldersTotalCache = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val albumsCache = MutableStateFlow<Map<String, List<PhotoAlbum>>>(emptyMap())
 
     init {
@@ -137,9 +185,19 @@ class DefaultPhotosRepository(
         return itemsCache.value[itemsKey(ns, space, albumId, folderId)]
     }
 
+    override fun getCachedItemsTotal(space: PhotoSpace, albumId: Long?, folderId: Long?): Int? {
+        val ns = currentSessionNamespace() ?: return null
+        return itemsTotalCache.value[itemsKey(ns, space, albumId, folderId)]
+    }
+
     override fun getCachedFolders(space: PhotoSpace, parentId: Long?): List<PhotoFolder>? {
         val ns = currentSessionNamespace() ?: return null
         return foldersCache.value[foldersKey(ns, space, parentId)]
+    }
+
+    override fun getCachedFoldersTotal(space: PhotoSpace, parentId: Long?): Int? {
+        val ns = currentSessionNamespace() ?: return null
+        return foldersTotalCache.value[foldersKey(ns, space, parentId)]
     }
 
     override fun getCachedAlbums(): List<PhotoAlbum>? {
@@ -151,7 +209,9 @@ class DefaultPhotosRepository(
         folderCoverCache.value = emptyMap()
         rootFolderIdCache.value = emptyMap()
         itemsCache.value = emptyMap()
+        itemsTotalCache.value = emptyMap()
         foldersCache.value = emptyMap()
+        foldersTotalCache.value = emptyMap()
         albumsCache.value = emptyMap()
     }
 
@@ -161,12 +221,27 @@ class DefaultPhotosRepository(
         folderId: Long?,
         offset: Int,
         limit: Int,
-    ): DsmResult<List<PhotoItem>> {
+    ): DsmResult<List<PhotoItem>> =
+        authRepository.withActiveClient { PhotosApi(it).listItems(space, albumId, folderId, offset, limit) }
+
+    override suspend fun listItemsPage(
+        space: PhotoSpace,
+        albumId: Long?,
+        folderId: Long?,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<PhotoPage<PhotoItem>> {
         val ns = currentSessionNamespace()
-        val res = authRepository.withActiveClient { PhotosApi(it).listItems(space, albumId, folderId, offset, limit) }
+        val res = authRepository.withActiveClient { PhotosApi(it).listItemsPage(space, albumId, folderId, offset, limit) }
         if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
             val key = itemsKey(ns, space, albumId, folderId)
-            itemsCache.update { prev -> putBounded(prev, key, res.data, MAX_LIST_CACHE_ENTRIES) }
+            itemsCache.update { prev -> putBounded(prev, key, res.data.items, MAX_LIST_CACHE_ENTRIES) }
+            val total = res.data.totalCount
+            if (total != null) {
+                itemsTotalCache.update { prev -> putBounded(prev, key, total, MAX_LIST_CACHE_ENTRIES) }
+            } else {
+                itemsTotalCache.update { prev -> prev - key }
+            }
         }
         return res
     }
@@ -185,12 +260,26 @@ class DefaultPhotosRepository(
         parentId: Long?,
         offset: Int,
         limit: Int,
-    ): DsmResult<List<PhotoFolder>> {
+    ): DsmResult<List<PhotoFolder>> =
+        authRepository.withActiveClient { PhotosApi(it).listFolders(space, parentId, offset, limit) }
+
+    override suspend fun listFoldersPage(
+        space: PhotoSpace,
+        parentId: Long?,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<PhotoPage<PhotoFolder>> {
         val ns = currentSessionNamespace()
-        val res = authRepository.withActiveClient { PhotosApi(it).listFolders(space, parentId, offset, limit) }
+        val res = authRepository.withActiveClient { PhotosApi(it).listFoldersPage(space, parentId, offset, limit) }
         if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
             val key = foldersKey(ns, space, parentId)
-            foldersCache.update { prev -> putBounded(prev, key, res.data, MAX_LIST_CACHE_ENTRIES) }
+            foldersCache.update { prev -> putBounded(prev, key, res.data.items, MAX_LIST_CACHE_ENTRIES) }
+            val total = res.data.totalCount
+            if (total != null) {
+                foldersTotalCache.update { prev -> putBounded(prev, key, total, MAX_LIST_CACHE_ENTRIES) }
+            } else {
+                foldersTotalCache.update { prev -> prev - key }
+            }
         }
         return res
     }
@@ -214,8 +303,18 @@ class DefaultPhotosRepository(
         categoryId: Long?,
         offset: Int,
         limit: Int,
+        space: PhotoSpace,
     ): DsmResult<List<PhotoItem>> =
-        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItems(kind, categoryId, offset, limit) }
+        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItems(kind, categoryId, offset, limit, space) }
+
+    override suspend fun listSystemAlbumItemsPage(
+        kind: PhotoSystemAlbumKind,
+        categoryId: Long?,
+        offset: Int,
+        limit: Int,
+        space: PhotoSpace,
+    ): DsmResult<PhotoPage<PhotoItem>> =
+        authRepository.withActiveClient { PhotosApi(it).listSystemAlbumItemsPage(kind, categoryId, offset, limit, space = space) }
 
     override suspend fun listSystemCategories(
         kind: PhotoSystemAlbumKind,
@@ -223,6 +322,13 @@ class DefaultPhotosRepository(
         limit: Int,
     ): DsmResult<List<PhotoCategoryItem>> =
         authRepository.withActiveClient { PhotosApi(it).listSystemCategories(kind, offset, limit) }
+
+    override suspend fun listSystemCategoriesPage(
+        kind: PhotoSystemAlbumKind,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<PhotoPage<PhotoCategoryItem>> =
+        authRepository.withActiveClient { PhotosApi(it).listSystemCategoriesPage(kind, offset, limit) }
 
     override suspend fun resolveFolderCover(
         space: PhotoSpace,
@@ -412,9 +518,27 @@ class DefaultPhotosRepository(
     override suspend fun deleteItem(item: PhotoItem): DsmResult<Unit> {
         val res = authRepository.withActiveClient { PhotosApi(it).deleteItem(item) }
         if (res is DsmResult.Success) {
-            itemsCache.update { prev ->
+            val previousItems = itemsCache.getAndUpdate { prev ->
                 prev.mapValues { (_, list) ->
                     list.filterNot { it.id == item.id && it.space == item.space }
+                }
+            }
+            val removedKeys = previousItems.mapNotNullTo(mutableSetOf()) { (key, list) ->
+                if (list.any { it.id == item.id && it.space == item.space }) key else null
+            }
+            val spaceToken = "_${item.space.name}_"
+            itemsTotalCache.update { prev ->
+                buildMap {
+                    prev.forEach { (key, total) ->
+                        when {
+                            key in removedKeys -> put(key, (total - 1).coerceAtLeast(0))
+                            key.contains(spaceToken) || !key.contains("_a-") -> {
+                                // Invalidate totals for views in the same space or custom albums when
+                                // deleting an item that may have lived on page 2+ (not in itemsCache).
+                            }
+                            else -> put(key, total)
+                        }
+                    }
                 }
             }
             folderCoverCache.update { prev ->

@@ -184,14 +184,18 @@ fun FilesScreen(
             loadedPathKey = currentPath.orEmpty()
             errorText = null
         } else {
+            entries = emptyList()
             reload(currentPath)
         }
     }
 
-    val filteredEntries = remember(entries, searchQuery) {
-        val unique = entries.distinctBy { it.path }
+    val uniqueEntries = remember(entries) {
+        entries.distinctBy { it.path }
+    }
+
+    val filteredEntries = remember(uniqueEntries, searchQuery) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) unique else unique.filter { it.name.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) uniqueEntries else uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
     }
 
     LaunchedEffect(currentPath, loadedPathKey, filteredEntries.size, isLoading) {
@@ -199,7 +203,7 @@ fun FilesScreen(
         val pending = pendingScrollTarget
         if (pending != null && pending.first == targetKey && loadedPathKey == targetKey && !isLoading) {
             val saved = if (pending.second) scrollPositions[targetKey] else null
-            val maxIndex = (filteredEntries.size - 1).coerceAtLeast(0)
+            val maxIndex = filteredEntries.size.coerceAtLeast(0)
             val targetIndex = (saved?.first ?: 0).coerceIn(0, maxIndex)
             val targetOffset = if (saved != null && saved.first <= maxIndex) saved.second else 0
             listState.scrollToItem(targetIndex, targetOffset)
@@ -373,11 +377,26 @@ fun FilesScreen(
                 }
 
                 else -> {
+                    val countText = if (searchQuery.isBlank()) {
+                        s.photosTotalItems(uniqueEntries.size)
+                    } else {
+                        "${filteredEntries.size} / ${uniqueEntries.size}"
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottomDockPadding),
                     ) {
+                        item(key = "files_count_header") {
+                            Text(
+                                text = countText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 4.dp, bottom = 6.dp),
+                            )
+                        }
                         items(filteredEntries, key = { it.path }) { entry ->
                             FileEntryRow(
                                 entry = entry,

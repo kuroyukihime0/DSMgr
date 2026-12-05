@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.PhotoCategoryItem
 import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
+import com.iky.dsmgr.core.model.PhotoPage
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import io.ktor.client.HttpClient
@@ -34,6 +35,8 @@ class PhotosApiTest {
             "SYNO.Foto.Thumbnail" to ApiDescriptor("SYNO.Foto.Thumbnail", "entry.cgi", 1, 2),
             "SYNO.Foto.Browse.RecentlyAdded" to ApiDescriptor("SYNO.Foto.Browse.RecentlyAdded", "entry.cgi", 1, 4),
             "SYNO.Foto.Browse.Person" to ApiDescriptor("SYNO.Foto.Browse.Person", "entry.cgi", 1, 4),
+            "SYNO.Foto.Browse.SimilarItem" to ApiDescriptor("SYNO.Foto.Browse.SimilarItem", "entry.cgi", 1, 4),
+            "SYNO.Foto.Favorite" to ApiDescriptor("SYNO.Foto.Favorite", "entry.cgi", 1, 1),
         ),
     )
 
@@ -275,5 +278,94 @@ class PhotosApiTest {
             ),
             deletedCalls,
         )
+    }
+
+    @Test
+    fun listsFavoritesViaFilterAndSimilarGroupsWithTotalCounts() = runTest {
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val form = assertIs<FormDataContent>(request.body).formData
+            when {
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "list_with_filter" && form["favorite"] == "true" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 888, "filename": "fav_only.jpg", "type": "photo", "filesize": 512}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "count_with_filter" && form["favorite"] == "true" -> respond(
+                    """{"success": true, "data": {"count": 1}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.SimilarItem" && form["method"] == "list" && form["group_id"] == null -> respond(
+                    """{"success": true, "data": {"total": 2, "list": [{"group_id": 501, "item_count": 3, "filename": "burst_1.jpg", "additional": {"thumbnail": {"unit_id": 9001, "cache_key": "k1"}}}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.SimilarItem" && form["method"] == "list" && form["group_id"] == "501" -> respond(
+                    """{"success": true, "data": {"total": 3, "list": [{"id": 9001, "filename": "burst_1.jpg", "type": "photo"}, {"id": 9002, "filename": "burst_2.jpg", "type": "photo"}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = PhotosApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val favPage = assertIs<DsmResult.Success<PhotoPage<PhotoItem>>>(
+            api.listSystemAlbumItemsPage(PhotoSystemAlbumKind.FAVORITES),
+        ).data
+        assertEquals(1, favPage.items.size)
+        assertEquals("fav_only.jpg", favPage.items[0].filename)
+        assertEquals(1, favPage.totalCount)
+
+        assertTrue(PhotoSystemAlbumKind.SIMILAR.isCategoryList)
+        val similarGroups = assertIs<DsmResult.Success<PhotoPage<PhotoCategoryItem>>>(
+            api.listSystemCategoriesPage(PhotoSystemAlbumKind.SIMILAR),
+        ).data
+        assertEquals(1, similarGroups.items.size)
+        assertEquals(501L, similarGroups.items[0].id)
+        assertEquals(3, similarGroups.items[0].itemCount)
+        assertEquals(2, similarGroups.totalCount)
+
+        val groupPhotos = assertIs<DsmResult.Success<PhotoPage<PhotoItem>>>(
+            api.listSystemAlbumItemsPage(PhotoSystemAlbumKind.SIMILAR, categoryId = 501L),
+        ).data
+        assertEquals(2, groupPhotos.items.size)
+        assertEquals(3, groupPhotos.totalCount)
+    }
+
+    @Test
+    fun nonPagedWrappersSkipCountAndFavoritesNeverFallbackToUnfilteredList() = runTest {
+        val methodsCalled = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val form = assertIs<FormDataContent>(request.body).formData
+            methodsCalled += "${form["api"]}:${form["method"]}"
+            when {
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "list" -> respond(
+                    """{"success": true, "data": {"list": [{"id": 1, "filename": "a.jpg", "type": "photo"}]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                form["api"] == "SYNO.Foto.Browse.Item" && form["method"] == "list_with_filter" -> respond(
+                    """{"success": false, "error": {"code": 103}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = PhotosApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val items = assertIs<DsmResult.Success<List<PhotoItem>>>(api.listItems(offset = 0, limit = 1)).data
+        assertEquals(1, items.size)
+        assertTrue(methodsCalled.none { it.endsWith(":count") || it.endsWith(":count_with_filter") })
+
+        methodsCalled.clear()
+        val favRes = api.listSystemAlbumItemsPage(PhotoSystemAlbumKind.FAVORITES)
+        assertIs<DsmResult.Failure>(favRes)
+        assertTrue(methodsCalled.none { it == "SYNO.Foto.Browse.Item:list" })
     }
 }
