@@ -63,6 +63,16 @@ private class IosImportPickerDelegate(
     private val onResult: (List<PickedLocalFile>) -> Unit,
 ) : NSObject(), UIDocumentPickerDelegateProtocol {
     private var completed = false
+    private var didReceiveCallback = false
+
+    fun hasReceivedCallback(): Boolean {
+        mediaPickerLock.lock()
+        return try {
+            didReceiveCallback
+        } finally {
+            mediaPickerLock.unlock()
+        }
+    }
 
     fun isCompleted(): Boolean {
         mediaPickerLock.lock()
@@ -90,6 +100,9 @@ private class IosImportPickerDelegate(
         controller: UIDocumentPickerViewController,
         didPickDocumentsAtURLs: List<*>,
     ) {
+        mediaPickerLock.lock()
+        didReceiveCallback = true
+        mediaPickerLock.unlock()
         val urls = didPickDocumentsAtURLs.filterIsInstance<NSURL>()
         if (urls.isEmpty()) {
             finish(emptyList())
@@ -143,6 +156,9 @@ private class IosImportPickerDelegate(
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+        mediaPickerLock.lock()
+        didReceiveCallback = true
+        mediaPickerLock.unlock()
         finish(emptyList())
     }
 }
@@ -214,7 +230,7 @@ private suspend fun pickIosLocalFiles(allowMultiple: Boolean): List<PickedLocalF
         picker.delegate = delegate
         picker.allowsMultipleSelection = allowMultiple
         topController.presentViewController(picker, animated = true) {
-            if (topController.presentedViewController !== picker) {
+            if (picker.presentingViewController == null && !delegate.hasReceivedCallback()) {
                 delegate.finish(emptyList())
             }
         }
