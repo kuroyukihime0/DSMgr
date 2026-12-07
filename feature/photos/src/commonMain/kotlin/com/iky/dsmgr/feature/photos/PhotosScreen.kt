@@ -934,15 +934,26 @@ fun PhotosScreen(
                 initialPage = activeTab.ordinal,
                 pageCount = { PhotosTab.entries.size },
             )
+            var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
             LaunchedEffect(photosPagerState) {
-                snapshotFlow { photosPagerState.settledPage }.collect { page ->
+                snapshotFlow { photosPagerState.currentPage }.collect { page ->
+                    val target = programmaticTargetPage
+                    if (target != null && page != target) return@collect
                     val tab = PhotosTab.entries.getOrNull(page) ?: return@collect
                     if (tab != currentActiveTab) currentSwitchTab(tab)
                 }
             }
             LaunchedEffect(activeTab) {
-                if (photosPagerState.currentPage != activeTab.ordinal || photosPagerState.currentPageOffsetFraction != 0f) {
-                    photosPagerState.animateScrollToPage(activeTab.ordinal)
+                val targetPage = activeTab.ordinal
+                if (photosPagerState.currentPage != targetPage) {
+                    programmaticTargetPage = targetPage
+                    try {
+                        photosPagerState.animateScrollToPage(targetPage)
+                    } finally {
+                        if (programmaticTargetPage == targetPage) {
+                            programmaticTargetPage = null
+                        }
+                    }
                 }
             }
 

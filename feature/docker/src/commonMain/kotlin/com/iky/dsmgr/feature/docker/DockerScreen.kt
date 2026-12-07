@@ -415,15 +415,26 @@ fun DockerScreen(
             initialPage = activeTab.ordinal,
             pageCount = { DockerTab.entries.size },
         )
+        var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(pagerState) {
-            snapshotFlow { pagerState.settledPage }.collect { page ->
+            snapshotFlow { pagerState.currentPage }.collect { page ->
+                val target = programmaticTargetPage
+                if (target != null && page != target) return@collect
                 val tab = DockerTab.entries.getOrNull(page) ?: return@collect
                 if (activeTabName != tab.name) activeTabName = tab.name
             }
         }
         LaunchedEffect(activeTab) {
-            if (pagerState.currentPage != activeTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                pagerState.animateScrollToPage(activeTab.ordinal)
+            val targetPage = activeTab.ordinal
+            if (pagerState.currentPage != targetPage) {
+                programmaticTargetPage = targetPage
+                try {
+                    pagerState.animateScrollToPage(targetPage)
+                } finally {
+                    if (programmaticTargetPage == targetPage) {
+                        programmaticTargetPage = null
+                    }
+                }
             }
         }
 

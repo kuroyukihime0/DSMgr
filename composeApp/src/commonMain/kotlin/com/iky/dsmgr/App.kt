@@ -601,8 +601,11 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                 initialPage = MobileRootTabs.indexOf(selectedTab).coerceAtLeast(0),
                                 pageCount = { MobileRootTabs.size },
                             )
+                            var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
                             LaunchedEffect(rootPagerState) {
-                                snapshotFlow { rootPagerState.settledPage }.collect { page ->
+                                snapshotFlow { rootPagerState.currentPage }.collect { page ->
+                                    val target = programmaticTargetPage
+                                    if (target != null && page != target) return@collect
                                     val tab = MobileRootTabs.getOrNull(page) ?: return@collect
                                     if (selectedTabName != tab.name) {
                                         lastRootTabName = tab.name
@@ -612,8 +615,15 @@ private fun AdaptiveMainShell(sessionKey: String) {
                             }
                             LaunchedEffect(selectedTab) {
                                 val targetPage = MobileRootTabs.indexOf(selectedTab)
-                                if (targetPage >= 0 && (rootPagerState.currentPage != targetPage || rootPagerState.currentPageOffsetFraction != 0f)) {
-                                    rootPagerState.animateScrollToPage(targetPage)
+                                if (targetPage >= 0 && rootPagerState.currentPage != targetPage) {
+                                    programmaticTargetPage = targetPage
+                                    try {
+                                        rootPagerState.animateScrollToPage(targetPage)
+                                    } finally {
+                                        if (programmaticTargetPage == targetPage) {
+                                            programmaticTargetPage = null
+                                        }
+                                    }
                                 }
                             }
                             Box(modifier = Modifier.fillMaxSize()) {

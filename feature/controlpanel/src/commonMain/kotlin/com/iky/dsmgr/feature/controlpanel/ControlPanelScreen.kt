@@ -219,15 +219,26 @@ fun ControlPanelScreen(
                 initialPage = selectedTab.ordinal,
                 pageCount = { ControlPanelTab.entries.size },
             )
+            var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
             LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
+                snapshotFlow { pagerState.currentPage }.collect { page ->
+                    val target = programmaticTargetPage
+                    if (target != null && page != target) return@collect
                     val tab = ControlPanelTab.entries.getOrNull(page) ?: return@collect
                     if (selectedTabName != tab.name) selectedTabName = tab.name
                 }
             }
             LaunchedEffect(selectedTab) {
-                if (pagerState.currentPage != selectedTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                    pagerState.animateScrollToPage(selectedTab.ordinal)
+                val targetPage = selectedTab.ordinal
+                if (pagerState.currentPage != targetPage) {
+                    programmaticTargetPage = targetPage
+                    try {
+                        pagerState.animateScrollToPage(targetPage)
+                    } finally {
+                        if (programmaticTargetPage == targetPage) {
+                            programmaticTargetPage = null
+                        }
+                    }
                 }
             }
 

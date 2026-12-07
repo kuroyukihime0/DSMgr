@@ -111,15 +111,26 @@ fun LogsScreen(
     )
     val chipRowState = rememberLazyListState()
     val displayFilter = LogLevelFilter.entries.getOrElse(pagerState.currentPage) { filter }
+    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { page ->
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            val targetPage = programmaticTargetPage
+            if (targetPage != null && page != targetPage) return@collect
             val target = LogLevelFilter.entries.getOrNull(page) ?: return@collect
             if (filterName != target.name) filterName = target.name
         }
     }
     LaunchedEffect(filter) {
-        if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-            pagerState.animateScrollToPage(filter.ordinal)
+        val targetPage = filter.ordinal
+        if (pagerState.currentPage != targetPage) {
+            programmaticTargetPage = targetPage
+            try {
+                pagerState.animateScrollToPage(targetPage)
+            } finally {
+                if (programmaticTargetPage == targetPage) {
+                    programmaticTargetPage = null
+                }
+            }
         }
     }
     LaunchedEffect(displayFilter) {
