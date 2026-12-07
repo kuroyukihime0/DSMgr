@@ -312,6 +312,11 @@ internal fun PhotoFullScreenViewer(
     LaunchedEffect(Unit) {
         runCatching { viewerFocusRequester.requestFocus() }
     }
+    LaunchedEffect(infoTargetItem, pendingDeleteItem) {
+        if (infoTargetItem == null && pendingDeleteItem == null) {
+            runCatching { viewerFocusRequester.requestFocus() }
+        }
+    }
 
     FullScreenOverlay {
         PlatformDarkSystemBarsEffect(darkBackground = useDarkSurface)
@@ -1191,18 +1196,32 @@ private fun ZoomablePhotoPage(
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
             .pointerInput(item.space, item.id) {
+                var scrollSnapJob: Job? = null
+                var targetScale = scaleAnim.value
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         if (event.type == PointerEventType.Scroll) {
-                            val scrollY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
-                            if (scrollY != 0f) {
+                            var scrollX = 0f
+                            var scrollY = 0f
+                            event.changes.forEach { change ->
+                                scrollX += change.scrollDelta.x
+                                scrollY += change.scrollDelta.y
+                            }
+                            // Only zoom on predominantly vertical wheel/scroll gestures so horizontal trackpad swipes still page
+                            val absY = kotlin.math.abs(scrollY)
+                            val absX = kotlin.math.abs(scrollX)
+                            if (absY > absX && absY > 0.05f) {
+                                val base = if (scrollSnapJob?.isActive == true) targetScale else scaleAnim.value
                                 val factor = if (scrollY < 0f) 1.18f else 1f / 1.18f
-                                val nextScale = (scaleAnim.value * factor).coerceIn(1f, 5f)
-                                val nextOffset = if (nextScale <= 1.02f) Offset.Zero else clampOffset(offsetAnim.value, nextScale)
+                                val nextScale = (base * factor).coerceIn(1f, 8f)
+                                targetScale = if (nextScale <= 1.02f) 1f else nextScale
+                                val nextOffset = if (targetScale <= 1f) Offset.Zero else clampOffset(offsetAnim.value, targetScale)
                                 zoomAnimJob?.cancel()
-                                scope.launch {
-                                    scaleAnim.snapTo(if (nextScale <= 1.02f) 1f else nextScale)
+                                scrollSnapJob?.cancel()
+                                val snapScale = targetScale
+                                scrollSnapJob = scope.launch {
+                                    scaleAnim.snapTo(snapScale)
                                     offsetAnim.snapTo(nextOffset)
                                 }
                                 event.changes.forEach { it.consume() }

@@ -3,7 +3,9 @@ package com.iky.dsmgr.core.data
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
+import platform.CoreGraphics.CGRectMake
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.AVFoundation.AVPlayer
 import platform.AVFoundation.play
@@ -219,6 +221,10 @@ actual suspend fun shareOrOpenLocalFile(filePath: String): Boolean =
             )
             activityVc.popoverPresentationController?.apply {
                 sourceView = topController.view
+                topController.view.bounds.useContents {
+                    sourceRect = CGRectMake(size.width / 2.0, size.height / 2.0, 1.0, 1.0)
+                }
+                permittedArrowDirections = 0u
             }
             topController.presentViewController(activityVc, animated = true) {
                 if (cont.isActive) cont.resume(true)

@@ -14,17 +14,23 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
-private val downloadedAndroidUris = ConcurrentHashMap<String, Uri>()
+private val downloadedAndroidUrisLock = Any()
+private val downloadedAndroidUris = LinkedHashMap<String, Uri>(64, 0.75f, true)
 
 internal fun rememberAndroidDownloadedUri(displayPath: String, uri: Uri) {
-    if (downloadedAndroidUris.size > 100) {
-        downloadedAndroidUris.clear()
+    synchronized(downloadedAndroidUrisLock) {
+        downloadedAndroidUris[displayPath] = uri
+        while (downloadedAndroidUris.size > 100) {
+            val eldestKey = downloadedAndroidUris.keys.firstOrNull() ?: break
+            downloadedAndroidUris.remove(eldestKey)
+        }
     }
-    downloadedAndroidUris[displayPath] = uri
 }
 
 internal fun resolveAndroidDownloadedUri(displayPath: String): Uri? =
-    downloadedAndroidUris[displayPath]
+    synchronized(downloadedAndroidUrisLock) {
+        downloadedAndroidUris[displayPath]
+    }
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 

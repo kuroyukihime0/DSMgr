@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
@@ -522,6 +524,27 @@ fun DsmgrSearchField(
 }
 
 /**
+ * Runs [onRefresh] when the global Cmd/Ctrl+R refresh shortcut increments [LocalGlobalRefreshTick],
+ * ignoring any historical tick that was already present when this composable first entered composition.
+ */
+@Composable
+fun OnGlobalRefresh(
+    enabled: Boolean = true,
+    onRefresh: suspend () -> Unit,
+) {
+    val tick = LocalGlobalRefreshTick.current
+    var lastHandledTick by remember { mutableStateOf(tick) }
+    LaunchedEffect(tick, enabled) {
+        if (tick != lastHandledTick) {
+            lastHandledTick = tick
+            if (enabled) {
+                onRefresh()
+            }
+        }
+    }
+}
+
+/**
  * Unified pull-to-refresh wrapper for scrollable pages.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -619,6 +642,7 @@ fun DsmgrBanner(
             if (!actionLabel.isNullOrBlank() && onAction != null) {
                 TextButton(
                     onClick = onAction,
+                    colors = ButtonDefaults.textButtonColors(contentColor = fg),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
                     Text(

@@ -53,6 +53,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -134,9 +135,8 @@ fun DownloadStationScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
-    val globalRefreshTick = LocalGlobalRefreshTick.current
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0 && !isPollingPaused) reload(manual = true)
+    OnGlobalRefresh(enabled = !isPollingPaused) {
+        reload(manual = true)
     }
     LaunchedEffect(lifecycleOwner, isPollingPaused) {
         if (isPollingPaused) return@LaunchedEffect

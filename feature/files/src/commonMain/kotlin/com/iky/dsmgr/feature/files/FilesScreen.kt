@@ -50,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -80,6 +81,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -323,14 +325,12 @@ fun FilesScreen(
     }
 
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
-    val globalRefreshTick = LocalGlobalRefreshTick.current
     val palette = dsmgrColors
     var showHeaderMenu by remember { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0 && isPageActive) {
-            reload()
-        }
+    OnGlobalRefresh(enabled = isPageActive) {
+        reload()
     }
 
     backHandler(imagePreviewEntry != null || currentPath != null) {
@@ -353,13 +353,19 @@ fun FilesScreen(
             if (keyEvent.type == KeyEventType.KeyDown &&
                 keyEvent.key == Key.Backspace &&
                 isPageActive &&
+                !isSearchFocused &&
                 currentPath != null &&
                 searchQuery.isEmpty() &&
                 imagePreviewEntry == null &&
                 previewEntry == null &&
                 !showCreateFolderDialog &&
                 !showUploadTextDialog &&
-                renamingEntry == null
+                !showSharingDialog &&
+                !showTransfersDialog &&
+                renamingEntry == null &&
+                deletingEntry == null &&
+                inspectingEntry == null &&
+                deletingShareLink == null
             ) {
                 navigateTo(parentPathOf(currentPath), restoreScroll = true)
                 true
@@ -423,15 +429,19 @@ fun FilesScreen(
                                     val picked = pickLocalFileForUpload() ?: return@launch
                                     errorText = null
                                     statusCopyText = null
+                                    statusSharePath = null
                                     statusMessage = s.filesUploading(picked.name)
                                     val task = transferRepository.uploadFile(parent, picked.name, picked.bytes)
                                     if (task.status == TransferStatus.COMPLETED) {
+                                        statusSharePath = null
                                         statusMessage = s.filesUploaded(picked.name)
                                         fileStationRepository.invalidateDirectory(parent)
                                         if (currentPath == parent) reload(parent)
                                     } else {
                                         statusMessage = null
-                                        errorText = s.filesUploadFailed(task.errorMessage.orEmpty())
+                                        statusSharePath = null
+                                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                                        errorText = s.filesUploadFailed(errMsg)
                                     }
                                 }
                             },
@@ -503,6 +513,7 @@ fun FilesScreen(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = s.filesSearchPlaceholder,
+            modifier = Modifier.onFocusChanged { isSearchFocused = it.isFocused },
         )
 
         if (errorText != null) {
@@ -668,12 +679,14 @@ fun FilesScreen(
                                         when (val res = fileStationRepository.createSharingLink(entry.path)) {
                                             is DsmResult.Success -> {
                                                 errorText = null
+                                                statusSharePath = null
                                                 statusMessage = s.filesShareCreated(res.data.url)
                                                 statusCopyText = res.data.url
                                             }
                                             is DsmResult.Failure -> {
                                                 statusMessage = null
                                                 statusCopyText = null
+                                                statusSharePath = null
                                                 errorText = s.filesShareCreateFailed(s.errorMessage(res.error))
                                             }
                                         }
@@ -724,17 +737,22 @@ fun FilesScreen(
             onUpload = { fileName, content ->
                 val parent = currentPath ?: return@UploadTextFileDialog
                 showUploadTextDialog = false
+                statusCopyText = null
+                statusSharePath = null
                 statusMessage = s.filesUploading(fileName)
                 scope.launch {
                     val task = transferRepository.uploadTextFile(parent, fileName, content)
                     if (task.status == TransferStatus.COMPLETED) {
+                        statusSharePath = null
                         statusMessage = s.filesUploaded(fileName)
                         fileStationRepository.invalidateDirectory(parent)
                         if (currentPath == parent) {
                             reload(parent)
                         }
                     } else {
-                        errorText = s.filesUploadFailed(task.errorMessage.orEmpty())
+                        statusMessage = null
+                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                        errorText = s.filesUploadFailed(errMsg)
                     }
                 }
             },
@@ -976,11 +994,13 @@ fun FilesScreen(
                                         previewContent = editedPreviewContent
                                         isEditingPreview = false
                                         statusCopyText = null
+                                        statusSharePath = null
                                         statusMessage = s.filesTextSaved
                                         fileStationRepository.invalidateDirectory(parent)
                                         if (currentPath == parent) reload(parent)
                                     } else {
-                                        previewSaveError = s.filesUploadFailed(task.errorMessage.orEmpty())
+                                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                                        previewSaveError = s.filesUploadFailed(errMsg)
                                     }
                                 } finally {
                                     isSavingPreview = false
@@ -1068,14 +1088,18 @@ fun FilesScreen(
                             closeImagePreview()
                             errorText = null
                             statusCopyText = null
+                            statusSharePath = null
                             statusMessage = s.filesDownloading(entry.name)
                             scope.launch {
                                 val task = transferRepository.downloadFile(entry.path, entry.name)
                                 if (task.status == TransferStatus.COMPLETED) {
+                                    statusSharePath = task.localPath
                                     statusMessage = s.filesDownloadedTo(task.localPath.orEmpty())
                                 } else {
                                     statusMessage = null
-                                    errorText = s.filesDownloadFailed(task.errorMessage.orEmpty())
+                                    statusSharePath = null
+                                    val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                                    errorText = s.filesDownloadFailed(errMsg)
                                 }
                             }
                         },

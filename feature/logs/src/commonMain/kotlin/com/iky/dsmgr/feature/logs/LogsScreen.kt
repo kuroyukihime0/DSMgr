@@ -48,6 +48,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
@@ -96,9 +97,8 @@ fun LogsScreen(
         }
     }
 
-    val globalRefreshTick = LocalGlobalRefreshTick.current
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0) reload()
+    OnGlobalRefresh {
+        reload()
     }
 
     LaunchedEffect(Unit) {

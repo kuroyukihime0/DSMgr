@@ -70,6 +70,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -107,7 +108,6 @@ fun PhotosScreen(
     val palette = dsmgrColors
     val isCompact = LocalIsCompactScreen.current
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
-    val globalRefreshTick = LocalGlobalRefreshTick.current
     val scope = rememberCoroutineScope()
     val imageLoader = rememberPhotosImageLoader(photosRepository)
     val cacheNamespace = photosRepository.activeCacheNamespace()
@@ -637,10 +637,8 @@ fun PhotosScreen(
         }
     }
 
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0 && viewingItemIndex == null) {
-            loadInitial(clearExisting = false)
-        }
+    OnGlobalRefresh(enabled = viewingItemIndex == null) {
+        loadInitial(clearExisting = false)
     }
 
     LaunchedEffect(activeTab, viewMode, currentFolder?.id, loadedFolderKey, folders.size, items.size, isLoading) {
@@ -1227,6 +1225,7 @@ fun PhotosScreen(
                                             }
                                         }
                                         errorText = null
+                                        statusSharePath = null
                                         statusText = s.photosBatchDownloaded(ok, targets.size)
                                         selectionMode = false
                                         selectedKeys = emptySet()
@@ -1305,9 +1304,11 @@ fun PhotosScreen(
                                         }
                                     }
                                     errorText = null
+                                    statusSharePath = null
                                     statusText = s.photosBatchDeleted(deletedKeys.size)
                                 } else if (lastFailureMsg != null) {
                                     statusText = null
+                                    statusSharePath = null
                                     errorText = lastFailureMsg
                                 }
                                 selectionMode = false
@@ -1450,6 +1451,7 @@ fun PhotosScreen(
                                     }
                                 }
                                 errorText = null
+                                statusSharePath = null
                                 statusText = s.photosDeleted
                                 val q = searchQuery.trim()
                                 val remainingDisplayed = if (q.isEmpty()) updated else updated.filter { it.filename.contains(q, ignoreCase = true) }

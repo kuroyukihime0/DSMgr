@@ -6,4 +6,10 @@
     <cache-path
         name="media_preview"
         path="media_preview/" />
+    <external-files-path
+        name="ext_downloads"
+        path="Download/DSMgr/" />
+    <files-path
+        name="int_downloads"
+        path="DSMgr/" />
 </paths>

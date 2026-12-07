@@ -46,6 +46,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -86,9 +87,8 @@ fun StorageScreen(
         }
     }
 
-    val globalRefreshTick = LocalGlobalRefreshTick.current
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0) reload()
+    OnGlobalRefresh {
+        reload()
     }
 
     LaunchedEffect(Unit) {

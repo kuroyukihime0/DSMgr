@@ -75,6 +75,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.DsmgrShimmerBlock
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
 import com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds
 import com.iky.dsmgr.core.ui.components.rememberDsmgrShimmerBrush
@@ -243,18 +244,15 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
     val isCompactScreen = LocalIsCompactScreen.current
-    val globalRefreshTick = LocalGlobalRefreshTick.current
     val currentHasFullSnapshot by rememberUpdatedState(hasFullSnapshot)
 
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0 && session != null && !isPollingPaused) {
-            launch { loadNotifications() }
-            loadDashboard(
-                fullRefresh = true,
-                includeProcesses = selectedTab == DashboardTab.MONITOR,
-                showSpinner = true,
-            )
-        }
+    OnGlobalRefresh(enabled = session != null && !isPollingPaused) {
+        scope.launch { loadNotifications() }
+        loadDashboard(
+            fullRefresh = true,
+            includeProcesses = selectedTab == DashboardTab.MONITOR,
+            showSpinner = true,
+        )
     }
 
     // Initial full load

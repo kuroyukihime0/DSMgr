@@ -68,6 +68,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.YamlVisualTransformation
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -252,7 +253,12 @@ fun DockerScreen(
         }
     }
 
-    fun runBusyAction(key: String, actionLabel: String, action: suspend () -> DsmResult<Unit>) {
+    fun runBusyAction(
+        key: String,
+        actionLabel: String,
+        displayName: String = key,
+        action: suspend () -> DsmResult<Unit>,
+    ) {
         if (key in busyKeys) return
         val originTab = activeTab
         scope.launch {
@@ -261,12 +267,12 @@ fun DockerScreen(
                 when (val res = action()) {
                     is DsmResult.Success -> {
                         errorText = null
-                        statusText = s.actionSucceeded(actionLabel, key)
+                        statusText = s.actionSucceeded(actionLabel, displayName)
                         reload(originTab)
                     }
                     is DsmResult.Failure -> {
                         statusText = null
-                        errorText = s.dockerActionFailed(actionLabel, key, s.errorMessage(res.error))
+                        errorText = s.dockerActionFailed(actionLabel, displayName, s.errorMessage(res.error))
                     }
                 }
             } finally {
@@ -275,9 +281,8 @@ fun DockerScreen(
         }
     }
 
-    val globalRefreshTick = LocalGlobalRefreshTick.current
-    LaunchedEffect(globalRefreshTick) {
-        if (globalRefreshTick > 0) reload(activeTab)
+    OnGlobalRefresh {
+        reload(activeTab)
     }
 
     LaunchedEffect(activeTab) {
@@ -588,17 +593,17 @@ fun DockerScreen(
                                         project = project,
                                         s = s,
                                         isBusy = project.id in busyKeys,
-                                        onStart = { runBusyAction(project.id, s.dockerActionStart) { containerRepository.startProject(project.id) } },
-                                        onStop = { runBusyAction(project.id, s.dockerActionStop) { containerRepository.stopProject(project.id) } },
-                                        onRestart = { runBusyAction(project.id, s.dockerActionRestart) { containerRepository.restartProject(project.id) } },
-                                        onBuild = { runBusyAction(project.id, s.dockerProjectBuildStart) { containerRepository.buildProject(project.id) } },
+                                        onStart = { runBusyAction(project.id, s.dockerActionStart, project.name) { containerRepository.startProject(project.id) } },
+                                        onStop = { runBusyAction(project.id, s.dockerActionStop, project.name) { containerRepository.stopProject(project.id) } },
+                                        onRestart = { runBusyAction(project.id, s.dockerActionRestart, project.name) { containerRepository.restartProject(project.id) } },
+                                        onBuild = { runBusyAction(project.id, s.dockerProjectBuildStart, project.name) { containerRepository.buildProject(project.id) } },
                                         onClean = {
                                             pendingConfirm = PendingConfirm(
                                                 title = s.dockerProjectClean,
                                                 message = "${s.dockerProjectClean}: ${project.name}",
                                                 confirmLabel = s.dockerProjectClean,
                                             ) {
-                                                runBusyAction(project.id, s.dockerProjectClean) {
+                                                runBusyAction(project.id, s.dockerProjectClean, project.name) {
                                                     containerRepository.cleanProject(project.id)
                                                 }
                                             }
@@ -635,7 +640,7 @@ fun DockerScreen(
                                                 message = s.dockerDeleteConfirm(project.name),
                                                 confirmLabel = s.dockerActionDelete,
                                             ) {
-                                                runBusyAction(project.id, s.dockerActionDelete) {
+                                                runBusyAction(project.id, s.dockerActionDelete, project.name) {
                                                     containerRepository.deleteProject(project.id)
                                                 }
                                             }
