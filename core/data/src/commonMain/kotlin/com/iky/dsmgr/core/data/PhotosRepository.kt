@@ -48,6 +48,7 @@ interface PhotosRepository {
         folderId: Long? = null,
         offset: Int = 0,
         limit: Int = 60,
+        endTimeSec: Long? = null,
     ): DsmResult<PhotoPage<PhotoItem>> = when (val res = listItems(space, albumId, folderId, offset, limit)) {
         is DsmResult.Success -> DsmResult.Success(PhotoPage(res.data, null))
         is DsmResult.Failure -> res
@@ -271,10 +272,20 @@ class DefaultPhotosRepository(
         folderId: Long?,
         offset: Int,
         limit: Int,
+        endTimeSec: Long?,
     ): DsmResult<PhotoPage<PhotoItem>> {
         val ns = currentSessionNamespace()
-        val res = authRepository.withActiveClient { PhotosApi(it).listItemsPage(space, albumId, folderId, offset, limit) }
-        if (res is DsmResult.Success && offset == 0 && ns != null && currentSessionNamespace() == ns) {
+        val res = authRepository.withActiveClient {
+            PhotosApi(it).listItemsPage(
+                space = space,
+                albumId = albumId,
+                folderId = folderId,
+                offset = offset,
+                limit = limit,
+                endTimeSec = endTimeSec,
+            )
+        }
+        if (res is DsmResult.Success && offset == 0 && endTimeSec == null && ns != null && currentSessionNamespace() == ns) {
             val key = itemsKey(ns, space, albumId, folderId)
             itemsCache.update { prev -> putBounded(prev, key, res.data.items, MAX_LIST_CACHE_ENTRIES) }
             val total = res.data.totalCount

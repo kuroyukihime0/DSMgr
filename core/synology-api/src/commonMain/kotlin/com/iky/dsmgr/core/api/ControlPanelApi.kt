@@ -406,12 +406,28 @@ class ControlPanelApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DsmNotify.apiName))
 
         return safeCall(endpoint.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = "notify",
-                extraParams = mapOf("action" to "clear"),
+            val attempts = listOf(
+                mapOf("action" to "apply", "clean" to "all"),
+                mapOf("action" to "clean"),
             )
-            decodeUnit(endpoint.apiName, raw)
+            var lastError: DsmError? = null
+            for (params in attempts) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "notify",
+                    extraParams = params,
+                )
+                val envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(JsonElement.serializer()),
+                    raw,
+                )
+                if (envelope.success) {
+                    return@safeCall DsmResult.Success(Unit)
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                if (envelope.error?.code != 120) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(endpoint.apiName))
         }
     }
 
