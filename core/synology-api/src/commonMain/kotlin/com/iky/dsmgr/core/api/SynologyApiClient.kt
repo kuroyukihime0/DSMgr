@@ -38,6 +38,8 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 data class LoginOutcome(
     val sid: String,
@@ -220,11 +222,11 @@ class SynologyApiClient(
             val endpoint = registry.resolve(spec) ?: continue
             val name = try {
                 val raw = postAuthenticatedForm(endpoint = endpoint, method = method)
-                val envelope = decodeEnvelope(raw, kotlinx.serialization.json.JsonElement.serializer())
-                if (envelope.success && envelope.data is kotlinx.serialization.json.JsonObject) {
+                val envelope = decodeEnvelope(raw, JsonElement.serializer())
+                if (envelope.success && envelope.data is JsonObject) {
                     val dataObj = envelope.data
-                    val hostname = (dataObj["hostname"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                        ?: (dataObj["server_name"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    val hostname = (dataObj["hostname"] as? JsonPrimitive)?.contentOrNull
+                        ?: (dataObj["server_name"] as? JsonPrimitive)?.contentOrNull
                     hostname?.trim()?.takeIf { it.isNotBlank() }
                 } else {
                     null

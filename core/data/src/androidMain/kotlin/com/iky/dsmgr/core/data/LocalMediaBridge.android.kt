@@ -20,18 +20,35 @@ import java.util.concurrent.atomic.AtomicReference
 object AndroidFilePickerBridge {
     private val launcherRef = AtomicReference<(() -> Unit)?>(null)
     private val pendingRef = AtomicReference<CompletableDeferred<Uri?>?>(null)
+    private val multiLauncherRef = AtomicReference<(() -> Unit)?>(null)
+    private val pendingMultiRef = AtomicReference<CompletableDeferred<List<Uri>>?>(null)
 
     fun registerLauncher(launch: () -> Unit) {
         launcherRef.set(launch)
     }
 
+    fun registerMultiLauncher(launch: () -> Unit) {
+        multiLauncherRef.set(launch)
+    }
+
     fun unregisterLauncher(launch: () -> Unit) {
-        launcherRef.compareAndSet(launch, null)
-        pendingRef.getAndSet(null)?.complete(null)
+        if (launcherRef.compareAndSet(launch, null)) {
+            pendingRef.getAndSet(null)?.complete(null)
+        }
+    }
+
+    fun unregisterMultiLauncher(launch: () -> Unit) {
+        if (multiLauncherRef.compareAndSet(launch, null)) {
+            pendingMultiRef.getAndSet(null)?.complete(emptyList())
+        }
     }
 
     fun onDocumentPicked(uri: Uri?) {
         pendingRef.getAndSet(null)?.complete(uri)
+    }
+
+    fun onDocumentsPicked(uris: List<Uri>) {
+        pendingMultiRef.getAndSet(null)?.complete(uris)
     }
 
     internal suspend fun pickUri(): Uri? {
@@ -51,22 +68,57 @@ object AndroidFilePickerBridge {
             pendingRef.compareAndSet(deferred, null)
         }
     }
+
+    internal suspend fun pickUris(): List<Uri> {
+        val launcher = multiLauncherRef.get() ?: return emptyList()
+        val deferred = CompletableDeferred<List<Uri>>()
+        val prev = pendingMultiRef.getAndSet(deferred)
+        prev?.complete(emptyList())
+        withContext(Dispatchers.Main) {
+            runCatching { launcher() }.onFailure {
+                pendingMultiRef.compareAndSet(deferred, null)
+                deferred.complete(emptyList())
+            }
+        }
+        return try {
+            deferred.await()
+        } finally {
+            pendingMultiRef.compareAndSet(deferred, null)
+        }
+    }
 }
 
-actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
-    val uri = AndroidFilePickerBridge.pickUri() ?: return null
+private suspend fun readAndroidUriAsPickedFile(
+    uri: Uri,
+    maxBytes: Long = MAX_PICKED_UPLOAD_BYTES,
+): PickedLocalFile? {
+    if (maxBytes <= 0L) return null
     val context = AndroidSecurityContext.requireContext()
     return withContext(Dispatchers.IO) {
         runCatching {
             var displayName = "upload.bin"
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            var reportedSize = -1L
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        val candidate = cursor.getString(idx)
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        val candidate = cursor.getString(nameIdx)
                         if (!candidate.isNullOrBlank()) displayName = candidate
                     }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        reportedSize = cursor.getLong(sizeIdx)
+                    }
                 }
+            }
+            if (reportedSize > maxBytes) {
+                return@runCatching null
             }
             val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream()
@@ -76,8 +128,8 @@ actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
                     val read = input.read(buf)
                     if (read < 0) break
                     total += read
-                    if (total > MAX_PICKED_UPLOAD_BYTES) {
-                        error("File exceeds ${MAX_PICKED_UPLOAD_BYTES / (1024 * 1024)} MB limit")
+                    if (total > maxBytes) {
+                        error("File exceeds $maxBytes byte limit")
                     }
                     out.write(buf, 0, read)
                 }
@@ -86,6 +138,29 @@ actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
             PickedLocalFile(name = sanitizeDownloadFileName(displayName), bytes = bytes)
         }.getOrNull()
     }
+}
+
+actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
+    val uri = AndroidFilePickerBridge.pickUri() ?: return null
+    return readAndroidUriAsPickedFile(uri)
+}
+
+actual suspend fun pickLocalFilesForUpload(): List<PickedLocalFile> {
+    val uris = AndroidFilePickerBridge.pickUris()
+    if (uris.isEmpty()) return emptyList()
+    val results = mutableListOf<PickedLocalFile>()
+    var cumulativeBytes = 0L
+    for (uri in uris) {
+        val remaining = MAX_BATCH_PICKED_UPLOAD_BYTES - cumulativeBytes
+        if (remaining <= 0L) break
+        val picked = readAndroidUriAsPickedFile(
+            uri = uri,
+            maxBytes = minOf(MAX_PICKED_UPLOAD_BYTES, remaining),
+        ) ?: continue
+        cumulativeBytes += picked.bytes.size.toLong()
+        results.add(picked)
+    }
+    return results
 }
 
 actual suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: String): Boolean =

@@ -14,8 +14,14 @@ import kotlin.coroutines.resume
 internal fun desktopMediaPreviewCacheDir(): File =
     File(System.getProperty("user.home"), ".dsmgr/cache/media_preview")
 
-actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
-    val file = suspendCancellableCoroutine<File?> { cont ->
+actual suspend fun pickLocalFileForUpload(): PickedLocalFile? =
+    pickLocalFilesInternal(allowMultiple = false).firstOrNull()
+
+actual suspend fun pickLocalFilesForUpload(): List<PickedLocalFile> =
+    pickLocalFilesInternal(allowMultiple = true)
+
+private suspend fun pickLocalFilesInternal(allowMultiple: Boolean): List<PickedLocalFile> {
+    val files = suspendCancellableCoroutine<List<File>> { cont ->
         var dialogRef: FileDialog? = null
         cont.invokeOnCancellation {
             SwingUtilities.invokeLater { runCatching { dialogRef?.dispose() } }
@@ -24,25 +30,39 @@ actual suspend fun pickLocalFileForUpload(): PickedLocalFile? {
             if (!cont.isActive) return@invokeLater
             val selected = runCatching {
                 val dialog = FileDialog(null as Frame?, "Select File", FileDialog.LOAD)
+                dialog.isMultipleMode = allowMultiple
                 dialogRef = dialog
                 dialog.isVisible = true
-                val dir = dialog.directory
-                val name = dialog.file
+                val chosen = dialog.files?.toList().orEmpty().ifEmpty {
+                    val dir = dialog.directory
+                    val name = dialog.file
+                    if (dir != null && name != null) listOf(File(dir, name)) else emptyList()
+                }
                 dialog.dispose()
-                if (dir != null && name != null) File(dir, name) else null
-            }.getOrNull()
+                chosen
+            }.getOrDefault(emptyList())
             if (cont.isActive) cont.resume(selected)
         }
-    } ?: return null
+    }
+    if (files.isEmpty()) return emptyList()
 
     return withContext(Dispatchers.IO) {
-        if (!file.isFile || file.length() > MAX_PICKED_UPLOAD_BYTES) return@withContext null
-        runCatching {
-            PickedLocalFile(
-                name = sanitizeDownloadFileName(file.name),
-                bytes = file.readBytes(),
-            )
-        }.getOrNull()
+        val results = mutableListOf<PickedLocalFile>()
+        var cumulativeBytes = 0L
+        for (file in files) {
+            if (!file.isFile) continue
+            val len = file.length()
+            if (len > MAX_PICKED_UPLOAD_BYTES || cumulativeBytes + len > MAX_BATCH_PICKED_UPLOAD_BYTES) continue
+            val picked = runCatching {
+                PickedLocalFile(
+                    name = sanitizeDownloadFileName(file.name),
+                    bytes = file.readBytes(),
+                )
+            }.getOrNull() ?: continue
+            cumulativeBytes += picked.bytes.size.toLong()
+            results.add(picked)
+        }
+        results
     }
 }
 

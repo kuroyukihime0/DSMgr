@@ -30,9 +30,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -65,7 +67,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.data.TransferRepository
-import com.iky.dsmgr.core.data.pickLocalFileForUpload
+import com.iky.dsmgr.core.data.pickLocalFilesForUpload
 import com.iky.dsmgr.core.data.shareOrOpenLocalFile
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
@@ -89,6 +91,7 @@ import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -133,6 +136,16 @@ fun FilesScreen(
     var renamingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var inspectingEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var folderPickerAction by remember { mutableStateOf<Pair<String, FileEntry>?>(null) } // "move" / "copy" / "extract"
+    var compressingEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var showEmptyRecycleConfirm by remember { mutableStateOf(false) }
+    var isRunningFileTask by remember { mutableStateOf(false) }
+    var isPickingUpload by remember { mutableStateOf(false) }
+    var batchUploadProgress by remember { mutableStateOf<Triple<Int, Int, String>?>(null) } // done, total, currentName
+    var recursiveSearchEnabled by rememberSaveable { mutableStateOf(false) }
+    var recursiveResults by remember { mutableStateOf<List<FileEntry>?>(null) }
+    var isSearchingRecursive by remember { mutableStateOf(false) }
+    var recursiveSearchSeq by remember { mutableStateOf(0) }
     var previewEntry by remember { mutableStateOf<FileEntry?>(null) }
     var previewContent by remember { mutableStateOf<String?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
@@ -291,13 +304,54 @@ fun FilesScreen(
         }
     }
 
-    val uniqueEntries = remember(entries) {
-        entries.distinctBy { it.path }
+    LaunchedEffect(currentPath, searchQuery, recursiveSearchEnabled) {
+        val q = searchQuery.trim()
+        val path = currentPath
+        if (!recursiveSearchEnabled || path == null || q.isEmpty()) {
+            recursiveSearchSeq++
+            recursiveResults = null
+            isSearchingRecursive = false
+            return@LaunchedEffect
+        }
+        val seq = ++recursiveSearchSeq
+        recursiveResults = null
+        isSearchingRecursive = true
+        try {
+            delay(450L)
+            if (seq != recursiveSearchSeq) return@LaunchedEffect
+            when (val res = fileStationRepository.searchRecursive(path, q)) {
+                is DsmResult.Success -> if (seq == recursiveSearchSeq) {
+                    recursiveResults = res.data
+                    errorText = null
+                }
+                is DsmResult.Failure -> if (seq == recursiveSearchSeq) {
+                    recursiveResults = emptyList()
+                    errorText = s.filesLoadFailed(s.errorMessage(res.error))
+                }
+            }
+        } finally {
+            if (seq == recursiveSearchSeq) {
+                isSearchingRecursive = false
+            }
+        }
     }
 
-    val filteredEntries = remember(uniqueEntries, searchQuery, sortBy, sortDirection) {
+    val uniqueEntries = remember(entries, recursiveResults, recursiveSearchEnabled, searchQuery) {
+        val base = if (recursiveSearchEnabled && searchQuery.isNotBlank()) {
+            recursiveResults.orEmpty()
+        } else {
+            entries
+        }
+        base.distinctBy { it.path }
+    }
+
+    val filteredEntries = remember(uniqueEntries, searchQuery, recursiveSearchEnabled, sortBy, sortDirection) {
         val q = searchQuery.trim()
-        val matched = if (q.isEmpty()) uniqueEntries else uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
+        val matched = if (q.isEmpty() || recursiveSearchEnabled) {
+            uniqueEntries
+        } else {
+            uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
+        }
         val baseComparator: Comparator<FileEntry> = when (sortBy) {
             FileSortBy.NAME -> compareBy { it.name.lowercase() }
             FileSortBy.SIZE -> compareBy<FileEntry> { it.sizeBytes }.thenBy { it.name.lowercase() }
@@ -362,6 +416,9 @@ fun FilesScreen(
                 !showUploadTextDialog &&
                 !showSharingDialog &&
                 !showTransfersDialog &&
+                !showEmptyRecycleConfirm &&
+                folderPickerAction == null &&
+                compressingEntry == null &&
                 renamingEntry == null &&
                 deletingEntry == null &&
                 inspectingEntry == null &&
@@ -422,26 +479,51 @@ fun FilesScreen(
                         DropdownMenuItem(
                             text = { Text(s.filesUploadFile) },
                             leadingIcon = { Icon(DsmgrIcons.Upload, contentDescription = null) },
+                            enabled = batchUploadProgress == null && !isPickingUpload,
                             onClick = {
                                 showHeaderMenu = false
+                                if (isPickingUpload || batchUploadProgress != null) return@DropdownMenuItem
                                 val parent = currentPath ?: return@DropdownMenuItem
                                 scope.launch {
-                                    val picked = pickLocalFileForUpload() ?: return@launch
+                                    isPickingUpload = true
+                                    val pickedList = try {
+                                        pickLocalFilesForUpload()
+                                    } finally {
+                                        isPickingUpload = false
+                                    }
+                                    if (pickedList.isEmpty()) return@launch
                                     errorText = null
                                     statusCopyText = null
                                     statusSharePath = null
-                                    statusMessage = s.filesUploading(picked.name)
-                                    val task = transferRepository.uploadFile(parent, picked.name, picked.bytes)
-                                    if (task.status == TransferStatus.COMPLETED) {
+                                    var okCount = 0
+                                    var lastErr: String? = null
+                                    try {
+                                        pickedList.forEachIndexed { idx, picked ->
+                                            batchUploadProgress = Triple(idx, pickedList.size, picked.name)
+                                            val task = transferRepository.uploadFile(parent, picked.name, picked.bytes)
+                                            if (task.status == TransferStatus.COMPLETED) {
+                                                okCount++
+                                            } else {
+                                                lastErr = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                                            }
+                                            batchUploadProgress = Triple(idx + 1, pickedList.size, picked.name)
+                                        }
+                                    } finally {
+                                        batchUploadProgress = null
+                                    }
+                                    if (okCount > 0) {
                                         statusSharePath = null
-                                        statusMessage = s.filesUploaded(picked.name)
+                                        statusMessage = if (pickedList.size == 1) {
+                                            s.filesUploaded(pickedList.first().name)
+                                        } else {
+                                            s.filesBatchUploaded(okCount, pickedList.size)
+                                        }
                                         fileStationRepository.invalidateDirectory(parent)
                                         if (currentPath == parent) reload(parent)
-                                    } else {
-                                        statusMessage = null
-                                        statusSharePath = null
-                                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
-                                        errorText = s.filesUploadFailed(errMsg)
+                                    }
+                                    val finalErr = lastErr
+                                    if (finalErr != null && okCount < pickedList.size) {
+                                        errorText = s.filesUploadFailed(finalErr)
                                     }
                                 }
                             },
@@ -460,6 +542,14 @@ fun FilesScreen(
                             onClick = {
                                 showHeaderMenu = false
                                 showUploadTextDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.filesEmptyRecycleBin, color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(DsmgrIcons.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                showHeaderMenu = false
+                                showEmptyRecycleConfirm = true
                             },
                         )
                     }
@@ -509,12 +599,52 @@ fun FilesScreen(
             }
         }
 
-        DsmgrSearchField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = s.filesSearchPlaceholder,
-            modifier = Modifier.onFocusChanged { isSearchFocused = it.isFocused },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DsmgrSearchField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = s.filesSearchPlaceholder,
+                modifier = Modifier.weight(1f).onFocusChanged { isSearchFocused = it.isFocused },
+            )
+            if (currentPath != null) {
+                FilterChip(
+                    selected = recursiveSearchEnabled,
+                    onClick = { recursiveSearchEnabled = !recursiveSearchEnabled },
+                    label = { Text(s.filesRecursiveSearch, maxLines = 1) },
+                )
+            }
+        }
+
+        batchUploadProgress?.let { (done, total, currentName) ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = s.filesUploadingProgress(done, total, currentName),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LinearProgressIndicator(
+                    progress = { if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0.05f, 1f) else 0f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (isSearchingRecursive) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = s.filesRecursiveSearching,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
 
         if (errorText != null) {
             DsmgrBanner(
@@ -549,6 +679,10 @@ fun FilesScreen(
         ) {
             when {
                 (isLoading || !hasBeenActive) && entries.isEmpty() -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+
+                recursiveSearchEnabled && searchQuery.isNotBlank() && isSearchingRecursive -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
@@ -695,6 +829,10 @@ fun FilesScreen(
                                 onRename = { renamingEntry = entry },
                                 onDelete = { deletingEntry = entry },
                                 onInspect = { inspectingEntry = entry },
+                                onMove = { folderPickerAction = "move" to entry },
+                                onCopy = { folderPickerAction = "copy" to entry },
+                                onCompress = { compressingEntry = entry },
+                                onExtract = { folderPickerAction = "extract" to entry },
                             )
                             HorizontalDivider()
                         }
@@ -1129,6 +1267,18 @@ fun FilesScreen(
                 scope.launch {
                     when (val result = fileStationRepository.rename(target.path, newName)) {
                         is DsmResult.Success -> {
+                            val oldPrefix = "${target.path.trimEnd('/')}/"
+                            val parentPrefix = parentPathOf(target.path)?.trimEnd('/').orEmpty()
+                            val newPath = "$parentPrefix/$newName"
+                            recursiveResults = recursiveResults?.mapNotNull { item ->
+                                when {
+                                    item.path == target.path -> item.copy(name = newName, path = newPath)
+                                    item.path.startsWith(oldPrefix) -> item.copy(
+                                        path = "$newPath/${item.path.removePrefix(oldPrefix)}",
+                                    )
+                                    else -> item
+                                }
+                            }
                             fileStationRepository.invalidateDirectory(parent)
                             if (currentPath == parent) reload(parent)
                         }
@@ -1155,6 +1305,10 @@ fun FilesScreen(
                         scope.launch {
                             when (val result = fileStationRepository.delete(target.path)) {
                                 is DsmResult.Success -> {
+                                    val prefix = "${target.path.trimEnd('/')}/"
+                                    recursiveResults = recursiveResults?.filterNot {
+                                        it.path == target.path || it.path.startsWith(prefix)
+                                    }
                                     fileStationRepository.invalidateDirectory(parent)
                                     if (currentPath == parent) reload(parent)
                                 }
@@ -1171,6 +1325,153 @@ fun FilesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingEntry = null }) { Text(s.commonCancel) }
+            },
+        )
+    }
+
+    folderPickerAction?.let { (actionType, targetEntry) ->
+        val actionTitle = when (actionType) {
+            "move" -> s.filesMenuMove
+            "copy" -> s.filesMenuCopy
+            else -> s.filesMenuExtract
+        }
+        FolderPickerDialog(
+            title = s.filesFolderPickerTitle(actionTitle),
+            initialPath = currentPath,
+            forbiddenPrefixPath = if (actionType == "move" || actionType == "copy") targetEntry.path else null,
+            s = s,
+            fileStationRepository = fileStationRepository,
+            onDismiss = { folderPickerAction = null },
+            onSelect = { destPath ->
+                if (isRunningFileTask) return@FolderPickerDialog
+                folderPickerAction = null
+                val originPath = currentPath
+                scope.launch {
+                    isRunningFileTask = true
+                    errorText = null
+                    statusCopyText = null
+                    statusSharePath = null
+                    statusMessage = s.filesTaskRunning(actionTitle)
+                    try {
+                        val res = when (actionType) {
+                            "move" -> fileStationRepository.copyOrMove(listOf(targetEntry.path), destPath, removeSrc = true)
+                            "copy" -> fileStationRepository.copyOrMove(listOf(targetEntry.path), destPath, removeSrc = false)
+                            else -> fileStationRepository.extractArchive(targetEntry.path, destPath)
+                        }
+                        when (res) {
+                            is DsmResult.Success -> {
+                                if (actionType == "move") {
+                                    val prefix = "${targetEntry.path.trimEnd('/')}/"
+                                    recursiveResults = recursiveResults?.filterNot {
+                                        it.path == targetEntry.path || it.path.startsWith(prefix)
+                                    }
+                                }
+                                statusMessage = s.actionSucceeded(actionTitle, targetEntry.name)
+                                if (currentPath == originPath || currentPath == destPath) {
+                                    reload(currentPath)
+                                }
+                            }
+                            is DsmResult.Failure -> {
+                                statusMessage = null
+                                errorText = s.errorMessage(res.error)
+                            }
+                        }
+                    } finally {
+                        isRunningFileTask = false
+                    }
+                }
+            },
+        )
+    }
+
+    compressingEntry?.let { targetEntry ->
+        val defaultZipName = if (targetEntry.isDirectory) {
+            "${targetEntry.name}.zip"
+        } else {
+            "${targetEntry.name.substringBeforeLast('.').ifBlank { targetEntry.name }}.zip"
+        }
+        TextInputDialog(
+            title = s.filesCompressTitle,
+            label = s.filesCompressNameLabel,
+            initialValue = defaultZipName,
+            confirmText = s.commonConfirm,
+            s = s,
+            onDismiss = { compressingEntry = null },
+            onConfirm = { rawName ->
+                if (isRunningFileTask) return@TextInputDialog
+                compressingEntry = null
+                val parent = parentPathOf(targetEntry.path) ?: currentPath ?: return@TextInputDialog
+                val zipName = if (rawName.endsWith(".zip", ignoreCase = true)) rawName else "$rawName.zip"
+                val destFile = "${parent.trimEnd('/')}/$zipName"
+                scope.launch {
+                    isRunningFileTask = true
+                    errorText = null
+                    statusCopyText = null
+                    statusSharePath = null
+                    statusMessage = s.filesTaskRunning(s.filesMenuCompress)
+                    try {
+                        when (val res = fileStationRepository.compressToZip(listOf(targetEntry.path), destFile)) {
+                            is DsmResult.Success -> {
+                                statusMessage = s.actionSucceeded(s.filesMenuCompress, zipName)
+                                if (currentPath == parent) reload(parent)
+                            }
+                            is DsmResult.Failure -> {
+                                statusMessage = null
+                                errorText = s.errorMessage(res.error)
+                            }
+                        }
+                    } finally {
+                        isRunningFileTask = false
+                    }
+                }
+            },
+        )
+    }
+
+    if (showEmptyRecycleConfirm && currentPath != null) {
+        val shareRoot = "/" + currentPath!!.trimStart('/').substringBefore('/')
+        AlertDialog(
+            onDismissRequest = { showEmptyRecycleConfirm = false },
+            title = { Text(s.filesEmptyRecycleBin) },
+            text = { Text(s.filesEmptyRecycleBinConfirm(shareRoot)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (isRunningFileTask) return@TextButton
+                        showEmptyRecycleConfirm = false
+                        val origin = currentPath
+                        scope.launch {
+                            isRunningFileTask = true
+                            errorText = null
+                            statusCopyText = null
+                            statusSharePath = null
+                            try {
+                                when (val res = fileStationRepository.emptyRecycleBin(shareRoot)) {
+                                    is DsmResult.Success -> {
+                                        statusMessage = s.filesRecycleBinEmptied
+                                        val recycleRoot = "${shareRoot.trimEnd('/')}/#recycle"
+                                        if (origin != null && (origin == recycleRoot || origin.startsWith("$recycleRoot/"))) {
+                                            if (currentPath == origin) {
+                                                navigateTo(shareRoot, restoreScroll = false)
+                                            }
+                                        }
+                                    }
+                                    is DsmResult.Failure -> {
+                                        statusMessage = null
+                                        errorText = s.errorMessage(res.error)
+                                    }
+                                }
+                            } finally {
+                                isRunningFileTask = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(s.commonConfirm, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyRecycleConfirm = false }) { Text(s.commonCancel) }
             },
         )
     }
@@ -1217,6 +1518,143 @@ fun FilesScreen(
 }
 
 @Composable
+private fun FolderPickerDialog(
+    title: String,
+    initialPath: String?,
+    forbiddenPrefixPath: String? = null,
+    s: DsmgrStrings,
+    fileStationRepository: FileStationRepository,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    var browsePath by remember { mutableStateOf(initialPath) }
+    var folders by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(browsePath) {
+        isLoading = true
+        loadError = null
+        try {
+            when (val res = fileStationRepository.listDirectory(browsePath)) {
+                is DsmResult.Success -> folders = res.data
+                    .filter { it.isDirectory }
+                    .distinctBy { it.path }
+                    .sortedBy { it.name.lowercase() }
+                is DsmResult.Failure -> {
+                    folders = emptyList()
+                    loadError = s.errorMessage(res.error)
+                }
+            }
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val normalizedForbidden = forbiddenPrefixPath?.trimEnd('/')
+    val isForbiddenDestination = browsePath != null && normalizedForbidden != null && (
+        browsePath!!.trimEnd('/') == normalizedForbidden ||
+            browsePath!!.trimEnd('/').startsWith("$normalizedForbidden/")
+        )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (browsePath != null) {
+                        IconButton(
+                            onClick = { browsePath = parentPathOf(browsePath) },
+                            modifier = Modifier.size(30.dp),
+                        ) {
+                            Icon(DsmgrIcons.ArrowBack, contentDescription = s.filesBackParent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        text = browsePath ?: s.filesRootBreadcrumb,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider()
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        loadError != null -> Text(
+                            text = loadError.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        folders.isEmpty() -> Text(
+                            text = s.filesEmptyDir,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(folders, key = { it.path }) { folder ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { browsePath = folder.path }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = DsmgrIcons.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = folder.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = DsmgrIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = browsePath != null && !isForbiddenDestination,
+                onClick = { browsePath?.let(onSelect) },
+            ) {
+                Text(s.filesSelectThisFolder)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.commonCancel) }
+        },
+    )
+}
+
+@Composable
 private fun FileEntryRow(
     entry: FileEntry,
     s: DsmgrStrings,
@@ -1228,6 +1666,10 @@ private fun FileEntryRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onInspect: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onCompress: () -> Unit,
+    onExtract: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -1283,6 +1725,36 @@ private fun FileEntryRow(
                         )
                     }
                     if (!isShareRoot) {
+                        DropdownMenuItem(
+                            text = { Text(s.filesMenuMove) },
+                            onClick = {
+                                menuExpanded = false
+                                onMove()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.filesMenuCopy) },
+                            onClick = {
+                                menuExpanded = false
+                                onCopy()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(s.filesMenuCompress) },
+                            onClick = {
+                                menuExpanded = false
+                                onCompress()
+                            },
+                        )
+                        if (!entry.isDirectory && isExtractableArchive(entry.name)) {
+                            DropdownMenuItem(
+                                text = { Text(s.filesMenuExtract) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onExtract()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(s.filesMenuShare) },
                             onClick = {
@@ -1445,6 +1917,11 @@ private fun parentPathOf(path: String?): String? {
     if (path.isNullOrBlank()) return null
     val idx = path.lastIndexOf('/')
     return if (idx <= 0) null else path.substring(0, idx)
+}
+
+private fun isExtractableArchive(fileName: String): Boolean {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return ext in setOf("zip", "tar", "gz", "tgz", "7z", "rar")
 }
 
 private fun isImagePreviewable(fileName: String): Boolean {

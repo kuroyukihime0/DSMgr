@@ -14,15 +14,26 @@ data class PickedLocalFile(
 }
 
 /**
- * Maximum file size accepted for in-memory upload via the local file picker (64 MB).
+ * Maximum single file size accepted for in-memory upload via the local file picker (64 MB).
  */
 const val MAX_PICKED_UPLOAD_BYTES: Long = 64L * 1024L * 1024L
+
+/**
+ * Maximum cumulative bytes accepted across a single multi-file pick batch (128 MB) to prevent OOM.
+ */
+const val MAX_BATCH_PICKED_UPLOAD_BYTES: Long = 128L * 1024L * 1024L
 
 /**
  * Opens a native OS file picker so the user can choose a local file to upload to NAS.
  * Returns null if cancelled or unavailable.
  */
 expect suspend fun pickLocalFileForUpload(): PickedLocalFile?
+
+/**
+ * Opens a native OS multi-file picker so the user can choose multiple local files to upload to NAS.
+ * Returns an empty list if cancelled or unavailable.
+ */
+expect suspend fun pickLocalFilesForUpload(): List<PickedLocalFile>
 
 /**
  * Opens a cached local media file (such as a video) in the platform's native player.

@@ -10,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -95,8 +96,8 @@ val LocalIsCompactScreen = staticCompositionLocalOf { false }
  * True when a full-screen modal overlay (e.g. AI Assistant) is covering the underlying tab,
  * allowing background polling loops to pause cleanly.
  */
-val LocalPollingPaused = androidx.compose.runtime.compositionLocalOf { false }
-val LocalGlobalRefreshTick = androidx.compose.runtime.compositionLocalOf { 0 }
+val LocalPollingPaused = compositionLocalOf { false }
+val LocalGlobalRefreshTick = compositionLocalOf { 0 }
 
 val dsmgrColors: DsmgrExtendedColors
     @Composable get() = LocalDsmgrColors.current

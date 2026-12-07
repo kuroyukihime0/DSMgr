@@ -1,5 +1,6 @@
 package com.iky.dsmgr.feature.dashboard
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -677,7 +678,7 @@ fun DashboardScreen(
                                     enabled = clickable,
                                     shape = RoundedCornerShape(14.dp),
                                     color = palette.cardSurface,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
+                                    border = BorderStroke(1.dp, palette.cardBorder),
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

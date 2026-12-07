@@ -1,15 +1,30 @@
 package com.iky.dsmgr.core.data.agent
 
+import com.iky.dsmgr.core.data.ContainerRepository
+import com.iky.dsmgr.core.data.ControlPanelRepository
 import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.DefaultAuthRepository
+import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.LogCenterRepository
+import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.data.TransferRepository
+import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.AppLanguage
 import com.iky.dsmgr.core.model.DashboardSnapshot
+import com.iky.dsmgr.core.model.DockerContainer
+import com.iky.dsmgr.core.model.DockerImage
+import com.iky.dsmgr.core.model.DockerLogEntry
+import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
+import com.iky.dsmgr.core.model.InstalledPackage
 import com.iky.dsmgr.core.model.PhotoAlbum
 import com.iky.dsmgr.core.model.PhotoCategoryItem
 import com.iky.dsmgr.core.model.PhotoDetailInfo
@@ -18,11 +33,19 @@ import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import com.iky.dsmgr.core.model.ProcessInfo
+import com.iky.dsmgr.core.model.ScheduledTask
+import com.iky.dsmgr.core.model.SharedFolderInfo
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import com.iky.dsmgr.core.model.SshSettings
+import com.iky.dsmgr.core.model.StorageOverviewSnapshot
+import com.iky.dsmgr.core.model.SystemLogEntry
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.TransferTask
+import com.iky.dsmgr.core.model.VmmGuest
+import com.iky.dsmgr.core.security.KeyValueStore
+import com.iky.dsmgr.core.security.NasProfileStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -254,9 +277,9 @@ class DsmNewToolsTest {
     fun listSystemProcessesSortsByCpuAndMemory() = runTest {
         val dash = FakeDashboardRepo()
         val tools = createBuiltinDsmTools(
-            authRepository = com.iky.dsmgr.core.data.DefaultAuthRepository(
-                com.iky.dsmgr.core.security.NasProfileStore(
-                    object : com.iky.dsmgr.core.security.KeyValueStore {
+            authRepository = DefaultAuthRepository(
+                NasProfileStore(
+                    object : KeyValueStore {
                         private val m = mutableMapOf<String, String>()
                         override fun getString(key: String) = m[key]
                         override fun putString(key: String, value: String) { m[key] = value }
@@ -265,17 +288,17 @@ class DsmNewToolsTest {
                 ),
             ),
             dashboardRepository = dash,
-            containerRepository = object : com.iky.dsmgr.core.data.ContainerRepository {
-                override suspend fun listContainers() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DockerContainer>())
+            containerRepository = object : ContainerRepository {
+                override suspend fun listContainers() = DsmResult.Success(emptyList<DockerContainer>())
                 override suspend fun start(name: String) = DsmResult.Success(Unit)
                 override suspend fun stop(name: String) = DsmResult.Success(Unit)
                 override suspend fun restart(name: String) = DsmResult.Success(Unit)
                 override suspend fun forceStop(name: String) = DsmResult.Success(Unit)
                 override suspend fun deleteContainer(name: String) = DsmResult.Success(Unit)
                 override suspend fun fetchContainerDetail(name: String) = DsmResult.Success("")
-                override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DockerLogEntry>())
-                override suspend fun listProjects() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DockerProject>())
-                override suspend fun getProject(id: String) = DsmResult.Success(com.iky.dsmgr.core.model.DockerProject(id, id, "", ""))
+                override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<DockerLogEntry>())
+                override suspend fun listProjects() = DsmResult.Success(emptyList<DockerProject>())
+                override suspend fun getProject(id: String) = DsmResult.Success(DockerProject(id, id, "", ""))
                 override suspend fun createProject(name: String, sharePath: String, content: String) = DsmResult.Success(Unit)
                 override suspend fun updateProject(id: String, content: String) = DsmResult.Success(Unit)
                 override suspend fun startProject(id: String) = DsmResult.Success(Unit)
@@ -284,40 +307,40 @@ class DsmNewToolsTest {
                 override suspend fun buildProject(id: String) = DsmResult.Success(Unit)
                 override suspend fun cleanProject(id: String) = DsmResult.Success(Unit)
                 override suspend fun deleteProject(id: String) = DsmResult.Success(Unit)
-                override suspend fun listImages() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DockerImage>())
+                override suspend fun listImages() = DsmResult.Success(emptyList<DockerImage>())
                 override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
                 override suspend fun pullImage(repository: String, tag: String) = DsmResult.Success(Unit)
             },
             fileStationRepository = FakeFileRepo(),
             transferRepository = FakeTransferRepo(),
-            storageRepository = object : com.iky.dsmgr.core.data.StorageRepository {
-                override suspend fun loadOverview() = DsmResult.Success(com.iky.dsmgr.core.model.StorageOverviewSnapshot())
+            storageRepository = object : StorageRepository {
+                override suspend fun loadOverview() = DsmResult.Success(StorageOverviewSnapshot())
             },
-            packageRepository = object : com.iky.dsmgr.core.data.PackageRepository {
-                override suspend fun listInstalled() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.InstalledPackage>())
+            packageRepository = object : PackageRepository {
+                override suspend fun listInstalled() = DsmResult.Success(emptyList<InstalledPackage>())
                 override suspend fun start(packageId: String) = DsmResult.Success(Unit)
                 override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
             },
-            logCenterRepository = object : com.iky.dsmgr.core.data.LogCenterRepository {
-                override suspend fun listLogs(limit: Int) = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.SystemLogEntry>())
+            logCenterRepository = object : LogCenterRepository {
+                override suspend fun listLogs(limit: Int) = DsmResult.Success(emptyList<SystemLogEntry>())
             },
-            controlPanelRepository = object : com.iky.dsmgr.core.data.ControlPanelRepository {
-                override suspend fun listTasks() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.ScheduledTask>())
+            controlPanelRepository = object : ControlPanelRepository {
+                override suspend fun listTasks() = DsmResult.Success(emptyList<ScheduledTask>())
                 override suspend fun runTask(taskId: Int) = DsmResult.Success(Unit)
                 override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean) = DsmResult.Success(Unit)
-                override suspend fun listSharedFolders() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.SharedFolderInfo>())
-                override suspend fun listUsers() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DsmUserInfo>())
-                override suspend fun getSshSettings() = DsmResult.Success(com.iky.dsmgr.core.model.SshSettings(false, 22, false))
+                override suspend fun listSharedFolders() = DsmResult.Success(emptyList<SharedFolderInfo>())
+                override suspend fun listUsers() = DsmResult.Success(emptyList<DsmUserInfo>())
+                override suspend fun getSshSettings() = DsmResult.Success(SshSettings(false, 22, false))
                 override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
             },
-            vmmRepository = object : com.iky.dsmgr.core.data.VmmRepository {
-                override suspend fun listGuests() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.VmmGuest>())
+            vmmRepository = object : VmmRepository {
+                override suspend fun listGuests() = DsmResult.Success(emptyList<VmmGuest>())
                 override suspend fun powerOn(guestId: String) = DsmResult.Success(Unit)
                 override suspend fun shutdown(guestId: String) = DsmResult.Success(Unit)
                 override suspend fun forcePowerOff(guestId: String) = DsmResult.Success(Unit)
             },
-            downloadStationRepository = object : com.iky.dsmgr.core.data.DownloadStationRepository {
-                override suspend fun listTasks() = DsmResult.Success(emptyList<com.iky.dsmgr.core.model.DownloadTask>())
+            downloadStationRepository = object : DownloadStationRepository {
+                override suspend fun listTasks() = DsmResult.Success(emptyList<DownloadTask>())
                 override suspend fun createTask(uri: String, destination: String?) = DsmResult.Success(Unit)
                 override suspend fun pause(taskId: String) = DsmResult.Success(Unit)
                 override suspend fun resume(taskId: String) = DsmResult.Success(Unit)

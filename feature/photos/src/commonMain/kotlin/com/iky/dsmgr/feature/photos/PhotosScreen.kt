@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -26,14 +29,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,12 +56,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.pickLocalFilesForUpload
 import com.iky.dsmgr.core.data.shareOrOpenLocalFile
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
@@ -71,6 +81,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
+import com.iky.dsmgr.core.ui.components.formatLocalYearMonth
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -80,6 +91,7 @@ import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -153,14 +165,81 @@ fun PhotosScreen(
     var viewerFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var serverSearchEnabled by remember { mutableStateOf(false) }
+    var serverSearchResults by remember { mutableStateOf<List<PhotoItem>?>(null) }
+    var isSearchingServer by remember { mutableStateOf(false) }
+    var serverSearchSeq by remember { mutableStateOf(0) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isBatchBusy by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showCreateAlbumDialog by remember { mutableStateOf(false) }
+    var showAddToAlbumDialog by remember { mutableStateOf(false) }
+    var createAlbumAndAddSelected by remember { mutableStateOf(false) }
+    var isPickingUpload by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
-    val displayedItems = remember(items, searchQuery) {
+    LaunchedEffect(searchQuery, serverSearchEnabled, activeTab) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) items else items.filter { it.filename.contains(q, ignoreCase = true) }
+        if (!serverSearchEnabled || q.isEmpty()) {
+            serverSearchSeq++
+            serverSearchResults = null
+            isSearchingServer = false
+            return@LaunchedEffect
+        }
+        val seq = ++serverSearchSeq
+        val searchSpace = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        serverSearchResults = null
+        isSearchingServer = true
+        try {
+            delay(450L)
+            if (seq != serverSearchSeq) return@LaunchedEffect
+            when (val res = photosRepository.searchItems(q, space = searchSpace)) {
+                is DsmResult.Success -> if (seq == serverSearchSeq) {
+                    serverSearchResults = res.data.distinctBy { "${it.space}_${it.id}" }
+                    errorText = null
+                }
+                is DsmResult.Failure -> if (seq == serverSearchSeq) {
+                    serverSearchResults = emptyList()
+                    errorText = s.errorMessage(res.error)
+                }
+            }
+        } finally {
+            if (seq == serverSearchSeq) {
+                isSearchingServer = false
+            }
+        }
+    }
+
+    val displayedItems = remember(items, searchQuery, serverSearchEnabled, serverSearchResults) {
+        val q = searchQuery.trim()
+        when {
+            q.isEmpty() -> items
+            serverSearchEnabled -> serverSearchResults.orEmpty()
+            else -> items.filter { it.filename.contains(q, ignoreCase = true) }
+        }
+    }
+
+    val timelineGroups = remember(displayedItems, s.photosUnknownDate) {
+        val grouped = LinkedHashMap<String, MutableList<PhotoItem>>()
+        displayedItems.forEach { photo ->
+            val ym = formatLocalYearMonth(photo.timeEpochSec).ifBlank { s.photosUnknownDate }
+            grouped.getOrPut(ym) { mutableListOf() }.add(photo)
+        }
+        var cursor = 0
+        grouped.entries.map { (label, groupItems) ->
+            val startIdx = cursor
+            cursor += 1 + groupItems.size
+            Triple(label, startIdx, groupItems.toList())
+        }
+    }
+
+    val orderedViewerItems = remember(timelineGroups, displayedItems, activeTab, viewMode) {
+        if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
+            displayedItems
+        } else {
+            timelineGroups.flatMap { it.third }
+        }
     }
 
     LaunchedEffect(displayedItems.size) {
@@ -175,6 +254,8 @@ fun PhotosScreen(
         selectedKeys = emptySet()
         searchQuery = ""
         showSearchBar = false
+        serverSearchEnabled = false
+        serverSearchResults = null
     }
 
     val allPhotosGridState = rememberLazyGridState()
@@ -739,7 +820,147 @@ fun PhotosScreen(
 
             val displayTab = PhotosTab.entries.getOrElse(photosPagerState.currentPage) { activeTab }
 
-            // Single compact top control row: [Personal | Shared | Albums] + [Folders toggle] + [Refresh]
+            val photosActionButtons: @Composable () -> Unit = {
+                if (displayTab != PhotosTab.ALBUMS) {
+                    val inFolders = viewMode == PhotosViewMode.FOLDERS
+                    Surface(
+                        onClick = toggleViewMode,
+                        shape = CircleShape,
+                        color = if (inFolders) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (inFolders) DsmgrIcons.Image else DsmgrIcons.Folder,
+                                contentDescription = if (inFolders) s.photosViewAll else s.photosViewFolders,
+                                tint = if (inFolders) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && selectedSystemAlbum == null) {
+                    Surface(
+                        onClick = {
+                            createAlbumAndAddSelected = false
+                            showCreateAlbumDialog = true
+                        },
+                        shape = CircleShape,
+                        color = palette.iconBadgeBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = DsmgrIcons.Add,
+                                contentDescription = s.photosCreateAlbum,
+                                tint = palette.iconBadgeTint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else if (activeTab != PhotosTab.ALBUMS) {
+                    Surface(
+                        onClick = {
+                            if (uploadProgress != null || isPickingUpload) return@Surface
+                            val targetSpace = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+                            val targetFolderId = if (viewMode == PhotosViewMode.FOLDERS) currentFolder?.id else null
+                            scope.launch {
+                                isPickingUpload = true
+                                val picked = try {
+                                    pickLocalFilesForUpload()
+                                } finally {
+                                    isPickingUpload = false
+                                }
+                                if (picked.isEmpty()) return@launch
+                                errorText = null
+                                statusSharePath = null
+                                var ok = 0
+                                var lastErr: String? = null
+                                try {
+                                    picked.forEachIndexed { idx, file ->
+                                        uploadProgress = idx to picked.size
+                                        when (val res = photosRepository.uploadPhoto(targetSpace, file.name, file.bytes, targetFolderId)) {
+                                            is DsmResult.Success -> ok++
+                                            is DsmResult.Failure -> lastErr = s.errorMessage(res.error)
+                                        }
+                                        uploadProgress = (idx + 1) to picked.size
+                                    }
+                                } finally {
+                                    uploadProgress = null
+                                }
+                                if (ok > 0) {
+                                    statusText = s.photosUploadedSummary(ok, picked.size)
+                                    loadInitial(clearExisting = false)
+                                }
+                                val finalErr = lastErr
+                                if (finalErr != null && ok < picked.size) {
+                                    errorText = finalErr
+                                }
+                            }
+                        },
+                        enabled = uploadProgress == null && !isPickingUpload,
+                        shape = CircleShape,
+                        color = palette.iconBadgeBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (uploadProgress != null) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = DsmgrIcons.Upload,
+                                    contentDescription = s.photosUploadAction,
+                                    tint = palette.iconBadgeTint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val canSearchOrSelect = items.isNotEmpty()
+                if (canSearchOrSelect) {
+                    Surface(
+                        onClick = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) searchQuery = ""
+                        },
+                        shape = CircleShape,
+                        color = if (showSearchBar) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = DsmgrIcons.Search,
+                                contentDescription = s.photosSearchPlaceholder,
+                                tint = if (showSearchBar) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedKeys = emptySet()
+                        },
+                        shape = CircleShape,
+                        color = if (selectionMode) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = DsmgrIcons.CheckCircle,
+                                contentDescription = s.commonSelect,
+                                tint = if (selectionMode) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Top control row: on wide screens keep inline; on compact phones avoid squeezing tab labels
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -759,66 +980,9 @@ fun PhotosScreen(
                     modifier = Modifier.weight(1f),
                 )
 
-                if (displayTab != PhotosTab.ALBUMS) {
-                    val inFolders = viewMode == PhotosViewMode.FOLDERS
-                    Surface(
-                        onClick = toggleViewMode,
-                        shape = CircleShape,
-                        color = if (inFolders) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (inFolders) DsmgrIcons.Image else DsmgrIcons.Folder,
-                                contentDescription = if (inFolders) s.photosViewAll else s.photosViewFolders,
-                                tint = if (inFolders) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                val canSearchOrSelect = items.isNotEmpty()
-                if (canSearchOrSelect) {
-                    Surface(
-                        onClick = {
-                            showSearchBar = !showSearchBar
-                            if (!showSearchBar) searchQuery = ""
-                        },
-                        shape = CircleShape,
-                        color = if (showSearchBar) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = DsmgrIcons.Search,
-                                contentDescription = s.photosSearchPlaceholder,
-                                tint = if (showSearchBar) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = {
-                            selectionMode = !selectionMode
-                            if (!selectionMode) selectedKeys = emptySet()
-                        },
-                        shape = CircleShape,
-                        color = if (selectionMode) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = DsmgrIcons.CheckCircle,
-                                contentDescription = s.commonSelect,
-                                tint = if (selectionMode) MaterialTheme.colorScheme.onPrimaryContainer else palette.iconBadgeTint,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (isCompact) {
+                if (!isCompact) {
+                    photosActionButtons()
+                } else {
                     Surface(
                         onClick = { scope.launch { loadInitial(clearExisting = false) } },
                         enabled = !isLoading,
@@ -839,6 +1003,24 @@ fun PhotosScreen(
                             }
                         }
                     }
+                }
+            }
+
+            if (isCompact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                    photosActionButtons()
                 }
             }
 
@@ -866,11 +1048,41 @@ fun PhotosScreen(
             }
 
             if (showSearchBar) {
-                DsmgrSearchField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = s.photosSearchPlaceholder,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DsmgrSearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = if (serverSearchEnabled) s.photosServerSearchHint else s.photosSearchPlaceholder,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = serverSearchEnabled,
+                        onClick = { serverSearchEnabled = !serverSearchEnabled },
+                        label = { Text(s.photosServerSearchToggle, maxLines = 1) },
+                    )
+                }
+            }
+
+            uploadProgress?.let { (done, total) ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = s.photosUploading(done, total),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    LinearProgressIndicator(
+                        progress = { if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0.05f, 1f) else 0f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            if (isSearchingServer) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             if (errorText != null) {
@@ -1038,7 +1250,17 @@ fun PhotosScreen(
                     }
 
                     activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS -> {
-                        if (folders.isEmpty() && items.isEmpty()) {
+                        val isServerSearchInFolders = serverSearchEnabled && searchQuery.isNotBlank()
+                        if (isServerSearchInFolders && isSearchingServer) {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        } else if (isServerSearchInFolders && displayedItems.isEmpty()) {
+                            Text(
+                                text = s.filesNoMatch,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        } else if (!isServerSearchInFolders && folders.isEmpty() && items.isEmpty()) {
                             Text(
                                 text = if (currentFolder == null) s.photosFoldersEmpty else s.photosEmpty,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -1048,24 +1270,28 @@ fun PhotosScreen(
                         } else {
                             AutoLoadMoreEffect(
                                 gridState = foldersGridState,
-                                enabled = hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
+                                enabled = !isServerSearchInFolders && hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
                                 onLoadMore = { scope.launch { loadMore() } },
                             )
-                            val folderCount = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
-                            val knownFolderItemsTotal = totalItemCount?.takeIf { it >= items.size }
-                            val itemCount = knownFolderItemsTotal ?: items.size
-                            val summaryLabel = buildList {
-                                if (folderCount > 0) add(s.photosTotalFolders(folderCount))
-                                if (itemCount > 0) {
-                                    add(
-                                        formatCountWithPlus(
-                                            base = s.photosTotalItems(itemCount),
-                                            count = itemCount,
-                                            showPlus = knownFolderItemsTotal == null && hasMore,
-                                        ),
-                                    )
-                                }
-                            }.joinToString("  ·  ")
+                            val summaryLabel = if (isServerSearchInFolders) {
+                                s.photosTotalItems(displayedItems.size)
+                            } else {
+                                val folderCount = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
+                                val knownFolderItemsTotal = totalItemCount?.takeIf { it >= items.size }
+                                val itemCount = knownFolderItemsTotal ?: items.size
+                                buildList {
+                                    if (folderCount > 0) add(s.photosTotalFolders(folderCount))
+                                    if (itemCount > 0) {
+                                        add(
+                                            formatCountWithPlus(
+                                                base = s.photosTotalItems(itemCount),
+                                                count = itemCount,
+                                                showPlus = knownFolderItemsTotal == null && hasMore,
+                                            ),
+                                        )
+                                    }
+                                }.joinToString("  ·  ")
+                            }
                             Column(modifier = Modifier.fillMaxSize()) {
                                 if (summaryLabel.isNotBlank()) {
                                     PhotoTotalCountStrip(label = summaryLabel)
@@ -1078,14 +1304,16 @@ fun PhotosScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                 ) {
-                                    items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
-                                        FolderCard(
-                                            folder = folder,
-                                            cacheNamespace = cacheNamespace,
-                                            photosRepository = photosRepository,
-                                            imageLoader = imageLoader,
-                                            onClick = { openFolder(folder) },
-                                        )
+                                    if (!isServerSearchInFolders) {
+                                        items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
+                                            FolderCard(
+                                                folder = folder,
+                                                cacheNamespace = cacheNamespace,
+                                                photosRepository = photosRepository,
+                                                imageLoader = imageLoader,
+                                                onClick = { openFolder(folder) },
+                                            )
+                                        }
                                     }
                                     items(displayedItems, key = { "item_${it.space}_${it.id}" }) { photo ->
                                         val itemKey = "${photo.space}_${photo.id}"
@@ -1116,9 +1344,13 @@ fun PhotosScreen(
                         }
                     }
 
+                    serverSearchEnabled && searchQuery.isNotBlank() && isSearchingServer -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
                     items.isEmpty() || displayedItems.isEmpty() -> {
                         Text(
-                            text = if (searchQuery.isNotBlank() && items.isNotEmpty()) s.filesNoMatch else s.photosEmpty,
+                            text = if (searchQuery.isNotBlank() && (items.isNotEmpty() || serverSearchEnabled)) s.filesNoMatch else s.photosEmpty,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center),
@@ -1126,50 +1358,129 @@ fun PhotosScreen(
                     }
 
                     else -> {
+                        val isServerSearchActive = serverSearchEnabled && searchQuery.isNotBlank()
                         AutoLoadMoreEffect(
                             gridState = allPhotosGridState,
-                            enabled = hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
+                            enabled = !isServerSearchActive && hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
                             onLoadMore = { scope.launch { loadMore() } },
                         )
-                        val knownItemsTotal = totalItemCount?.takeIf { it >= items.size }
-                        val countValue = knownItemsTotal ?: items.size
-                        val countLabel = formatCountWithPlus(
-                            base = s.photosTotalItems(countValue),
-                            count = countValue,
-                            showPlus = knownItemsTotal == null && hasMore,
-                        )
+                        val countLabel = if (isServerSearchActive) {
+                            s.photosTotalItems(displayedItems.size)
+                        } else {
+                            val knownItemsTotal = totalItemCount?.takeIf { it >= items.size }
+                            val countValue = knownItemsTotal ?: items.size
+                            formatCountWithPlus(
+                                base = s.photosTotalItems(countValue),
+                                count = countValue,
+                                showPlus = knownItemsTotal == null && hasMore,
+                            )
+                        }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            PhotoTotalCountStrip(label = countLabel)
-                            LazyVerticalGrid(
-                                state = allPhotosGridState,
-                                columns = GridCells.Adaptive(minSize = 104.dp),
-                                contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                            ) {
-                                items(displayedItems, key = { "${it.space}_${it.id}" }) { photo ->
-                                    val itemKey = "${photo.space}_${photo.id}"
-                                    val isSelected = itemKey in selectedKeys
-                                    PhotoGridTile(
-                                        item = photo,
-                                        cacheNamespace = cacheNamespace,
-                                        imageLoader = imageLoader,
-                                        selectionMode = selectionMode,
-                                        isSelected = isSelected,
-                                        onClick = {
-                                            if (selectionMode) {
-                                                selectedKeys = if (isSelected) selectedKeys - itemKey else selectedKeys + itemKey
-                                            } else {
-                                                val idx = displayedItems.indexOfFirst { it.id == photo.id && it.space == photo.space }
-                                                if (idx >= 0) viewingItemIndex = idx
-                                            }
-                                        },
-                                    )
+                            if (!isCompact || isServerSearchActive || selectedAlbum != null || selectedCategory != null) {
+                                PhotoTotalCountStrip(label = countLabel)
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                LazyVerticalGrid(
+                                    state = allPhotosGridState,
+                                    columns = GridCells.Adaptive(minSize = 104.dp),
+                                    contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    timelineGroups.forEach { (monthLabel, _, groupItems) ->
+                                        item(
+                                            key = "ym_header_$monthLabel",
+                                            span = { GridItemSpan(maxLineSpan) },
+                                        ) {
+                                            Text(
+                                                text = monthLabel,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
+                                            )
+                                        }
+                                        items(groupItems, key = { "${it.space}_${it.id}" }) { photo ->
+                                            val itemKey = "${photo.space}_${photo.id}"
+                                            val isSelected = itemKey in selectedKeys
+                                            PhotoGridTile(
+                                                item = photo,
+                                                cacheNamespace = cacheNamespace,
+                                                imageLoader = imageLoader,
+                                                selectionMode = selectionMode,
+                                                isSelected = isSelected,
+                                                onClick = {
+                                                    if (selectionMode) {
+                                                        selectedKeys = if (isSelected) selectedKeys - itemKey else selectedKeys + itemKey
+                                                    } else {
+                                                        val idx = orderedViewerItems.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                                        if (idx >= 0) viewingItemIndex = idx
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    if (isLoadingMore) {
+                                        item(key = "items_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                            AutoLoadMoreFooter()
+                                        }
+                                    }
                                 }
-                                if (isLoadingMore) {
-                                    item(key = "items_loading_more", span = { GridItemSpan(maxLineSpan) }) {
-                                        AutoLoadMoreFooter()
+
+                                // Right-edge quick date scrubber bar when multiple year-month sections exist
+                                if (timelineGroups.size >= 2) {
+                                    val displayScrubberGroups = remember(timelineGroups) {
+                                        if (timelineGroups.size <= 10) {
+                                            timelineGroups
+                                        } else {
+                                            val step = (timelineGroups.size - 1).toFloat() / 9f
+                                            (0..9).map { i -> timelineGroups[(i * step).toInt().coerceIn(0, timelineGroups.lastIndex)] }.distinctBy { it.first }
+                                        }
+                                    }
+                                    val activeMonthLabel by remember(displayScrubberGroups) {
+                                        derivedStateOf {
+                                            val firstVisible = allPhotosGridState.firstVisibleItemIndex
+                                            displayScrubberGroups.lastOrNull { it.second <= firstVisible }?.first
+                                                ?: displayScrubberGroups.first().first
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                                        tonalElevation = 2.dp,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .padding(end = 4.dp, bottom = bottomDockPadding),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            displayScrubberGroups.forEach { (label, startIdx, _) ->
+                                                val isActive = label == activeMonthLabel
+                                                Surface(
+                                                    onClick = {
+                                                        scope.launch { allPhotosGridState.animateScrollToItem(startIdx) }
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                ) {
+                                                    Text(
+                                                        text = if (label == s.photosUnknownDate) "—" else label.take(7),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isActive) {
+                                                            MaterialTheme.colorScheme.onPrimary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1241,6 +1552,22 @@ fun PhotosScreen(
                                 Text(s.photosBatchDownload)
                             }
                         }
+                        if (activeTab != PhotosTab.SHARED) {
+                            TextButton(
+                                enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                onClick = {
+                                    showAddToAlbumDialog = true
+                                    scope.launch {
+                                        when (val res = photosRepository.listAlbums()) {
+                                            is DsmResult.Success -> albums = res.data.distinctBy { it.id }
+                                            is DsmResult.Failure -> Unit
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(s.photosAddToAlbum)
+                            }
+                        }
                         TextButton(
                             enabled = !isBatchBusy && selectedItems.isNotEmpty(),
                             onClick = { showBatchDeleteConfirm = true },
@@ -1251,6 +1578,179 @@ fun PhotosScreen(
                 }
             }
         }
+    }
+
+    if (showCreateAlbumDialog) {
+        var newAlbumName by remember { mutableStateOf("") }
+        val selectedTargets = if (createAlbumAndAddSelected) {
+            displayedItems.filter { "${it.space}_${it.id}" in selectedKeys }
+        } else {
+            emptyList()
+        }
+        AlertDialog(
+            onDismissRequest = {
+                if (!isBatchBusy) {
+                    showCreateAlbumDialog = false
+                    createAlbumAndAddSelected = false
+                }
+            },
+            title = { Text(s.photosCreateAlbum) },
+            text = {
+                OutlinedTextField(
+                    value = newAlbumName,
+                    onValueChange = { newAlbumName = it },
+                    label = { Text(s.photosAlbumNameLabel) },
+                    singleLine = true,
+                    enabled = !isBatchBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isBatchBusy && newAlbumName.trim().isNotEmpty(),
+                    onClick = {
+                        val trimmed = newAlbumName.trim()
+                        val itemIds = selectedTargets.map { it.id }
+                        showCreateAlbumDialog = false
+                        scope.launch {
+                            isBatchBusy = true
+                            try {
+                                when (val res = photosRepository.createAlbum(trimmed, itemIds)) {
+                                    is DsmResult.Success -> {
+                                        errorText = null
+                                        statusSharePath = null
+                                        statusText = if (itemIds.isNotEmpty()) {
+                                            s.photosAddedToAlbum(itemIds.size, res.data.name)
+                                        } else {
+                                            s.photosAlbumCreated(res.data.name)
+                                        }
+                                        selectionMode = false
+                                        selectedKeys = emptySet()
+                                        when (val refreshed = photosRepository.listAlbums()) {
+                                            is DsmResult.Success -> albums = refreshed.data.distinctBy { it.id }
+                                            is DsmResult.Failure -> Unit
+                                        }
+                                        if (activeTab == PhotosTab.ALBUMS && selectedAlbum == null && selectedSystemAlbum == null) {
+                                            loadInitial(clearExisting = false)
+                                        }
+                                    }
+                                    is DsmResult.Failure -> {
+                                        statusText = null
+                                        errorText = s.errorMessage(res.error)
+                                    }
+                                }
+                            } finally {
+                                isBatchBusy = false
+                                createAlbumAndAddSelected = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(s.commonConfirm)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isBatchBusy,
+                    onClick = {
+                        showCreateAlbumDialog = false
+                        createAlbumAndAddSelected = false
+                    },
+                ) { Text(s.commonCancel) }
+            },
+        )
+    }
+
+    if (showAddToAlbumDialog) {
+        val targets = displayedItems.filter { "${it.space}_${it.id}" in selectedKeys }
+        AlertDialog(
+            onDismissRequest = { if (!isBatchBusy) showAddToAlbumDialog = false },
+            title = { Text(s.photosAddToAlbumTitle) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 100.dp, max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        enabled = !isBatchBusy,
+                        onClick = {
+                            showAddToAlbumDialog = false
+                            createAlbumAndAddSelected = true
+                            showCreateAlbumDialog = true
+                        },
+                    ) {
+                        Icon(DsmgrIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(s.photosCreateAlbum, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    HorizontalDivider()
+                    if (albums.isEmpty()) {
+                        Text(
+                            text = s.photosAlbumsEmpty,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        albums.forEach { album ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isBatchBusy && targets.isNotEmpty()) {
+                                        showAddToAlbumDialog = false
+                                        scope.launch {
+                                            isBatchBusy = true
+                                            try {
+                                                when (val res = photosRepository.addItemsToAlbum(album.id, targets.map { it.id })) {
+                                                    is DsmResult.Success -> {
+                                                        errorText = null
+                                                        statusSharePath = null
+                                                        statusText = s.photosAddedToAlbum(targets.size, album.name)
+                                                        selectionMode = false
+                                                        selectedKeys = emptySet()
+                                                        when (val refreshed = photosRepository.listAlbums()) {
+                                                            is DsmResult.Success -> albums = refreshed.data.distinctBy { it.id }
+                                                            is DsmResult.Failure -> Unit
+                                                        }
+                                                    }
+                                                    is DsmResult.Failure -> {
+                                                        statusText = null
+                                                        errorText = s.errorMessage(res.error)
+                                                    }
+                                                }
+                                            } finally {
+                                                isBatchBusy = false
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Text(
+                                    text = s.photosItemCount(album.itemCount),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddToAlbumDialog = false }) { Text(s.commonClose) }
+            },
+        )
     }
 
     if (showBatchDeleteConfirm) {
@@ -1283,8 +1783,10 @@ fun PhotosScreen(
                                 }
                                 if (deletedKeys.isNotEmpty()) {
                                     val updated = items.filterNot { "${it.space}_${it.id}" in deletedKeys }
+                                    val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
                                     items = updated
-                                    nextOffset = (nextOffset - deletedKeys.size).coerceAtLeast(0)
+                                    serverSearchResults = serverSearchResults?.filterNot { "${it.space}_${it.id}" in deletedKeys }
+                                    nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                     totalItemCount = totalItemCount?.let { (it - deletedKeys.size).coerceAtLeast(0) }
                                     selectedCategory?.let { activeCat ->
                                         val updatedCount = (activeCat.itemCount - deletedKeys.size).coerceAtLeast(0)
@@ -1372,15 +1874,15 @@ fun PhotosScreen(
 
     // Full-screen swipeable & zoomable photo viewer
     viewingItemIndex?.let { startIndex ->
-        if (displayedItems.isNotEmpty()) {
+        if (orderedViewerItems.isNotEmpty()) {
         val isSearchFiltered = searchQuery.isNotBlank()
         PhotoFullScreenViewer(
-            items = displayedItems,
-            initialIndex = startIndex.coerceIn(0, (displayedItems.size - 1).coerceAtLeast(0)),
+            items = orderedViewerItems,
+            initialIndex = startIndex.coerceIn(0, (orderedViewerItems.size - 1).coerceAtLeast(0)),
             cacheNamespace = cacheNamespace,
             photosRepository = photosRepository,
             imageLoader = imageLoader,
-            totalCount = if (isSearchFiltered) displayedItems.size else totalItemCount,
+            totalCount = if (isSearchFiltered) orderedViewerItems.size else totalItemCount,
             hasMore = if (isSearchFiltered) false else hasMore,
             isLoadingMore = isLoadingMore,
             autoPrefetchEnabled = !isSearchFiltered && !loadMoreFailed,
@@ -1430,8 +1932,13 @@ fun PhotosScreen(
                                 val updated = items.filterNot {
                                     it.id == targetItem.id && it.space == targetItem.space
                                 }
+                                val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
                                 items = updated
-                                nextOffset = (nextOffset - 1).coerceAtLeast(0)
+                                val updatedServerSearch = serverSearchResults?.filterNot {
+                                    it.id == targetItem.id && it.space == targetItem.space
+                                }
+                                serverSearchResults = updatedServerSearch
+                                nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                 totalItemCount = totalItemCount?.let { (it - 1).coerceAtLeast(0) }
                                 selectedCategory?.let { activeCat ->
                                     val updatedCount = (activeCat.itemCount - 1).coerceAtLeast(0)
@@ -1454,7 +1961,11 @@ fun PhotosScreen(
                                 statusSharePath = null
                                 statusText = s.photosDeleted
                                 val q = searchQuery.trim()
-                                val remainingDisplayed = if (q.isEmpty()) updated else updated.filter { it.filename.contains(q, ignoreCase = true) }
+                                val remainingDisplayed = when {
+                                    q.isEmpty() -> updated
+                                    serverSearchEnabled && updatedServerSearch != null -> updatedServerSearch
+                                    else -> updated.filter { it.filename.contains(q, ignoreCase = true) }
+                                }
                                 if (remainingDisplayed.isEmpty()) {
                                     viewingItemIndex = null
                                     viewerFeedback = null
@@ -1989,7 +2500,7 @@ private fun PhotosTabPeekPlaceholder(
     photosRepository: PhotosRepository,
     cacheNamespace: String,
     imageLoader: ImageLoader,
-    bottomDockPadding: androidx.compose.ui.unit.Dp,
+    bottomDockPadding: Dp,
     s: DsmgrStrings,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2100,8 +2611,11 @@ private fun PhotosTabPeekPlaceholder(
                     if (cachedItems != null && cachedItems.isNotEmpty()) {
                         val previewItems = remember(cachedItems) { cachedItems.distinctBy { it.id }.take(40) }
                         val countVal = cachedTotal?.takeIf { it >= cachedItems.size } ?: cachedItems.size
+                        val isCompactPeek = LocalIsCompactScreen.current
                         Column(modifier = Modifier.fillMaxSize()) {
-                            PhotoTotalCountStrip(label = s.photosTotalItems(countVal))
+                            if (!isCompactPeek) {
+                                PhotoTotalCountStrip(label = s.photosTotalItems(countVal))
+                            }
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 104.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
