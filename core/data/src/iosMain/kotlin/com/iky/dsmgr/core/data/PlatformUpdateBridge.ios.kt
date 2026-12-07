@@ -230,7 +230,7 @@ private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: St
         dispatch_async(dispatch_get_main_queue()) {
             if (!cont.isActive) return@dispatch_async
             val topController = findTopViewController()
-            if (topController == null) {
+            if (topController == null || topController.presentedViewController != null) {
                 if (cont.isActive) cont.resume(false)
                 return@dispatch_async
             }
@@ -243,8 +243,14 @@ private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: St
             withExportLock { activeExportDelegates.add(delegate) }
             picker.delegate = delegate
             picker.shouldShowFileExtensions = true
-            topController.presentViewController(picker, animated = true, completion = null)
-            if (cont.isActive) cont.resume(true)
+            topController.presentViewController(picker, animated = true) {
+                if (topController.presentedViewController !== picker) {
+                    delegate.documentPickerWasCancelled(picker)
+                    if (cont.isActive) cont.resume(false)
+                } else {
+                    if (cont.isActive) cont.resume(true)
+                }
+            }
         }
     }
 

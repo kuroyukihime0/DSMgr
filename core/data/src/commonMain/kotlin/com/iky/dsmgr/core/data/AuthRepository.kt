@@ -87,7 +87,10 @@ class DefaultAuthRepository(
             try {
                 when (val qcRes = QuickConnectResolver(resolverClient).resolve(cleanQuickConnectId, request.useHttps)) {
                     is DsmResult.Failure -> return qcRes
-                    is DsmResult.Success -> probeFastestCandidate(qcRes.data.candidateBaseUrls, probeClient)
+                    is DsmResult.Success -> {
+                        probeFastestCandidate(qcRes.data.candidateBaseUrls, probeClient)
+                            ?: return DsmResult.Failure(DsmError.Network("QuickConnect 未返回可用连接地址"))
+                    }
                 }
             } finally {
                 runCatching { resolverClient.close() }
@@ -287,8 +290,9 @@ class DefaultAuthRepository(
     private suspend fun probeFastestCandidate(
         candidates: List<String>,
         probeClient: HttpClient,
-    ): String {
-        if (candidates.size <= 1) return candidates.first()
+    ): String? {
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) return candidates.first()
         return coroutineScope {
             val channel = Channel<String?>(candidates.size)
             candidates.forEach { candidate ->

@@ -3,6 +3,7 @@ package com.iky.dsmgr.core.security
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
@@ -12,6 +13,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 object AndroidSecurityContext {
+    @Volatile
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -28,20 +30,22 @@ private class AndroidKeystoreKeyValueStore(
 
     private val keyLock = Any()
 
-    override fun getString(key: String): String? {
+    override fun getString(key: String): String? = synchronized(keyLock) {
         val encoded = prefs.getString(key, null) ?: return null
-        return runCatching { decrypt(encoded) }.getOrNull()
+        runCatching { decrypt(encoded) }.getOrNull()
     }
 
     override fun putString(key: String, value: String) = synchronized(keyLock) {
-        val encrypted = runCatching { encrypt(value) }.getOrElse {
+        val encrypted = try {
+            encrypt(value)
+        } catch (_: KeyPermanentlyInvalidatedException) {
             resetKeyAndClearPrefs()
             encrypt(value)
         }
         prefs.edit().putString(key, encrypted).apply()
     }
 
-    override fun remove(key: String) {
+    override fun remove(key: String) = synchronized(keyLock) {
         prefs.edit().remove(key).apply()
     }
 
@@ -106,8 +110,17 @@ private class AndroidKeystoreKeyValueStore(
     }
 }
 
+@Volatile
+private var cachedAndroidStore: KeyValueStore? = null
+private val androidStoreInitLock = Any()
+
 actual fun createSecureKeyValueStore(): KeyValueStore {
-    val prefs = AndroidSecurityContext.requireContext()
-        .getSharedPreferences("dsmgr_secure_store", Context.MODE_PRIVATE)
-    return AndroidKeystoreKeyValueStore(prefs)
+    cachedAndroidStore?.let { return it }
+    return synchronized(androidStoreInitLock) {
+        cachedAndroidStore ?: run {
+            val prefs = AndroidSecurityContext.requireContext()
+                .getSharedPreferences("dsmgr_secure_store", Context.MODE_PRIVATE)
+            AndroidKeystoreKeyValueStore(prefs).also { cachedAndroidStore = it }
+        }
+    }
 }

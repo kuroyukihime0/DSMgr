@@ -190,20 +190,23 @@ class DefaultDsmAgentService internal constructor(
         return nextEpoch
     }
 
+    private suspend fun ensureNamespaceSyncedLocked() {
+        val nextNs = resolveNamespace()
+        if (!namespaceInitialized || nextNs != currentNamespace) {
+            if (namespaceInitialized) {
+                persistCurrentSessionLocked()
+            }
+            loadNamespaceLocked(nextNs)
+            namespaceInitialized = true
+        }
+    }
+
     private fun onNasSessionChanged() {
-        val targetEpoch = bumpEpochAndCancelActive()
+        bumpEpochAndCancelActive()
         serviceScope.launch {
             cancelAllPendingApprovals()
             stateMutex.withLock {
-                if (epochCounter.value != targetEpoch) return@withLock
-                val nextNs = resolveNamespace()
-                if (!namespaceInitialized || nextNs != currentNamespace) {
-                    if (namespaceInitialized) {
-                        persistCurrentSessionLocked()
-                    }
-                    loadNamespaceLocked(nextNs)
-                    namespaceInitialized = true
-                }
+                ensureNamespaceSyncedLocked()
             }
         }
     }
@@ -222,10 +225,7 @@ class DefaultDsmAgentService internal constructor(
             try {
                 val createdAssistantId = stateMutex.withLock {
                     if (epochCounter.value != epochAtStart) return@withLock null
-                    if (!namespaceInitialized) {
-                        loadNamespaceLocked(resolveNamespace())
-                        namespaceInitialized = true
-                    }
+                    ensureNamespaceSyncedLocked()
                     ensureActiveSessionLocked(initialTitleHint = clean)
                     val now = currentEpochMillis()
                     val userId = nextId("u")
@@ -893,9 +893,23 @@ class DefaultDsmAgentService internal constructor(
                             continue
                         }
 
-                        val argsObj = runCatching {
-                            DsmJson.parseToJsonElement(call.argumentsJson) as? JsonObject
-                        }.getOrNull() ?: JsonObject(emptyMap())
+                        val rawArgs = call.argumentsJson.trim()
+                        val argsObj = if (rawArgs.isEmpty()) {
+                            JsonObject(emptyMap())
+                        } else {
+                            runCatching {
+                                DsmJson.parseToJsonElement(rawArgs) as? JsonObject
+                            }.getOrNull()
+                        }
+                        if (argsObj == null) {
+                            val parseErr = "Invalid JSON arguments for tool '${tool.name}'. Please retry with valid JSON object arguments."
+                            stateMutex.withLock {
+                                if (epochCounter.value != epochAtStart) return
+                                llmHistory.add(buildToolResultMessage(call.id, parseErr))
+                                completedToolIdsInRound.add(call.id)
+                            }
+                            continue
+                        }
 
                         val risk = tool.riskFor(argsObj)
                         val initialStatus = if (risk == AgentToolRisk.READ_ONLY) {
@@ -1501,7 +1515,7 @@ class DefaultDsmAgentService internal constructor(
                 // Non-streaming JSON fallback (also handles proxies returning SSE text under text/plain)
                 val raw = response.bodyAsText()
                 val elapsedMs = (currentEpochMillis() - requestStartMs).coerceAtLeast(50L)
-                if (raw.trimStart().startsWith("data:")) {
+                if (raw.lineSequence().any { it.trimStart().startsWith("data:") }) {
                     val acc = OpenAiSseAccumulator()
                     raw.lineSequence().forEach { line ->
                         val trimmed = line.trim()
@@ -1590,7 +1604,9 @@ class DefaultDsmAgentService internal constructor(
                     }
                 }
             } finally {
-                _isStreaming.value = false
+                if (epochCounter.value == epochAtStart) {
+                    _isStreaming.value = false
+                }
                 if (hasPendingUiDelta && epochCounter.value == epochAtStart) {
                     val snapshotText = accumulator.currentContent
                     if (snapshotText.isNotEmpty()) {

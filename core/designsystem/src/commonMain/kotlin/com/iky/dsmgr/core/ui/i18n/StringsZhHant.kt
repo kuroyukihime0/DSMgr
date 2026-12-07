@@ -405,6 +405,7 @@ object StringsZhHant : DsmgrStrings {
     override val photosDeleted = "已刪除"
     override val photosInfoTitle = "詳細資訊"
     override val photosInfoFilename = "檔案名稱"
+    override val photosInfoPath = "路徑"
     override val photosInfoSpace = "所屬空間"
     override val photosInfoTakenTime = "拍攝時間"
     override val photosInfoResolution = "解析度"

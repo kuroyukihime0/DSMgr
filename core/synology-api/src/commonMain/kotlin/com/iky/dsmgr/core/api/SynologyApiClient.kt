@@ -308,7 +308,7 @@ class SynologyApiClient(
         endpoint: ResolvedEndpoint,
         method: String,
         extraParams: Map<String, String> = emptyMap(),
-    ): DsmResult<ByteArray> {
+    ): DsmResult<ByteArray> = safeRequest(endpoint.apiName) {
         val response = httpClient.get("$normalizedBaseUrl/webapi/${endpoint.path}") {
             parameter("api", endpoint.apiName)
             parameter("version", endpoint.version.toString())
@@ -322,7 +322,7 @@ class SynologyApiClient(
             }
         }
         if (!response.status.isSuccess()) {
-            return DsmResult.Failure(
+            return@safeRequest DsmResult.Failure(
                 DsmError.Network("HTTP ${response.status.value} ${response.status.description} (${endpoint.apiName})"),
             )
         }
@@ -335,11 +335,11 @@ class SynologyApiClient(
                 decodeEnvelope(rawText, JsonElement.serializer())
             }.getOrNull()
             if (parsedError != null && !parsedError.success) {
-                return DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
+                return@safeRequest DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
             }
-            return DsmResult.Success(rawText.encodeToByteArray())
+            return@safeRequest DsmResult.Success(rawText.encodeToByteArray())
         }
-        return DsmResult.Success(response.bodyAsBytes())
+        DsmResult.Success(response.bodyAsBytes())
     }
 
     suspend fun downloadAuthenticatedStream(
@@ -347,8 +347,8 @@ class SynologyApiClient(
         method: String,
         extraParams: Map<String, String> = emptyMap(),
         onChunk: suspend (ByteArray, Int) -> Unit,
-    ): DsmResult<Long> {
-        return httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
+    ): DsmResult<Long> = safeRequest(endpoint.apiName) {
+        httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
             timeout {
                 requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
             }
@@ -406,8 +406,9 @@ class SynologyApiClient(
         method: String,
         extraParams: Map<String, String> = emptyMap(),
         maxBytes: Int = 65_536,
-    ): DsmResult<Pair<ByteArray, Boolean>> {
-        return httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
+    ): DsmResult<Pair<ByteArray, Boolean>> = safeRequest(endpoint.apiName) {
+        val safeMaxBytes = maxBytes.coerceAtLeast(1)
+        httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
             parameter("api", endpoint.apiName)
             parameter("version", endpoint.version.toString())
             parameter("method", method)
@@ -427,22 +428,8 @@ class SynologyApiClient(
             val contentType = response.contentType()
             val disposition = response.headers[HttpHeaders.ContentDisposition]
             val isAttachment = disposition?.contains("attachment", ignoreCase = true) == true
-            if (!isAttachment && contentType?.match(ContentType.Application.Json) == true) {
-                val rawText = response.bodyAsText()
-                val parsedError = runCatching {
-                    decodeEnvelope(rawText, JsonElement.serializer())
-                }.getOrNull()
-                if (parsedError != null && !parsedError.success) {
-                    return@execute DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
-                }
-                val bytes = rawText.encodeToByteArray()
-                val truncated = bytes.size > maxBytes
-                val slice = if (truncated) bytes.copyOf(maxBytes) else bytes
-                return@execute DsmResult.Success(slice to truncated)
-            }
-
             val channel = response.bodyAsChannel()
-            val out = ByteArray(maxBytes)
+            val out = ByteArray(safeMaxBytes)
             val temp = ByteArray(8 * 1024)
             var collected = 0
             var truncated = false
@@ -450,7 +437,7 @@ class SynologyApiClient(
                 val read = channel.readAvailable(temp, 0, temp.size)
                 if (read < 0) break
                 if (read == 0) continue
-                val remaining = maxBytes - collected
+                val remaining = safeMaxBytes - collected
                 if (read > remaining) {
                     if (remaining > 0) {
                         temp.copyInto(out, destinationOffset = collected, startIndex = 0, endIndex = remaining)
@@ -464,7 +451,17 @@ class SynologyApiClient(
                     collected += read
                 }
             }
-            DsmResult.Success(out.copyOf(collected) to truncated)
+            val resultBytes = out.copyOf(collected)
+            if (!isAttachment && !truncated && contentType?.match(ContentType.Application.Json) == true) {
+                val rawText = resultBytes.decodeToString()
+                val parsedError = runCatching {
+                    decodeEnvelope(rawText, JsonElement.serializer())
+                }.getOrNull()
+                if (parsedError != null && !parsedError.success) {
+                    return@execute DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, parsedError.error))
+                }
+            }
+            DsmResult.Success(resultBytes to truncated)
         }
     }
 

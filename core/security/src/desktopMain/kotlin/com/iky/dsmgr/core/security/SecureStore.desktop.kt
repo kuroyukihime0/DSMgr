@@ -32,17 +32,26 @@ private class DesktopAesKeyValueStore : KeyValueStore {
     private val lock = Any()
 
     override fun getString(key: String): String? = synchronized(lock) {
-        readMap()[key]
+        readMapOrNull()?.get(key)
     }
 
     override fun putString(key: String, value: String) = synchronized(lock) {
-        val current = readMap().toMutableMap()
+        val current = readMapOrNull()?.toMutableMap() ?: run {
+            if (dataFile.exists()) {
+                runCatching {
+                    val backup = File(dir, "vault.dat.corrupt.bak")
+                    dataFile.copyTo(backup, overwrite = true)
+                    restrictFilePermissions(backup)
+                }
+            }
+            mutableMapOf()
+        }
         current[key] = value
         writeMap(current)
     }
 
     override fun remove(key: String) = synchronized(lock) {
-        val current = readMap().toMutableMap()
+        val current = readMapOrNull()?.toMutableMap() ?: return@synchronized
         if (current.remove(key) != null) {
             writeMap(current)
         }
@@ -70,7 +79,7 @@ private class DesktopAesKeyValueStore : KeyValueStore {
         return key
     }
 
-    private fun readMap(): Map<String, String> {
+    private fun readMapOrNull(): Map<String, String>? {
         if (!dataFile.exists()) return emptyMap()
         return runCatching {
             val combined = Base64.getDecoder().decode(dataFile.readText().trim())
@@ -80,7 +89,7 @@ private class DesktopAesKeyValueStore : KeyValueStore {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
             val plain = String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
             json.decodeFromString(mapSerializer, plain)
-        }.getOrDefault(emptyMap())
+        }.getOrNull()
     }
 
     private fun writeMap(map: Map<String, String>) {
@@ -133,4 +142,6 @@ private class DesktopAesKeyValueStore : KeyValueStore {
     }
 }
 
-actual fun createSecureKeyValueStore(): KeyValueStore = DesktopAesKeyValueStore()
+private val sharedDesktopStore: KeyValueStore by lazy { DesktopAesKeyValueStore() }
+
+actual fun createSecureKeyValueStore(): KeyValueStore = sharedDesktopStore

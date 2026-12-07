@@ -340,6 +340,7 @@ private class GetPhotoDetailTool(
                 val text = buildString {
                     appendLine("ID: ${d.id}")
                     appendLine("Filename: ${d.filename}")
+                    if (d.filePath.isNotBlank()) appendLine("Path: ${d.filePath}")
                     appendLine("Type: ${d.type}")
                     appendLine("Space: ${d.space.name.lowercase()}")
                     if (d.width > 0 && d.height > 0) appendLine("Resolution: ${d.width}x${d.height}")

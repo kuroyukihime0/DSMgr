@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -65,7 +70,8 @@ fun LogsScreen(
     val scope = rememberCoroutineScope()
 
     var logs by remember { mutableStateOf<List<SystemLogEntry>>(emptyList()) }
-    var filter by remember { mutableStateOf(LogLevelFilter.ALL) }
+    var filterName by rememberSaveable { mutableStateOf(LogLevelFilter.ALL.name) }
+    val filter = runCatching { LogLevelFilter.valueOf(filterName) }.getOrDefault(LogLevelFilter.ALL)
     var query by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -89,25 +95,34 @@ fun LogsScreen(
         reload()
     }
 
-    val filtered = remember(logs, filter, query) {
-        val q = query.trim()
-        logs.filter { entry ->
-            val matchLevel = when (filter) {
-                LogLevelFilter.ALL -> true
-                LogLevelFilter.INFO -> entry.level.contains("info", ignoreCase = true)
-                LogLevelFilter.WARN -> entry.level.contains("warn", ignoreCase = true)
-                LogLevelFilter.ERROR -> entry.level.contains("err", ignoreCase = true)
-            }
-            val matchQuery = q.isEmpty() ||
-                entry.description.contains(q, ignoreCase = true) ||
-                entry.user.contains(q, ignoreCase = true)
-            matchLevel && matchQuery
+    val pagerState = rememberPagerState(
+        initialPage = filter.ordinal,
+        pageCount = { LogLevelFilter.entries.size },
+    )
+    val chipRowState = rememberLazyListState()
+    val displayFilter = LogLevelFilter.entries.getOrElse(pagerState.currentPage) { filter }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val target = LogLevelFilter.entries.getOrNull(page) ?: return@collect
+            if (filterName != target.name) filterName = target.name
         }
+    }
+    LaunchedEffect(filter) {
+        if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
+            pagerState.animateScrollToPage(filter.ordinal)
+        }
+    }
+    LaunchedEffect(displayFilter) {
+        chipRowState.animateScrollToItem(displayFilter.ordinal)
+    }
+
+    val filteredCount = remember(logs, displayFilter, query) {
+        filterLogs(logs, displayFilter, query).size
     }
 
     DsmgrOpsScaffold(
         title = s.logsTitle,
-        subtitle = s.logsCount(filtered.size),
+        subtitle = s.logsCount(filteredCount),
         modifier = modifier,
         actions = {
             Surface(
@@ -139,13 +154,12 @@ fun LogsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            LazyRow(
+                state = chipRowState,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                LogLevelFilter.entries.forEach { option ->
+                itemsIndexed(LogLevelFilter.entries, key = { _, it -> it.name }) { _, option ->
                     val label = when (option) {
                         LogLevelFilter.ALL -> s.commonAll
                         LogLevelFilter.INFO -> s.logsFilterInfo
@@ -153,8 +167,8 @@ fun LogsScreen(
                         LogLevelFilter.ERROR -> s.logsFilterError
                     }
                     FilterChip(
-                        selected = filter == option,
-                        onClick = { filter = option },
+                        selected = displayFilter == option,
+                        onClick = { filterName = option.name },
                         label = { Text(label) },
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -175,31 +189,40 @@ fun LogsScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    isLoading && logs.isEmpty() -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    }
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { page ->
+                val pageFilter = LogLevelFilter.entries[page]
+                val pageFiltered = remember(logs, pageFilter, query) {
+                    filterLogs(logs, pageFilter, query)
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        isLoading && logs.isEmpty() -> {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
 
-                    filtered.isEmpty() -> {
-                        Text(
-                            text = s.logsEmpty,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
+                        pageFiltered.isEmpty() -> {
+                            Text(
+                                text = s.logsEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
 
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = bottomDockPadding),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            itemsIndexed(
-                                items = filtered,
-                                key = { index, entry -> "${index}_${entry.time}_${entry.user}_${entry.description.hashCode()}" },
-                            ) { _, entry ->
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = pageFiltered,
+                                    key = { index, entry -> "${index}_${entry.time}_${entry.user}_${entry.description.hashCode()}" },
+                                ) { _, entry ->
                                 DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                                     Column(
                                         modifier = Modifier.padding(14.dp),
@@ -253,7 +276,28 @@ fun LogsScreen(
                         }
                     }
                 }
+                }
             }
         }
+    }
+}
+
+private fun filterLogs(
+    logs: List<SystemLogEntry>,
+    level: LogLevelFilter,
+    query: String,
+): List<SystemLogEntry> {
+    val q = query.trim()
+    return logs.filter { entry ->
+        val matchLevel = when (level) {
+            LogLevelFilter.ALL -> true
+            LogLevelFilter.INFO -> entry.level.contains("info", ignoreCase = true)
+            LogLevelFilter.WARN -> entry.level.contains("warn", ignoreCase = true)
+            LogLevelFilter.ERROR -> entry.level.contains("err", ignoreCase = true)
+        }
+        val matchQuery = q.isEmpty() ||
+            entry.description.contains(q, ignoreCase = true) ||
+            entry.user.contains(q, ignoreCase = true)
+        matchLevel && matchQuery
     }
 }

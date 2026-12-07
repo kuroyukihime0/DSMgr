@@ -941,7 +941,11 @@ class PhotosApi(
                         val list = dataObj?.get("list") as? JsonArray
                         val obj = list?.firstOrNull() as? JsonObject
                         if (obj != null) {
-                            return@safeCall DsmResult.Success(parsePhotoDetail(obj, item))
+                            val folderId = obj.long("folder_id")
+                            val folderPath = folderId?.let { resolveFolderPath(item.space, it) }
+                            val detail = parsePhotoDetail(obj, item)
+                            val fullPath = buildPhotoFullPath(item.space, folderPath, detail.filename)
+                            return@safeCall DsmResult.Success(detail.copy(filePath = fullPath))
                         }
                         return@safeCall DsmResult.Success(fallbackPhotoDetail(item))
                     }
@@ -991,6 +995,57 @@ class PhotosApi(
                 if (code != 103 && code != 104) break
             }
             DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
+        }
+    }
+
+    private suspend fun resolveFolderPath(space: PhotoSpace, folderId: Long): String? {
+        val spec = if (space == PhotoSpace.SHARED) {
+            CoreApiSpecs.PhotosTeamFolder
+        } else {
+            CoreApiSpecs.PhotosFolder
+        }
+        val resolved = client.registry.resolve(spec) ?: return null
+        val candidates = listOf(resolved.version, 2, 1).distinct().map { ver ->
+            resolved.copy(version = ver)
+        }
+        return try {
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "get",
+                    extraParams = mapOf("id" to folderId.toString()),
+                )
+                val envelope = DsmJson.decodeFromString(
+                    SynoEnvelope.serializer(JsonElement.serializer()),
+                    raw,
+                )
+                if (envelope.success && envelope.data != null) {
+                    val dataObj = envelope.data as? JsonObject
+                    val folderObj = dataObj?.get("folder") as? JsonObject
+                    val path = folderObj?.str("name")?.takeIf { it.isNotBlank() }
+                        ?: dataObj?.str("name")?.takeIf { it.isNotBlank() }
+                    if (path != null) return path
+                }
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
+            }
+            null
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            null
+        }
+    }
+
+    private fun buildPhotoFullPath(space: PhotoSpace, folderPath: String?, filename: String): String {
+        val rootPrefix = if (space == PhotoSpace.SHARED) "/photo" else "/Photos"
+        val cleanName = filename.trimStart('/')
+        val cleanFolder = folderPath?.trim()?.trimEnd('/')
+        return when {
+            cleanFolder.isNullOrEmpty() || cleanFolder == "/" -> "$rootPrefix/$cleanName"
+            cleanFolder.equals(rootPrefix, ignoreCase = true) -> "$rootPrefix/$cleanName"
+            cleanFolder.startsWith("$rootPrefix/", ignoreCase = true) -> "$cleanFolder/$cleanName"
+            cleanFolder.startsWith("/") -> "$rootPrefix$cleanFolder/$cleanName"
+            else -> "$rootPrefix/$cleanFolder/$cleanName"
         }
     }
 

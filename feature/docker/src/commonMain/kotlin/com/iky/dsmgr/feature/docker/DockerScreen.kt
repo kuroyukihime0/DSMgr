@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,7 +117,9 @@ fun DockerScreen(
 
     var filter by remember { mutableStateOf(ContainerFilter.ALL) }
     var isLoading by remember { mutableStateOf(false) }
-    var reloadSeq by remember { mutableStateOf(0) }
+    var loadingTab by remember { mutableStateOf<DockerTab?>(null) }
+    var loadedTabs by remember { mutableStateOf<Set<DockerTab>>(emptySet()) }
+    val reloadSeqByTab = remember { mutableMapOf<DockerTab, Int>() }
     var busyKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -134,6 +139,8 @@ fun DockerScreen(
     var editingProject by remember { mutableStateOf<DockerProject?>(null) }
     var editingYaml by remember { mutableStateOf("") }
     var isLoadingYaml by remember { mutableStateOf(false) }
+    var yamlLoadError by remember { mutableStateOf<String?>(null) }
+    var isSavingYaml by remember { mutableStateOf(false) }
     var yamlLoadSeq by remember { mutableStateOf(0) }
 
     // Image pull dialog
@@ -152,17 +159,19 @@ fun DockerScreen(
     }
 
     suspend fun reload(tab: DockerTab = activeTab) {
-        val seq = ++reloadSeq
+        val seq = (reloadSeqByTab[tab] ?: 0) + 1
+        reloadSeqByTab[tab] = seq
         isLoading = true
+        loadingTab = tab
         try {
             when (tab) {
                 DockerTab.CONTAINERS -> {
                     when (val result = containerRepository.listContainers()) {
-                        is DsmResult.Success -> if (seq == reloadSeq) {
+                        is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             containers = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> if (seq == reloadSeq) {
+                        is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = when (result.error) {
                                 is DsmError.ApiUnsupported -> s.dockerUnsupported
                                 else -> s.dockerLoadFailed(s.errorMessage(result.error))
@@ -173,11 +182,11 @@ fun DockerScreen(
 
                 DockerTab.PROJECTS -> {
                     when (val result = containerRepository.listProjects()) {
-                        is DsmResult.Success -> if (seq == reloadSeq) {
+                        is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             projects = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> if (seq == reloadSeq) {
+                        is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
                         }
                     }
@@ -185,19 +194,25 @@ fun DockerScreen(
 
                 DockerTab.IMAGES -> {
                     when (val result = containerRepository.listImages()) {
-                        is DsmResult.Success -> if (seq == reloadSeq) {
+                        is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             images = result.data
                             errorText = null
                         }
-                        is DsmResult.Failure -> if (seq == reloadSeq) {
+                        is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
                         }
                     }
                 }
             }
+            if (seq == reloadSeqByTab[tab]) {
+                loadedTabs = loadedTabs + tab
+            }
         } finally {
-            if (seq == reloadSeq) {
-                isLoading = false
+            if (seq == reloadSeqByTab[tab]) {
+                if (loadingTab == tab) {
+                    isLoading = false
+                    loadingTab = null
+                }
             }
         }
     }
@@ -372,9 +387,25 @@ fun DockerScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 3-tab segmented switcher: Containers | Compose | Images
+        val pagerState = rememberPagerState(
+            initialPage = activeTab.ordinal,
+            pageCount = { DockerTab.entries.size },
+        )
+        LaunchedEffect(pagerState) {
+            snapshotFlow { pagerState.settledPage }.collect { page ->
+                val tab = DockerTab.entries.getOrNull(page) ?: return@collect
+                if (activeTabName != tab.name) activeTabName = tab.name
+            }
+        }
+        LaunchedEffect(activeTab) {
+            if (pagerState.currentPage != activeTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
+                pagerState.animateScrollToPage(activeTab.ordinal)
+            }
+        }
+
         DsmgrSegmentedControl(
             options = DockerTab.entries,
-            selected = activeTab,
+            selected = DockerTab.entries.getOrElse(pagerState.currentPage) { activeTab },
             onSelect = { activeTabName = it.name },
             label = { tab ->
                 when (tab) {
@@ -392,24 +423,6 @@ fun DockerScreen(
             placeholder = s.dockerSearchPlaceholder,
         )
 
-        if (activeTab == DockerTab.CONTAINERS) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ContainerFilter.entries.forEach { option ->
-                    val label = when (option) {
-                        ContainerFilter.ALL -> s.commonAll
-                        ContainerFilter.RUNNING -> s.commonRunning
-                        ContainerFilter.STOPPED -> s.commonStopped
-                    }
-                    FilterChip(
-                        selected = filter == option,
-                        onClick = { filter = option },
-                        label = { Text(label) },
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
-            }
-        }
-
         if (errorText != null) {
             DsmgrBanner(
                 text = errorText.orEmpty(),
@@ -418,29 +431,55 @@ fun DockerScreen(
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (activeTab) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { page ->
+            val pageTab = DockerTab.entries[page]
+            Box(modifier = Modifier.fillMaxSize()) {
+            when (pageTab) {
                 DockerTab.CONTAINERS -> {
-                    when {
-                        isLoading && containers.isEmpty() -> {
-                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ContainerFilter.entries.forEach { option ->
+                                val label = when (option) {
+                                    ContainerFilter.ALL -> s.commonAll
+                                    ContainerFilter.RUNNING -> s.commonRunning
+                                    ContainerFilter.STOPPED -> s.commonStopped
+                                }
+                                FilterChip(
+                                    selected = filter == option,
+                                    onClick = { filter = option },
+                                    label = { Text(label) },
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                            }
                         }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when {
+                                (loadingTab == DockerTab.CONTAINERS || DockerTab.CONTAINERS !in loadedTabs) && containers.isEmpty() -> {
+                                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                                }
 
-                        filteredContainers.isEmpty() -> {
-                            Text(
-                                text = s.dockerEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
+                                filteredContainers.isEmpty() -> {
+                                    Text(
+                                        text = s.dockerEmpty,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.align(Alignment.Center),
+                                    )
+                                }
 
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
+                                else -> {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                 itemsIndexed(filteredContainers, key = { idx, it -> "${it.name}_$idx" }) { _, container ->
                                     ContainerCard(
                                         container = container,
@@ -484,12 +523,14 @@ fun DockerScreen(
                                 }
                             }
                         }
+                        }
+                    }
                     }
                 }
 
                 DockerTab.PROJECTS -> {
                     when {
-                        isLoading && projects.isEmpty() -> {
+                        (loadingTab == DockerTab.PROJECTS || DockerTab.PROJECTS !in loadedTabs) && projects.isEmpty() -> {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                         }
 
@@ -532,15 +573,18 @@ fun DockerScreen(
                                             val seq = ++yamlLoadSeq
                                             editingProject = project
                                             editingYaml = project.content
+                                            yamlLoadError = null
+                                            isSavingYaml = false
                                             isLoadingYaml = true
                                             scope.launch {
                                                 try {
                                                     when (val res = containerRepository.getProject(project.id)) {
                                                         is DsmResult.Success -> if (seq == yamlLoadSeq && editingProject?.id == project.id) {
                                                             editingYaml = res.data.content
+                                                            yamlLoadError = null
                                                         }
                                                         is DsmResult.Failure -> if (seq == yamlLoadSeq && editingProject?.id == project.id) {
-                                                            errorText = s.errorMessage(res.error)
+                                                            yamlLoadError = s.errorMessage(res.error)
                                                         }
                                                     }
                                                 } finally {
@@ -570,7 +614,7 @@ fun DockerScreen(
 
                 DockerTab.IMAGES -> {
                     when {
-                        isLoading && images.isEmpty() -> {
+                        (loadingTab == DockerTab.IMAGES || DockerTab.IMAGES !in loadedTabs) && images.isEmpty() -> {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                         }
 
@@ -646,6 +690,7 @@ fun DockerScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -746,41 +791,70 @@ fun DockerScreen(
     // Edit Compose YAML dialog
     editingProject?.let { project ->
         AlertDialog(
-            onDismissRequest = { editingProject = null },
+            onDismissRequest = { if (!isSavingYaml) editingProject = null },
             title = { Text("${s.dockerProjectEditYaml} · ${project.name}") },
             text = {
-                if (isLoadingYaml) {
-                    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    yamlLoadError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
-                } else {
-                    OutlinedTextField(
-                        value = editingYaml,
-                        onValueChange = { editingYaml = it },
-                        label = { Text(s.dockerProjectYamlLabel) },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        visualTransformation = yamlTransformation,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp),
-                    )
+                    if (isLoadingYaml) {
+                        Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = editingYaml,
+                            onValueChange = { editingYaml = it },
+                            enabled = !isSavingYaml && yamlLoadError == null,
+                            label = { Text(s.dockerProjectYamlLabel) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            visualTransformation = yamlTransformation,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 360.dp),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isLoadingYaml,
+                    enabled = !isLoadingYaml && !isSavingYaml && yamlLoadError == null && editingYaml.isNotBlank(),
                     onClick = {
                         val content = editingYaml
-                        editingProject = null
-                        runBusyAction(project.id, s.dockerProjectEditYaml) {
-                            containerRepository.updateProject(project.id, content)
+                        scope.launch {
+                            isSavingYaml = true
+                            try {
+                                when (val res = containerRepository.updateProject(project.id, content)) {
+                                    is DsmResult.Success -> {
+                                        editingProject = null
+                                        reload(DockerTab.PROJECTS)
+                                    }
+                                    is DsmResult.Failure -> {
+                                        yamlLoadError = s.dockerActionFailed(
+                                            s.dockerProjectEditYaml,
+                                            project.name,
+                                            s.errorMessage(res.error),
+                                        )
+                                    }
+                                }
+                            } finally {
+                                isSavingYaml = false
+                            }
                         }
                     },
                 ) {
-                    Text(s.commonConfirm)
+                    Text(if (isSavingYaml) s.commonSaving else s.commonConfirm)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingProject = null }) {
+                TextButton(
+                    enabled = !isSavingYaml,
+                    onClick = { editingProject = null },
+                ) {
                     Text(s.commonCancel)
                 }
             },
@@ -791,6 +865,7 @@ fun DockerScreen(
     if (showCreateProjectDialog) {
         var newName by remember { mutableStateOf("") }
         var newPath by remember { mutableStateOf("/docker/") }
+        var createError by remember { mutableStateOf<String?>(null) }
         var newYaml by remember {
             mutableStateOf(
                 """
@@ -802,16 +877,24 @@ fun DockerScreen(
             )
         }
         AlertDialog(
-            onDismissRequest = { showCreateProjectDialog = false },
+            onDismissRequest = { if (!isCreatingProject) showCreateProjectDialog = false },
             title = { Text(s.dockerProjectCreate) },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    createError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
+                        enabled = !isCreatingProject,
                         label = { Text(s.dockerProjectNameLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -819,6 +902,7 @@ fun DockerScreen(
                     OutlinedTextField(
                         value = newPath,
                         onValueChange = { newPath = it },
+                        enabled = !isCreatingProject,
                         label = { Text(s.dockerProjectPathLabel) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -826,6 +910,7 @@ fun DockerScreen(
                     OutlinedTextField(
                         value = newYaml,
                         onValueChange = { newYaml = it },
+                        enabled = !isCreatingProject,
                         label = { Text(s.dockerProjectYamlLabel) },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         visualTransformation = yamlTransformation,
@@ -840,13 +925,18 @@ fun DockerScreen(
                     onClick = {
                         val trimmedName = newName.trim()
                         val trimmedPath = newPath.trim()
-                        showCreateProjectDialog = false
+                        createError = null
                         scope.launch {
                             isCreatingProject = true
                             try {
                                 when (val res = containerRepository.createProject(trimmedName, trimmedPath, newYaml)) {
-                                    is DsmResult.Success -> reload(DockerTab.PROJECTS)
-                                    is DsmResult.Failure -> errorText = s.dockerActionFailed(s.dockerProjectCreate, trimmedName, s.errorMessage(res.error))
+                                    is DsmResult.Success -> {
+                                        showCreateProjectDialog = false
+                                        reload(DockerTab.PROJECTS)
+                                    }
+                                    is DsmResult.Failure -> {
+                                        createError = s.dockerActionFailed(s.dockerProjectCreate, trimmedName, s.errorMessage(res.error))
+                                    }
                                 }
                             } finally {
                                 isCreatingProject = false
@@ -854,11 +944,14 @@ fun DockerScreen(
                         }
                     },
                 ) {
-                    Text(s.commonAdd)
+                    Text(if (isCreatingProject) s.commonSaving else s.commonAdd)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateProjectDialog = false }) {
+                TextButton(
+                    enabled = !isCreatingProject,
+                    onClick = { showCreateProjectDialog = false },
+                ) {
                     Text(s.commonCancel)
                 }
             },

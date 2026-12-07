@@ -169,17 +169,9 @@ fun ContainerTerminalOverlay(
     var bufferVersion by remember(containerName, entryCommand, reconnectGeneration) { mutableIntStateOf(0) }
     var commandInput by remember { mutableStateOf("") }
     var activeSession by remember { mutableStateOf<ContainerTerminalSession?>(null) }
+    var isReconnecting by remember { mutableStateOf(false) }
+    var autoFollowBottom by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf(true) }
     var openError by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf<String?>(null) }
-
-    DisposableEffect(containerName, entryCommand, reconnectGeneration) {
-        onDispose {
-            val closing = activeSession
-            activeSession = null
-            if (closing != null) {
-                scope.launch { closing.close() }
-            }
-        }
-    }
 
     LaunchedEffect(containerName, entryCommand, reconnectGeneration) {
         openError = null
@@ -198,14 +190,13 @@ fun ContainerTerminalOverlay(
                 terminalBuffer.append(chunk)
                 bufferVersion++
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 created.close()
             }
             if (activeSession === created) {
                 activeSession = null
             }
-            throw e
         }
     }
 
@@ -219,14 +210,20 @@ fun ContainerTerminalOverlay(
     val listState = rememberLazyListState()
     val renderedLines = remember(terminalBuffer, bufferVersion) { terminalBuffer.snapshot() }
 
+    LaunchedEffect(listState.isScrollInProgress) {
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        val total = listState.layoutInfo.totalItemsCount
+        val nearBottom = total == 0 || lastVisible >= (total - 3).coerceAtLeast(0)
+        if (listState.isScrollInProgress) {
+            if (!nearBottom) autoFollowBottom = false
+        } else {
+            autoFollowBottom = nearBottom
+        }
+    }
+
     LaunchedEffect(renderedLines.size, bufferVersion) {
-        if (renderedLines.isNotEmpty()) {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            val isNearBottom = total == 0 || lastVisible >= (total - 3).coerceAtLeast(0)
-            if (isNearBottom) {
-                listState.scrollToItem(renderedLines.lastIndex)
-            }
+        if (renderedLines.isNotEmpty() && autoFollowBottom && !listState.isScrollInProgress) {
+            listState.scrollToItem(renderedLines.lastIndex)
         }
     }
 
@@ -327,6 +324,7 @@ fun ContainerTerminalOverlay(
             Surface(
                 onClick = {
                     terminalBuffer.clear()
+                    autoFollowBottom = true
                     bufferVersion++
                 },
                 shape = RoundedCornerShape(8.dp),
@@ -342,11 +340,18 @@ fun ContainerTerminalOverlay(
 
             Surface(
                 onClick = {
+                    if (isReconnecting) return@Surface
                     scope.launch {
-                        activeSession?.close()
-                        reconnectGeneration++
+                        isReconnecting = true
+                        try {
+                            runCatching { activeSession?.close() }
+                            reconnectGeneration++
+                        } finally {
+                            isReconnecting = false
+                        }
                     }
                 },
+                enabled = !isReconnecting,
                 shape = CircleShape,
                 color = Color.White.copy(alpha = 0.10f),
                 modifier = Modifier.size(34.dp),
