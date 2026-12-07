@@ -92,6 +92,7 @@ import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
@@ -432,6 +433,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
     var showToolSwitcher by remember { mutableStateOf(false) }
     var showAgentOverlay by remember { mutableStateOf(false) }
     var agentInitialPrompt by remember { mutableStateOf<String?>(null) }
+    var globalRefreshTick by remember { mutableStateOf(0) }
 
     val openAgent: (String?) -> Unit = { prompt ->
         agentInitialPrompt = prompt
@@ -464,18 +466,33 @@ private fun AdaptiveMainShell(sessionKey: String) {
         selectedTabName = target.name
     }
 
-    CompositionLocalProvider(LocalPollingPaused provides showAgentOverlay) {
+    CompositionLocalProvider(
+        LocalPollingPaused provides showAgentOverlay,
+        LocalGlobalRefreshTick provides globalRefreshTick,
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.sheetCanvas)
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type == KeyEventType.KeyDown &&
-                        keyEvent.key == Key.K &&
                         (keyEvent.isMetaPressed || keyEvent.isCtrlPressed)
                     ) {
-                        showAgentOverlay = !showAgentOverlay
-                        true
+                        when (keyEvent.key) {
+                            Key.K -> {
+                                showAgentOverlay = !showAgentOverlay
+                                true
+                            }
+                            Key.R -> {
+                                if (!showAgentOverlay) {
+                                    globalRefreshTick++
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
                     } else {
                         false
                     }

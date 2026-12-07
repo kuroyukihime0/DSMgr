@@ -12,6 +12,19 @@ import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
+
+private val downloadedAndroidUris = ConcurrentHashMap<String, Uri>()
+
+internal fun rememberAndroidDownloadedUri(displayPath: String, uri: Uri) {
+    if (downloadedAndroidUris.size > 100) {
+        downloadedAndroidUris.clear()
+    }
+    downloadedAndroidUris[displayPath] = uri
+}
+
+internal fun resolveAndroidDownloadedUri(displayPath: String): Uri? =
+    downloadedAndroidUris[displayPath]
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
@@ -70,7 +83,9 @@ private class MediaStoreFileSink(
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackName
-        return "$relativePath/$actualName"
+        val displayPath = "$relativePath/$actualName"
+        rememberAndroidDownloadedUri(displayPath, uri)
+        return displayPath
     }
 
     override fun abort() {

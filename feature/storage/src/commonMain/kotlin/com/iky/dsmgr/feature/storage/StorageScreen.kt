@@ -50,6 +50,7 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -83,6 +84,11 @@ fun StorageScreen(
         } finally {
             isLoading = false
         }
+    }
+
+    val globalRefreshTick = LocalGlobalRefreshTick.current
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0) reload()
     }
 
     LaunchedEffect(Unit) {

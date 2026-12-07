@@ -582,4 +582,7 @@ object StringsZhHans : DsmgrStrings {
     override val logsAskAiPrompt: (String, String) -> String = { level, msg ->
         "请帮我分析这条群晖 [$level] 系统日志的原因及排查建议：\n$msg"
     }
+
+    override val commonShareOrOpen = "打开 / 分享"
+    override val actionSucceeded: (String, String) -> String = { action, target -> "已完成「$action」：$target" }
 }

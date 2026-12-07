@@ -589,6 +589,10 @@ interface DsmgrStrings {
     // v1.5 Logs AI
     val logsAskAiPrompt: (String, String) -> String
 
+    // v1.5 Polish: Share/Open & Action Feedback
+    val commonShareOrOpen: String
+    val actionSucceeded: (action: String, target: String) -> String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

@@ -582,4 +582,7 @@ object StringsEs : DsmgrStrings {
     override val logsAskAiPrompt: (String, String) -> String = { level, msg ->
         "Analiza la causa de este registro [$level] de Synology y sugiere soluciones:\n$msg"
     }
+
+    override val commonShareOrOpen = "Abrir / Compartir"
+    override val actionSucceeded: (String, String) -> String = { action, target -> "$action completado: $target" }
 }

@@ -78,6 +78,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -148,6 +149,8 @@ internal fun PhotoFullScreenViewer(
     isDeleting: Boolean,
     feedbackMessage: String?,
     feedbackIsError: Boolean,
+    feedbackActionLabel: String? = null,
+    onFeedbackAction: (() -> Unit)? = null,
     onClearFeedback: () -> Unit,
     onLoadMore: () -> Unit,
     onDownload: (PhotoItem) -> Unit,
@@ -698,18 +701,32 @@ internal fun PhotoFullScreenViewer(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = activeBannerText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (activeBannerIsError) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    Color.White
-                                },
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = activeBannerText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (activeBannerIsError) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        Color.White
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!activeBannerIsError && !feedbackActionLabel.isNullOrBlank() && onFeedbackAction != null) {
+                                    TextButton(
+                                        onClick = onFeedbackAction,
+                                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                                    ) {
+                                        Text(feedbackActionLabel, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1173,6 +1190,27 @@ private fun ZoomablePhotoPage(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
+            .pointerInput(item.space, item.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val scrollY = event.changes.fold(0f) { acc, change -> acc + change.scrollDelta.y }
+                            if (scrollY != 0f) {
+                                val factor = if (scrollY < 0f) 1.18f else 1f / 1.18f
+                                val nextScale = (scaleAnim.value * factor).coerceIn(1f, 5f)
+                                val nextOffset = if (nextScale <= 1.02f) Offset.Zero else clampOffset(offsetAnim.value, nextScale)
+                                zoomAnimJob?.cancel()
+                                scope.launch {
+                                    scaleAnim.snapTo(if (nextScale <= 1.02f) 1f else nextScale)
+                                    offsetAnim.snapTo(nextOffset)
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            }
             .pointerInput(item.space, item.id) {
                 detectTapGestures(
                     onTap = { onTap() },

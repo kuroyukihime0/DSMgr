@@ -54,6 +54,7 @@ import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.shareOrOpenLocalFile
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoAlbum
@@ -73,6 +74,7 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.async
@@ -105,6 +107,7 @@ fun PhotosScreen(
     val palette = dsmgrColors
     val isCompact = LocalIsCompactScreen.current
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
+    val globalRefreshTick = LocalGlobalRefreshTick.current
     val scope = rememberCoroutineScope()
     val imageLoader = rememberPhotosImageLoader(photosRepository)
     val cacheNamespace = photosRepository.activeCacheNamespace()
@@ -142,6 +145,7 @@ fun PhotosScreen(
     var reloadSeq by remember { mutableStateOf(0) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var statusSharePath by remember { mutableStateOf<String?>(null) }
 
     var viewingItemIndex by remember { mutableStateOf<Int?>(null) }
     var isDownloadingOriginal by remember { mutableStateOf(false) }
@@ -633,6 +637,12 @@ fun PhotosScreen(
         }
     }
 
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0 && viewingItemIndex == null) {
+            loadInitial(clearExisting = false)
+        }
+    }
+
     LaunchedEffect(activeTab, viewMode, currentFolder?.id, loadedFolderKey, folders.size, items.size, isLoading) {
         if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
             val key = currentFolderScrollKey()
@@ -872,10 +882,20 @@ fun PhotosScreen(
                     onDismiss = { errorText = null },
                 )
             } else if (statusText != null) {
+                val openPath = statusSharePath
                 DsmgrBanner(
                     text = statusText.orEmpty(),
                     isError = false,
-                    onDismiss = { statusText = null },
+                    actionLabel = if (!openPath.isNullOrBlank()) s.commonShareOrOpen else null,
+                    onAction = if (!openPath.isNullOrBlank()) {
+                        { scope.launch { shareOrOpenLocalFile(openPath) } }
+                    } else {
+                        null
+                    },
+                    onDismiss = {
+                        statusText = null
+                        statusSharePath = null
+                    },
                 )
             }
 
@@ -1367,6 +1387,10 @@ fun PhotosScreen(
             isDeleting = isDeletingPhoto,
             feedbackMessage = viewerFeedback?.first,
             feedbackIsError = viewerFeedback?.second ?: false,
+            feedbackActionLabel = if (viewerFeedback?.second == false && !statusSharePath.isNullOrBlank()) s.commonShareOrOpen else null,
+            onFeedbackAction = statusSharePath?.takeIf { it.isNotBlank() }?.let { path ->
+                { scope.launch { shareOrOpenLocalFile(path) } }
+            },
             onClearFeedback = { viewerFeedback = null },
             onLoadMore = { scope.launch { loadMore() } },
             onDownload = { targetItem ->
@@ -1379,11 +1403,13 @@ fun PhotosScreen(
                                 val msg = s.photosSavedTo(res.data)
                                 errorText = null
                                 statusText = msg
+                                statusSharePath = res.data
                                 viewerFeedback = msg to false
                             }
                             is DsmResult.Failure -> {
                                 val msg = s.errorMessage(res.error)
                                 statusText = null
+                                statusSharePath = null
                                 errorText = msg
                                 viewerFeedback = msg to true
                             }

@@ -54,7 +54,7 @@ class DefaultTransferRepository(
 
         val client = authRepository.activeClient
         if (client == null) {
-            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"), startEpoch)
+            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Not signed in"), startEpoch)
         }
 
         return withContext(ioDispatcher) {
@@ -92,6 +92,7 @@ class DefaultTransferRepository(
                             initial.copy(
                                 status = TransferStatus.FAILED,
                                 errorMessage = res.error.toLocalizedMessage(),
+                                error = res.error,
                             ),
                             startEpoch,
                         )
@@ -100,13 +101,13 @@ class DefaultTransferRepository(
             } catch (t: Throwable) {
                 sink?.abort()
                 if (t is CancellationException) {
-                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "已取消"), startEpoch)
+                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Cancelled"), startEpoch)
                     throw t
                 }
                 finishTask(
                     initial.copy(
                         status = TransferStatus.FAILED,
-                        errorMessage = t.message ?: "保存文件失败",
+                        errorMessage = t.message ?: "Failed to save file",
                     ),
                     startEpoch,
                 )
@@ -144,7 +145,7 @@ class DefaultTransferRepository(
 
         val client = authRepository.activeClient
         if (client == null) {
-            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"), startEpoch)
+            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Not signed in"), startEpoch)
         }
 
         return withContext(ioDispatcher) {
@@ -162,6 +163,7 @@ class DefaultTransferRepository(
                             initial.copy(
                                 status = TransferStatus.FAILED,
                                 errorMessage = res.error.toLocalizedMessage(),
+                                error = res.error,
                             ),
                             startEpoch,
                         )
@@ -169,13 +171,13 @@ class DefaultTransferRepository(
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) {
-                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "已取消"), startEpoch)
+                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Cancelled"), startEpoch)
                     throw t
                 }
                 finishTask(
                     initial.copy(
                         status = TransferStatus.FAILED,
-                        errorMessage = t.message ?: "上传文件失败",
+                        errorMessage = t.message ?: "Upload failed",
                     ),
                     startEpoch,
                 )

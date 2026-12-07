@@ -52,6 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +65,7 @@ import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.pickLocalFileForUpload
+import com.iky.dsmgr.core.data.shareOrOpenLocalFile
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
@@ -79,6 +85,7 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -109,6 +116,7 @@ fun FilesScreen(
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusCopyText by remember { mutableStateOf<String?>(null) }
+    var statusSharePath by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -315,8 +323,15 @@ fun FilesScreen(
     }
 
     val bottomDockPadding = LocalFloatingBarBottomPadding.current
+    val globalRefreshTick = LocalGlobalRefreshTick.current
     val palette = dsmgrColors
     var showHeaderMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0 && isPageActive) {
+            reload()
+        }
+    }
 
     backHandler(imagePreviewEntry != null || currentPath != null) {
         if (imagePreviewEntry != null) {
@@ -334,7 +349,24 @@ fun FilesScreen(
         } else {
             null
         },
-        modifier = modifier,
+        modifier = modifier.onPreviewKeyEvent { keyEvent ->
+            if (keyEvent.type == KeyEventType.KeyDown &&
+                keyEvent.key == Key.Backspace &&
+                isPageActive &&
+                currentPath != null &&
+                searchQuery.isEmpty() &&
+                imagePreviewEntry == null &&
+                previewEntry == null &&
+                !showCreateFolderDialog &&
+                !showUploadTextDialog &&
+                renamingEntry == null
+            ) {
+                navigateTo(parentPathOf(currentPath), restoreScroll = true)
+                true
+            } else {
+                false
+            }
+        },
         actions = {
             Surface(
                 onClick = { scope.launch { reload() } },
@@ -480,13 +512,21 @@ fun FilesScreen(
                 onDismiss = { errorText = null },
             )
         } else if (statusMessage != null) {
+            val openPath = statusSharePath
             DsmgrBanner(
                 text = statusMessage.orEmpty(),
                 isError = false,
                 copyText = statusCopyText,
+                actionLabel = if (!openPath.isNullOrBlank()) s.commonShareOrOpen else null,
+                onAction = if (!openPath.isNullOrBlank()) {
+                    { scope.launch { shareOrOpenLocalFile(openPath) } }
+                } else {
+                    null
+                },
                 onDismiss = {
                     statusMessage = null
                     statusCopyText = null
+                    statusSharePath = null
                 },
             )
         }
@@ -606,16 +646,20 @@ fun FilesScreen(
                                 onDownload = {
                                     errorText = null
                                     statusCopyText = null
+                                    statusSharePath = null
                                     statusMessage = s.filesDownloading(entry.name)
                                     scope.launch {
                                         val task = transferRepository.downloadFile(entry.path, entry.name)
                                         if (task.status == TransferStatus.COMPLETED) {
                                             errorText = null
                                             statusCopyText = null
+                                            statusSharePath = task.localPath
                                             statusMessage = s.filesDownloadedTo(task.localPath.orEmpty())
                                         } else {
                                             statusMessage = null
-                                            errorText = s.filesDownloadFailed(task.errorMessage.orEmpty())
+                                            statusSharePath = null
+                                            val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                                            errorText = s.filesDownloadFailed(errMsg)
                                         }
                                     }
                                 },
@@ -807,10 +851,29 @@ fun FilesScreen(
                                         TransferStatus.FAILED -> s.filesStatusFailed
                                     }
                                     Text("[$dirLabel · $stLabel] ${task.fileName}", style = MaterialTheme.typography.bodyMedium)
-                                    task.localPath?.let {
-                                        Text(s.filesSavedAt(it), style = MaterialTheme.typography.labelSmall)
+                                    task.localPath?.let { savedPath ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = s.filesSavedAt(savedPath),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (task.status == TransferStatus.COMPLETED && task.direction == TransferDirection.DOWNLOAD) {
+                                                TextButton(
+                                                    onClick = { scope.launch { shareOrOpenLocalFile(savedPath) } },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                ) {
+                                                    Text(s.commonShareOrOpen, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
                                     }
-                                    task.errorMessage?.let {
+                                    val localizedTaskErr = task.error?.let { s.errorMessage(it) } ?: task.errorMessage
+                                    localizedTaskErr?.let {
                                         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                     }
                                 }

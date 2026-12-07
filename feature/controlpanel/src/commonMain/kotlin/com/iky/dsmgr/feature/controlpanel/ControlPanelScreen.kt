@@ -59,6 +59,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -166,6 +167,13 @@ fun ControlPanelScreen(
                     loadingTab = null
                 }
             }
+        }
+    }
+
+    val globalRefreshTick = LocalGlobalRefreshTick.current
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0 && !(selectedTab == ControlPanelTab.SSH && isSavingSsh)) {
+            loadTab(selectedTab)
         }
     }
 

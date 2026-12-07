@@ -50,6 +50,7 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -104,6 +105,7 @@ fun PackagesScreen(
 
     fun executeToggle(pkg: InstalledPackage) {
         if (pkg.id in busyPackageIds) return
+        val actionLabel = if (pkg.isRunning) s.pkgStop else s.pkgStart
         scope.launch {
             busyPackageIds = busyPackageIds + pkg.id
             try {
@@ -113,8 +115,15 @@ fun PackagesScreen(
                     packageRepository.start(pkg.id)
                 }
                 when (res) {
-                    is DsmResult.Success -> reload()
-                    is DsmResult.Failure -> errorText = s.pkgOpFailed(s.errorMessage(res.error))
+                    is DsmResult.Success -> {
+                        errorText = null
+                        statusText = s.actionSucceeded(actionLabel, pkg.name)
+                        reload()
+                    }
+                    is DsmResult.Failure -> {
+                        statusText = null
+                        errorText = s.pkgOpFailed(s.errorMessage(res.error))
+                    }
                 }
             } finally {
                 busyPackageIds = busyPackageIds - pkg.id
@@ -142,6 +151,11 @@ fun PackagesScreen(
                 busyPackageIds = busyPackageIds - pkg.id
             }
         }
+    }
+
+    val globalRefreshTick = LocalGlobalRefreshTick.current
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0) reload()
     }
 
     LaunchedEffect(Unit) {

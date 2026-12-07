@@ -107,6 +107,29 @@ actual suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: St
         }.getOrDefault(false)
     }
 
+actual suspend fun shareOrOpenLocalFile(filePath: String): Boolean =
+    withContext(Dispatchers.Main) {
+        runCatching {
+            val context = AndroidSecurityContext.requireContext()
+            val contentUri = resolveAndroidDownloadedUri(filePath) ?: run {
+                val file = File(filePath)
+                if (!file.exists()) return@runCatching false
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }
+            val mimeType = context.contentResolver.getType(contentUri) ?: "*/*"
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, null).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
 actual fun openMediaPreviewCacheSink(fileName: String): DownloadedFileSink {
     val context = AndroidSecurityContext.requireContext()
     val dir = File(context.cacheDir, "media_preview").apply { mkdirs() }

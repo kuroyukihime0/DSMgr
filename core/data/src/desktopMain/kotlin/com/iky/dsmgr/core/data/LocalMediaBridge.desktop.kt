@@ -56,6 +56,9 @@ actual suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: St
         }.getOrDefault(false)
     }
 
+actual suspend fun shareOrOpenLocalFile(filePath: String): Boolean =
+    openLocalMediaWithSystemPlayer(filePath, "*/*")
+
 actual fun openMediaPreviewCacheSink(fileName: String): DownloadedFileSink {
     val dir = desktopMediaPreviewCacheDir().apply { mkdirs() }
     val safeName = sanitizeDownloadFileName(fileName)

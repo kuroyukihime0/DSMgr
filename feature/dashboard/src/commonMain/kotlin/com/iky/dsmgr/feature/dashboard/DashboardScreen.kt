@@ -82,6 +82,8 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
+import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import androidx.lifecycle.Lifecycle
@@ -240,7 +242,20 @@ fun DashboardScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
+    val isCompactScreen = LocalIsCompactScreen.current
+    val globalRefreshTick = LocalGlobalRefreshTick.current
     val currentHasFullSnapshot by rememberUpdatedState(hasFullSnapshot)
+
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0 && session != null && !isPollingPaused) {
+            launch { loadNotifications() }
+            loadDashboard(
+                fullRefresh = true,
+                includeProcesses = selectedTab == DashboardTab.MONITOR,
+                showSpinner = true,
+            )
+        }
+    }
 
     // Initial full load
     LaunchedEffect(currentProfileId, session != null) {
@@ -516,8 +531,8 @@ fun DashboardScreen(
                         }
                     }
 
-                    // Quick Ops Tools horizontal strip — direct 1-tap access without hiding in "More"
-                    if (onOpenQuickTool != null) {
+                    // Quick Ops Tools horizontal strip — compact screens only (desktop already has NavigationRail)
+                    if (onOpenQuickTool != null && isCompactScreen) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DsmgrSectionLabel(s.opsQuickLaunch)
                             Row(

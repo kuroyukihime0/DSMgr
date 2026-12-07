@@ -96,6 +96,7 @@ val LocalIsCompactScreen = staticCompositionLocalOf { false }
  * allowing background polling loops to pause cleanly.
  */
 val LocalPollingPaused = androidx.compose.runtime.compositionLocalOf { false }
+val LocalGlobalRefreshTick = androidx.compose.runtime.compositionLocalOf { 0 }
 
 val dsmgrColors: DsmgrExtendedColors
     @Composable get() = LocalDsmgrColors.current

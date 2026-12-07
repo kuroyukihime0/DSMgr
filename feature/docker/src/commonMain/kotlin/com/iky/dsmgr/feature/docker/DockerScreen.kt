@@ -73,6 +73,7 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.launch
@@ -124,6 +125,7 @@ fun DockerScreen(
     var loadedTabs by remember { mutableStateOf<Set<DockerTab>>(emptySet()) }
     val reloadSeqByTab = remember { mutableMapOf<DockerTab, Int>() }
     var busyKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     // Container logs & detail dialogs
@@ -252,17 +254,30 @@ fun DockerScreen(
 
     fun runBusyAction(key: String, actionLabel: String, action: suspend () -> DsmResult<Unit>) {
         if (key in busyKeys) return
+        val originTab = activeTab
         scope.launch {
             busyKeys = busyKeys + key
             try {
                 when (val res = action()) {
-                    is DsmResult.Success -> reload()
-                    is DsmResult.Failure -> errorText = s.dockerActionFailed(actionLabel, key, s.errorMessage(res.error))
+                    is DsmResult.Success -> {
+                        errorText = null
+                        statusText = s.actionSucceeded(actionLabel, key)
+                        reload(originTab)
+                    }
+                    is DsmResult.Failure -> {
+                        statusText = null
+                        errorText = s.dockerActionFailed(actionLabel, key, s.errorMessage(res.error))
+                    }
                 }
             } finally {
                 busyKeys = busyKeys - key
             }
         }
+    }
+
+    val globalRefreshTick = LocalGlobalRefreshTick.current
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0) reload(activeTab)
     }
 
     LaunchedEffect(activeTab) {
@@ -432,6 +447,12 @@ fun DockerScreen(
                 text = errorText.orEmpty(),
                 isError = true,
                 onDismiss = { errorText = null },
+            )
+        } else if (statusText != null) {
+            DsmgrBanner(
+                text = statusText.orEmpty(),
+                isError = false,
+                onDismiss = { statusText = null },
             )
         }
 

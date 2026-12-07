@@ -30,6 +30,12 @@ expect suspend fun pickLocalFileForUpload(): PickedLocalFile?
 expect suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: String): Boolean
 
 /**
+ * Opens or presents the native OS share/open sheet for a downloaded local file
+ * (on iOS this lets users save photos/videos directly to Camera Roll or AirDrop/share).
+ */
+expect suspend fun shareOrOpenLocalFile(filePath: String): Boolean
+
+/**
  * Opens a writable sink inside the app's cache directory (`media_preview/`) so cached previews
  * are automatically cleaned up when the user clears local cache in Settings.
  */

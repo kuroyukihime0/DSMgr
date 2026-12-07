@@ -22,6 +22,7 @@ import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
 import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.fileHandleForWritingAtPath
+import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIApplication
 import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
@@ -29,6 +30,7 @@ import platform.UIKit.UISceneActivationStateForegroundActive
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UIKit.popoverPresentationController
 import platform.UniformTypeIdentifiers.UTTypeItem
 import platform.darwin.DISPATCH_QUEUE_PRIORITY_DEFAULT
 import platform.darwin.NSObject
@@ -191,6 +193,34 @@ actual suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: St
             }
             topController.presentViewController(playerController, animated = true) {
                 player.play()
+                if (cont.isActive) cont.resume(true)
+            }
+        }
+    }
+
+@OptIn(ExperimentalForeignApi::class)
+actual suspend fun shareOrOpenLocalFile(filePath: String): Boolean =
+    suspendCancellableCoroutine { cont ->
+        if (!NSFileManager.defaultManager.fileExistsAtPath(filePath)) {
+            if (cont.isActive) cont.resume(false)
+            return@suspendCancellableCoroutine
+        }
+        dispatch_async(dispatch_get_main_queue()) {
+            if (!cont.isActive) return@dispatch_async
+            val topController = findMediaTopViewController()
+            if (topController == null || topController.presentedViewController != null || topController.isBeingDismissed()) {
+                if (cont.isActive) cont.resume(false)
+                return@dispatch_async
+            }
+            val url = NSURL.fileURLWithPath(filePath)
+            val activityVc = UIActivityViewController(
+                activityItems = listOf(url),
+                applicationActivities = null,
+            )
+            activityVc.popoverPresentationController?.apply {
+                sourceView = topController.view
+            }
+            topController.presentViewController(activityVc, animated = true) {
                 if (cont.isActive) cont.resume(true)
             }
         }

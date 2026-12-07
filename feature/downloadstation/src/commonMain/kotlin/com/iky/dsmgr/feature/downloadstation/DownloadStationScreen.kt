@@ -60,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
@@ -133,6 +134,10 @@ fun DownloadStationScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
+    val globalRefreshTick = LocalGlobalRefreshTick.current
+    LaunchedEffect(globalRefreshTick) {
+        if (globalRefreshTick > 0 && !isPollingPaused) reload(manual = true)
+    }
     LaunchedEffect(lifecycleOwner, isPollingPaused) {
         if (isPollingPaused) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

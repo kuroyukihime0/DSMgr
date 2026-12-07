@@ -85,12 +85,12 @@ sealed interface DsmResult<out T> {
 }
 
 fun DsmError.toLocalizedMessage(): String = when (this) {
-    is DsmError.Network -> "网络请求失败：$message"
-    is DsmError.SslUntrusted -> "证书不受信任（$host），请检查 SSL 策略"
-    is DsmError.TwoFactorRequired -> "当前账号已启用二次验证，请输入 6 位 OTP 验证码"
-    is DsmError.PermissionDenied -> "账号、密码错误或权限不足（错误码 $code）"
-    is DsmError.SessionExpired -> "登录会话已过期，请重新登录（错误码 $code）"
-    is DsmError.ApiUnsupported -> "目标设备不支持接口 $apiName（请确认 DSM 版本或套件已安装）"
-    is DsmError.ServerError -> rawMessage?.takeIf { it.isNotBlank() }?.let { "服务端错误（$code）：$it" }
-        ?: "服务端返回错误（错误码 $code）"
+    is DsmError.Network -> "Network error: $message"
+    is DsmError.SslUntrusted -> "Untrusted certificate ($host). Please check SSL policy."
+    is DsmError.TwoFactorRequired -> "Two-factor authentication required (6-digit OTP)."
+    is DsmError.PermissionDenied -> "Authentication failed or permission denied (code $code)."
+    is DsmError.SessionExpired -> "Session expired, please sign in again (code $code)."
+    is DsmError.ApiUnsupported -> "API not supported by target NAS: $apiName."
+    is DsmError.ServerError -> rawMessage?.takeIf { it.isNotBlank() }?.let { "Server error ($code): $it" }
+        ?: "Server returned error (code $code)."
 }
