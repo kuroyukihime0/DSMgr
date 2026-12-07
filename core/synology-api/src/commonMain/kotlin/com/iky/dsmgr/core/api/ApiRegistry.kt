@@ -131,6 +131,26 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 2
     }
+    val FileStationCopyMove = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.CopyMove"
+        override val minSupportedVersion = 3
+        override val maxSupportedVersion = 3
+    }
+    val FileStationCompress = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Compress"
+        override val minSupportedVersion = 3
+        override val maxSupportedVersion = 3
+    }
+    val FileStationExtract = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Extract"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
+    val FileStationSearch = object : SynoApiSpec {
+        override val apiName = "SYNO.FileStation.Search"
+        override val minSupportedVersion = 2
+        override val maxSupportedVersion = 2
+    }
     val DockerContainer = object : SynoApiSpec {
         override val apiName = "SYNO.Docker.Container"
         override val minSupportedVersion = 1
@@ -293,6 +313,31 @@ object CoreApiSpecs {
     }
     val PhotosFavorite = object : SynoApiSpec {
         override val apiName = "SYNO.Foto.Favorite"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosNormalAlbum = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.NormalAlbum"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosSearch = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Search.Search"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosTeamSearch = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Search.Search"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosUploadItem = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Upload.Item"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 4
+    }
+    val PhotosTeamUploadItem = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Upload.Item"
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 4
     }

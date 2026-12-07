@@ -1122,6 +1122,183 @@ class PhotosApi(
         )
     }
 
+    suspend fun createAlbum(
+        name: String,
+        itemIds: List<Long> = emptyList(),
+    ): DsmResult<PhotoAlbum> {
+        val resolved = client.registry.resolve(CoreApiSpecs.PhotosNormalAlbum)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.PhotosNormalAlbum.apiName))
+        val candidates = listOf(resolved.version, 2, 1)
+            .filter { it <= resolved.version }
+            .distinct()
+            .map { resolved.copy(version = it) }
+
+        return safeCall(CoreApiSpecs.PhotosNormalAlbum.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val params = buildMap {
+                    put("name", name.trim())
+                    put("item", itemIds.joinToString(prefix = "[", postfix = "]"))
+                }
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "create",
+                    extraParams = params,
+                )
+                val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (envelope.success) {
+                    val dataObj = envelope.data as? JsonObject
+                    val albumObj = (dataObj?.get("album") as? JsonObject) ?: dataObj
+                    val id = albumObj?.long("id") ?: 0L
+                    return@safeCall DsmResult.Success(
+                        PhotoAlbum(
+                            id = id,
+                            name = albumObj?.str("name")?.ifBlank { name.trim() } ?: name.trim(),
+                            itemCount = albumObj?.int("item_count") ?: itemIds.size,
+                            shared = albumObj?.bool("shared") ?: false,
+                        ),
+                    )
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.PhotosNormalAlbum.apiName))
+        }
+    }
+
+    suspend fun addItemsToAlbum(
+        albumId: Long,
+        itemIds: List<Long>,
+    ): DsmResult<Unit> {
+        if (itemIds.isEmpty()) return DsmResult.Success(Unit)
+        val resolved = client.registry.resolve(CoreApiSpecs.PhotosNormalAlbum)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.PhotosNormalAlbum.apiName))
+        val candidates = listOf(resolved.version, 2, 1)
+            .filter { it <= resolved.version }
+            .distinct()
+            .map { resolved.copy(version = it) }
+
+        return safeCall(CoreApiSpecs.PhotosNormalAlbum.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "add_item",
+                    extraParams = mapOf(
+                        "id" to albumId.toString(),
+                        "item" to itemIds.joinToString(prefix = "[", postfix = "]"),
+                    ),
+                )
+                val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (envelope.success) {
+                    return@safeCall DsmResult.Success(Unit)
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(CoreApiSpecs.PhotosNormalAlbum.apiName))
+        }
+    }
+
+    suspend fun searchItems(
+        keyword: String,
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<List<PhotoItem>> {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return DsmResult.Success(emptyList())
+        val spec = if (space == PhotoSpace.SHARED) CoreApiSpecs.PhotosTeamSearch else CoreApiSpecs.PhotosSearch
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+        val candidates = listOf(resolved.version, 2, 1)
+            .filter { it <= resolved.version }
+            .distinct()
+            .map { resolved.copy(version = it) }
+
+        return safeCall(spec.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "list_item",
+                    extraParams = mapOf(
+                        "keyword" to clean,
+                        "offset" to offset.toString(),
+                        "limit" to limit.toString(),
+                        "additional" to """["thumbnail","resolution","orientation"]""",
+                    ),
+                )
+                val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (envelope.success && envelope.data != null) {
+                    val dataObj = envelope.data as? JsonObject
+                    val list = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
+                    return@safeCall DsmResult.Success(parsePhotoItems(list, space))
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
+        }
+    }
+
+    suspend fun uploadPhoto(
+        space: PhotoSpace,
+        fileName: String,
+        bytes: ByteArray,
+        folderId: Long? = null,
+    ): DsmResult<Unit> {
+        val spec = if (space == PhotoSpace.SHARED) {
+            CoreApiSpecs.PhotosTeamUploadItem
+        } else {
+            CoreApiSpecs.PhotosUploadItem
+        }
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+
+        return safeCall(spec.apiName) {
+            val fields = buildMap {
+                put("name", fileName)
+                put("filename", fileName)
+                put("duplicate", "rename")
+                if (folderId != null && folderId > 0L) {
+                    put("target_folder_id", folderId.toString())
+                }
+            }
+            val method = if (folderId != null && folderId > 0L) "upload_to_folder" else "upload"
+            val raw = client.uploadAuthenticatedMultipart(
+                endpoint = resolved,
+                method = method,
+                fields = fields,
+                fileName = fileName,
+                fileBytes = bytes,
+            )
+            val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+            if (envelope.success) {
+                DsmResult.Success(Unit)
+            } else if (envelope.error?.code == 103 && method == "upload_to_folder") {
+                val fallbackRaw = client.uploadAuthenticatedMultipart(
+                    endpoint = resolved,
+                    method = "upload",
+                    fields = fields,
+                    fileName = fileName,
+                    fileBytes = bytes,
+                )
+                val fallbackEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), fallbackRaw)
+                if (fallbackEnv.success) {
+                    DsmResult.Success(Unit)
+                } else {
+                    DsmResult.Failure(SynoErrorMapper.map(resolved.apiName, fallbackEnv.error))
+                }
+            } else {
+                DsmResult.Failure(SynoErrorMapper.map(resolved.apiName, envelope.error))
+            }
+        }
+    }
+
     private fun JsonObject.str(key: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 

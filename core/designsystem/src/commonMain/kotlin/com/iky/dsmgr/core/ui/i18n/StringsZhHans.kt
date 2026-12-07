@@ -585,4 +585,34 @@ object StringsZhHans : DsmgrStrings {
 
     override val commonShareOrOpen = "打开 / 分享"
     override val actionSucceeded: (String, String) -> String = { action, target -> "已完成「$action」：$target" }
+
+    override val filesMenuMove = "移动到…"
+    override val filesMenuCopy = "复制到…"
+    override val filesMenuCompress = "压缩为 ZIP"
+    override val filesMenuExtract = "解压到…"
+    override val filesEmptyRecycleBin = "清空回收站"
+    override val filesEmptyRecycleBinConfirm: (String) -> String = { "确定永久清空「$it」回收站中的所有文件吗？此操作不可撤销。" }
+    override val filesRecycleBinEmptied = "回收站已清空"
+    override val filesFolderPickerTitle: (String) -> String = { "选择目标目录 · $it" }
+    override val filesSelectThisFolder = "选择此目录"
+    override val filesCompressTitle = "压缩为 ZIP"
+    override val filesCompressNameLabel = "压缩包名称"
+    override val filesTaskRunning: (String) -> String = { "正在执行「$it」…" }
+    override val filesRecursiveSearch = "递归搜索"
+    override val filesRecursiveSearching = "正在递归搜索子目录…"
+    override val filesUploadingProgress: (Int, Int, String) -> String = { done, total, current -> "正在上传 ($done/$total)：$current" }
+    override val filesBatchUploaded: (Int, Int) -> String = { ok, total -> "已上传 $ok / $total 个文件" }
+
+    override val photosCreateAlbum = "新建相册"
+    override val photosAlbumNameLabel = "相册名称"
+    override val photosAlbumCreated: (String) -> String = { "已创建相册「$it」" }
+    override val photosAddToAlbum = "加入相册"
+    override val photosAddToAlbumTitle = "选择目标相册"
+    override val photosAddedToAlbum: (Int, String) -> String = { count, album -> "已将 $count 项加入「$album」" }
+    override val photosUploadAction = "上传照片"
+    override val photosUploading: (Int, Int) -> String = { done, total -> "正在上传照片 ($done/$total)…" }
+    override val photosUploadedSummary: (Int, Int) -> String = { ok, total -> "已上传 $ok / $total 张照片" }
+    override val photosServerSearchToggle = "全库搜索"
+    override val photosServerSearchHint = "搜索人物、地点、标签或文件名（回车）"
+    override val photosUnknownDate = "未知日期"
 }
