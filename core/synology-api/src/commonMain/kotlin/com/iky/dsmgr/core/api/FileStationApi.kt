@@ -8,11 +8,19 @@ import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
 import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 @Serializable
 private data class FileTimeDto(
@@ -398,6 +406,214 @@ class FileStationApi(
             )
             decodeUnitResult(CoreApiSpecs.FileStationUpload.apiName, raw)
         }
+    }
+
+    suspend fun copyOrMove(
+        paths: List<String>,
+        destFolderPath: String,
+        removeSrc: Boolean,
+        overwrite: Boolean = true,
+    ): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationCopyMove)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationCopyMove.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationCopyMove.apiName) {
+            val startRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "start",
+                extraParams = mapOf(
+                    "path" to encodeStringList(paths),
+                    "dest_folder_path" to destFolderPath,
+                    "overwrite" to overwrite.toString(),
+                    "remove_src" to removeSrc.toString(),
+                ),
+            )
+            val taskId = extractTaskId(CoreApiSpecs.FileStationCopyMove.apiName, startRaw)
+                ?: return@safeCall decodeUnitResult(CoreApiSpecs.FileStationCopyMove.apiName, startRaw)
+            pollAsyncTask(endpoint, taskId)
+        }
+    }
+
+    suspend fun compressToZip(
+        paths: List<String>,
+        destFilePath: String,
+        overwrite: Boolean = true,
+    ): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationCompress)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationCompress.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationCompress.apiName) {
+            val startRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "start",
+                extraParams = mapOf(
+                    "path" to encodeStringList(paths),
+                    "dest_file_path" to destFilePath,
+                    "format" to "zip",
+                    "mode" to if (overwrite) "replace" else "add",
+                ),
+            )
+            val taskId = extractTaskId(CoreApiSpecs.FileStationCompress.apiName, startRaw)
+                ?: return@safeCall decodeUnitResult(CoreApiSpecs.FileStationCompress.apiName, startRaw)
+            pollAsyncTask(endpoint, taskId)
+        }
+    }
+
+    suspend fun extractArchive(
+        archivePath: String,
+        destFolderPath: String,
+        overwrite: Boolean = true,
+    ): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationExtract)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationExtract.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationExtract.apiName) {
+            val startRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "start",
+                extraParams = mapOf(
+                    "file_path" to archivePath,
+                    "dest_folder_path" to destFolderPath,
+                    "overwrite" to overwrite.toString(),
+                    "keep_dir" to "true",
+                    "create_subfolder" to "false",
+                ),
+            )
+            val taskId = extractTaskId(CoreApiSpecs.FileStationExtract.apiName, startRaw)
+                ?: return@safeCall decodeUnitResult(CoreApiSpecs.FileStationExtract.apiName, startRaw)
+            pollAsyncTask(endpoint, taskId)
+        }
+    }
+
+    suspend fun searchRecursive(
+        folderPath: String,
+        pattern: String,
+        limit: Int = 200,
+    ): DsmResult<List<FileEntry>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationSearch)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationSearch.apiName))
+        val cleanPattern = pattern.trim()
+        if (cleanPattern.isEmpty()) return DsmResult.Success(emptyList())
+
+        return safeCall(CoreApiSpecs.FileStationSearch.apiName) {
+            val startRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "start",
+                extraParams = mapOf(
+                    "folder_path" to encodeStringList(listOf(folderPath)),
+                    "pattern" to "*$cleanPattern*",
+                    "recursive" to "true",
+                ),
+            )
+            val startEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), startRaw)
+            if (!startEnv.success) {
+                return@safeCall DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, startEnv.error))
+            }
+            val taskId = ((startEnv.data as? JsonObject)?.get("taskid") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: return@safeCall DsmResult.Success(emptyList())
+
+            try {
+                var finished = false
+                var attempts = 0
+                var latestFiles: List<FileEntry> = emptyList()
+                while (!finished && attempts < 40) {
+                    attempts++
+                    delay(400L)
+                    val listRaw = client.postAuthenticatedForm(
+                        endpoint = endpoint,
+                        method = "list",
+                        extraParams = mapOf(
+                            "taskid" to taskId,
+                            "offset" to "0",
+                            "limit" to limit.toString(),
+                            "additional" to """["size","time","owner"]""",
+                        ),
+                    )
+                    val listEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), listRaw)
+                    if (!listEnv.success) {
+                        return@safeCall DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, listEnv.error))
+                    }
+                    val dataObj = listEnv.data as? JsonObject ?: break
+                    finished = (dataObj["finished"] as? JsonPrimitive)?.booleanOrNull == true
+                    val filesArr = dataObj["files"] as? JsonArray
+                    if (filesArr != null) {
+                        latestFiles = filesArr.mapNotNull { el ->
+                            runCatching { DsmJson.decodeFromJsonElement(FileItemDto.serializer(), el).toDomain() }.getOrNull()
+                        }
+                    }
+                    if (latestFiles.size >= limit) break
+                }
+                DsmResult.Success(latestFiles)
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching {
+                        client.postAuthenticatedForm(
+                            endpoint = endpoint,
+                            method = "stop",
+                            extraParams = mapOf("taskid" to taskId),
+                        )
+                    }
+                    runCatching {
+                        client.postAuthenticatedForm(
+                            endpoint = endpoint,
+                            method = "clean",
+                            extraParams = mapOf("taskid" to taskId),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun emptyRecycleBin(sharePath: String): DsmResult<Unit> {
+        val normalized = sharePath.trimEnd('/')
+        val recyclePath = if (normalized.endsWith("/#recycle")) normalized else "$normalized/#recycle"
+        var rounds = 0
+        while (rounds < 20) {
+            rounds++
+            when (val listed = listFolder(recyclePath)) {
+                is DsmResult.Failure -> return listed
+                is DsmResult.Success -> {
+                    val paths = listed.data.map { it.path }
+                    if (paths.isEmpty()) return DsmResult.Success(Unit)
+                    for (chunk in paths.chunked(200)) {
+                        val delRes = delete(chunk)
+                        if (delRes is DsmResult.Failure) return delRes
+                    }
+                    if (paths.size < 1000) return DsmResult.Success(Unit)
+                }
+            }
+        }
+        return DsmResult.Success(Unit)
+    }
+
+    private fun extractTaskId(apiName: String, raw: String): String? {
+        val env = runCatching {
+            DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+        }.getOrNull() ?: return null
+        if (!env.success) return null
+        return ((env.data as? JsonObject)?.get("taskid") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun pollAsyncTask(endpoint: ResolvedEndpoint, taskId: String): DsmResult<Unit> {
+        var attempts = 0
+        while (attempts < 120) {
+            attempts++
+            delay(500L)
+            val statusRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "status",
+                extraParams = mapOf("taskid" to taskId),
+            )
+            val env = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), statusRaw)
+            if (!env.success) {
+                return DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, env.error))
+            }
+            val finished = ((env.data as? JsonObject)?.get("finished") as? JsonPrimitive)?.booleanOrNull == true
+            if (finished) return DsmResult.Success(Unit)
+        }
+        return DsmResult.Failure(DsmError.Network("Operation timed out while waiting for NAS background task"))
     }
 
     private fun decodeUnitResult(apiName: String, raw: String): DsmResult<Unit> {

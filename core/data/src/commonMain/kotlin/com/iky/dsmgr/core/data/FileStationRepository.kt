@@ -35,6 +35,16 @@ interface FileStationRepository {
     suspend fun readTextPreview(path: String): DsmResult<String>
     suspend fun readImageBytes(path: String, maxBytes: Int = 15 * 1024 * 1024): DsmResult<ByteArray> =
         DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Download"))
+    suspend fun copyOrMove(paths: List<String>, destFolderPath: String, removeSrc: Boolean): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.CopyMove"))
+    suspend fun compressToZip(paths: List<String>, destFilePath: String): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Compress"))
+    suspend fun extractArchive(archivePath: String, destFolderPath: String): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Extract"))
+    suspend fun searchRecursive(folderPath: String, pattern: String, limit: Int = 200): DsmResult<List<FileEntry>> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Search"))
+    suspend fun emptyRecycleBin(sharePath: String): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Delete"))
 }
 
 class DefaultFileStationRepository(
@@ -181,6 +191,55 @@ class DefaultFileStationRepository(
 
     override suspend fun readImageBytes(path: String, maxBytes: Int): DsmResult<ByteArray> =
         authRepository.withActiveClient { FileStationApi(it).readImageBytes(path, maxBytes) }
+
+    override suspend fun copyOrMove(
+        paths: List<String>,
+        destFolderPath: String,
+        removeSrc: Boolean,
+    ): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).copyOrMove(paths, destFolderPath, removeSrc) }
+        if (res is DsmResult.Success) {
+            invalidatePathAndDescendants(destFolderPath)
+            paths.forEach { p ->
+                invalidateDirectory(parentDirectoryOf(p))
+                if (removeSrc) invalidatePathAndDescendants(p)
+            }
+        }
+        return res
+    }
+
+    override suspend fun compressToZip(paths: List<String>, destFilePath: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).compressToZip(paths, destFilePath) }
+        if (res is DsmResult.Success) {
+            invalidateDirectory(parentDirectoryOf(destFilePath))
+        }
+        return res
+    }
+
+    override suspend fun extractArchive(archivePath: String, destFolderPath: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).extractArchive(archivePath, destFolderPath) }
+        if (res is DsmResult.Success) {
+            invalidatePathAndDescendants(destFolderPath)
+        }
+        return res
+    }
+
+    override suspend fun searchRecursive(
+        folderPath: String,
+        pattern: String,
+        limit: Int,
+    ): DsmResult<List<FileEntry>> =
+        authRepository.withActiveClient { FileStationApi(it).searchRecursive(folderPath, pattern, limit) }
+
+    override suspend fun emptyRecycleBin(sharePath: String): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { FileStationApi(it).emptyRecycleBin(sharePath) }
+        if (res is DsmResult.Success) {
+            val normalized = sharePath.trimEnd('/')
+            val recyclePath = if (normalized.endsWith("/#recycle")) normalized else "$normalized/#recycle"
+            invalidatePathAndDescendants(recyclePath)
+        }
+        return res
+    }
 
     companion object {
         private const val MAX_DIR_CACHE_ENTRIES = 24

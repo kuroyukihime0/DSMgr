@@ -585,4 +585,34 @@ object StringsDe : DsmgrStrings {
 
     override val commonShareOrOpen = "Öffnen / Teilen"
     override val actionSucceeded: (String, String) -> String = { action, target -> "$action erfolgreich: $target" }
+
+    override val filesMenuMove = "Verschieben nach…"
+    override val filesMenuCopy = "Kopieren nach…"
+    override val filesMenuCompress = "Als ZIP komprimieren"
+    override val filesMenuExtract = "Entpacken nach…"
+    override val filesEmptyRecycleBin = "Papierkorb leeren"
+    override val filesEmptyRecycleBinConfirm: (String) -> String = { "Papierkorb in \"$it\" dauerhaft leeren?" }
+    override val filesRecycleBinEmptied = "Papierkorb geleert"
+    override val filesFolderPickerTitle: (String) -> String = { "Zielordner wählen · $it" }
+    override val filesSelectThisFolder = "Diesen Ordner wählen"
+    override val filesCompressTitle = "Als ZIP komprimieren"
+    override val filesCompressNameLabel = "Archivname"
+    override val filesTaskRunning: (String) -> String = { "$it läuft…" }
+    override val filesRecursiveSearch = "Rekursiv"
+    override val filesRecursiveSearching = "Unterordner werden durchsucht…"
+    override val filesUploadingProgress: (Int, Int, String) -> String = { done, total, current -> "Hochladen ($done/$total): $current" }
+    override val filesBatchUploaded: (Int, Int) -> String = { ok, total -> "$ok / $total Dateien hochgeladen" }
+
+    override val photosCreateAlbum = "Neues Album"
+    override val photosAlbumNameLabel = "Albumname"
+    override val photosAlbumCreated: (String) -> String = { "Album \"$it\" erstellt" }
+    override val photosAddToAlbum = "Zu Album"
+    override val photosAddToAlbumTitle = "Album auswählen"
+    override val photosAddedToAlbum: (Int, String) -> String = { count, album -> "$count Elemente zu \"$album\" hinzugefügt" }
+    override val photosUploadAction = "Fotos hochladen"
+    override val photosUploading: (Int, Int) -> String = { done, total -> "Fotos werden hochgeladen ($done/$total)…" }
+    override val photosUploadedSummary: (Int, Int) -> String = { ok, total -> "$ok / $total Fotos hochgeladen" }
+    override val photosServerSearchToggle = "Global"
+    override val photosServerSearchHint = "Personen, Orte, Tags oder Dateiname…"
+    override val photosUnknownDate = "Unbekanntes Datum"
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -259,7 +260,7 @@ class SynologyContainerTerminalSession(
                 _state.value = TerminalConnectionState.Closed(reason = "Disconnected")
             }
         } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.TimeoutCancellationException) {
+            if (t is TimeoutCancellationException) {
                 if (!closed) {
                     _state.value = TerminalConnectionState.Error(t.message ?: "Timed out waiting for container terminal")
                 }

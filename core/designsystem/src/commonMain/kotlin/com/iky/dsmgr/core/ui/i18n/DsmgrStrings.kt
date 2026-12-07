@@ -593,6 +593,38 @@ interface DsmgrStrings {
     val commonShareOrOpen: String
     val actionSucceeded: (action: String, target: String) -> String
 
+    // v1.6 File Station Pro
+    val filesMenuMove: String
+    val filesMenuCopy: String
+    val filesMenuCompress: String
+    val filesMenuExtract: String
+    val filesEmptyRecycleBin: String
+    val filesEmptyRecycleBinConfirm: (String) -> String
+    val filesRecycleBinEmptied: String
+    val filesFolderPickerTitle: (String) -> String
+    val filesSelectThisFolder: String
+    val filesCompressTitle: String
+    val filesCompressNameLabel: String
+    val filesTaskRunning: (String) -> String
+    val filesRecursiveSearch: String
+    val filesRecursiveSearching: String
+    val filesUploadingProgress: (done: Int, total: Int, current: String) -> String
+    val filesBatchUploaded: (ok: Int, total: Int) -> String
+
+    // v1.6 Photos Pro
+    val photosCreateAlbum: String
+    val photosAlbumNameLabel: String
+    val photosAlbumCreated: (String) -> String
+    val photosAddToAlbum: String
+    val photosAddToAlbumTitle: String
+    val photosAddedToAlbum: (count: Int, album: String) -> String
+    val photosUploadAction: String
+    val photosUploading: (done: Int, total: Int) -> String
+    val photosUploadedSummary: (ok: Int, total: Int) -> String
+    val photosServerSearchToggle: String
+    val photosServerSearchHint: String
+    val photosUnknownDate: String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

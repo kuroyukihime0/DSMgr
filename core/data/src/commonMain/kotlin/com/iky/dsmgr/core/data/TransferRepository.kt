@@ -1,6 +1,7 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.FileStationApi
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
@@ -83,7 +84,7 @@ class DefaultTransferRepository(
                         sink?.abort()
                         sink = null
                         if (
-                            res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired &&
+                            res.error is DsmError.SessionExpired &&
                             authRepository.activeClient === client
                         ) {
                             authRepository.handleSessionExpired()
@@ -154,7 +155,7 @@ class DefaultTransferRepository(
                     is DsmResult.Success -> finishTask(initial.copy(status = TransferStatus.COMPLETED), startEpoch)
                     is DsmResult.Failure -> {
                         if (
-                            res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired &&
+                            res.error is DsmError.SessionExpired &&
                             authRepository.activeClient === client
                         ) {
                             authRepository.handleSessionExpired()

@@ -60,11 +60,20 @@ internal fun iosMediaPreviewCacheDirectory(): String {
 
 @OptIn(ExperimentalForeignApi::class)
 private class IosImportPickerDelegate(
-    private val onResult: (PickedLocalFile?) -> Unit,
+    private val onResult: (List<PickedLocalFile>) -> Unit,
 ) : NSObject(), UIDocumentPickerDelegateProtocol {
     private var completed = false
 
-    fun finish(file: PickedLocalFile?) {
+    fun isCompleted(): Boolean {
+        mediaPickerLock.lock()
+        return try {
+            completed
+        } finally {
+            mediaPickerLock.unlock()
+        }
+    }
+
+    fun finish(files: List<PickedLocalFile>) {
         mediaPickerLock.lock()
         val alreadyDone = completed
         if (!alreadyDone) {
@@ -73,7 +82,7 @@ private class IosImportPickerDelegate(
         }
         mediaPickerLock.unlock()
         if (!alreadyDone) {
-            onResult(file)
+            onResult(files)
         }
     }
 
@@ -81,72 +90,102 @@ private class IosImportPickerDelegate(
         controller: UIDocumentPickerViewController,
         didPickDocumentsAtURLs: List<*>,
     ) {
-        val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL
-        if (url == null) {
-            finish(null)
+        val urls = didPickDocumentsAtURLs.filterIsInstance<NSURL>()
+        if (urls.isEmpty()) {
+            finish(emptyList())
             return
         }
         // Perform size check and file read off the main thread inside autoreleasepool to avoid UI freeze / OOM
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.toLong(), 0u)) {
-            val picked = autoreleasepool {
-                val accessed = url.startAccessingSecurityScopedResource()
-                val path = url.path
-                try {
-                    val fm = NSFileManager.defaultManager
-                    if (path != null) {
-                        val attrs = fm.attributesOfItemAtPath(path, error = null)
-                        val fileSize = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue
-                        if (fileSize != null && fileSize > MAX_PICKED_UPLOAD_BYTES) {
-                            return@autoreleasepool null
-                        }
-                    }
-                    val data = NSData.dataWithContentsOfURL(url)
-                    if (data == null || data.length.toLong() > MAX_PICKED_UPLOAD_BYTES) {
-                        null
-                    } else {
-                        val len = data.length.toInt()
-                        val bytes = ByteArray(len)
-                        if (len > 0) {
-                            bytes.usePinned { pinned ->
-                                memcpy(pinned.addressOf(0), data.bytes, data.length)
+            val results = mutableListOf<PickedLocalFile>()
+            var cumulativeBytes = 0L
+            for (url in urls) {
+                if (isCompleted()) {
+                    url.path?.let { p -> runCatching { NSFileManager.defaultManager.removeItemAtPath(p, error = null) } }
+                    continue
+                }
+                autoreleasepool {
+                    val accessed = url.startAccessingSecurityScopedResource()
+                    val path = url.path
+                    try {
+                        val fm = NSFileManager.defaultManager
+                        if (path != null) {
+                            val attrs = fm.attributesOfItemAtPath(path, error = null)
+                            val fileSize = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue
+                            if (fileSize != null && (fileSize > MAX_PICKED_UPLOAD_BYTES || cumulativeBytes + fileSize > MAX_BATCH_PICKED_UPLOAD_BYTES)) {
+                                return@autoreleasepool
                             }
                         }
-                        val fileName = sanitizeDownloadFileName(url.lastPathComponent ?: "upload.bin")
-                        PickedLocalFile(name = fileName, bytes = bytes)
-                    }
-                } finally {
-                    if (accessed) url.stopAccessingSecurityScopedResource()
-                    // Clean up the Inbox/temp copy created by asCopy = true
-                    if (path != null) {
-                        runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
+                        val data = NSData.dataWithContentsOfURL(url)
+                        val dataLen = data?.length?.toLong() ?: 0L
+                        if (data != null && dataLen <= MAX_PICKED_UPLOAD_BYTES && cumulativeBytes + dataLen <= MAX_BATCH_PICKED_UPLOAD_BYTES) {
+                            val len = data.length.toInt()
+                            val bytes = ByteArray(len)
+                            if (len > 0) {
+                                bytes.usePinned { pinned ->
+                                    memcpy(pinned.addressOf(0), data.bytes, data.length)
+                                }
+                            }
+                            cumulativeBytes += len.toLong()
+                            val fileName = sanitizeDownloadFileName(url.lastPathComponent ?: "upload.bin")
+                            results.add(PickedLocalFile(name = fileName, bytes = bytes))
+                        }
+                    } finally {
+                        if (accessed) url.stopAccessingSecurityScopedResource()
+                        if (path != null) {
+                            runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
+                        }
                     }
                 }
             }
-            finish(picked)
+            finish(results)
         }
     }
 
     override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
-        finish(null)
+        finish(emptyList())
     }
 }
 
-actual suspend fun pickLocalFileForUpload(): PickedLocalFile? = suspendCancellableCoroutine { cont ->
+actual suspend fun pickLocalFileForUpload(): PickedLocalFile? =
+    pickIosLocalFiles(allowMultiple = false).firstOrNull()
+
+actual suspend fun pickLocalFilesForUpload(): List<PickedLocalFile> =
+    pickIosLocalFiles(allowMultiple = true)
+
+private suspend fun pickIosLocalFiles(allowMultiple: Boolean): List<PickedLocalFile> = suspendCancellableCoroutine { cont ->
+    var cancelled = false
     var presentedPicker: UIDocumentPickerViewController? = null
     var activeDelegate: IosImportPickerDelegate? = null
 
     cont.invokeOnCancellation {
-        activeDelegate?.finish(null)
-        dispatch_async(dispatch_get_main_queue()) {
-            presentedPicker?.dismissViewControllerAnimated(false, completion = null)
+        val delegateToFinish: IosImportPickerDelegate?
+        val pickerToDismiss: UIDocumentPickerViewController?
+        mediaPickerLock.lock()
+        try {
+            cancelled = true
+            delegateToFinish = activeDelegate
+            pickerToDismiss = presentedPicker
+        } finally {
+            mediaPickerLock.unlock()
+        }
+        delegateToFinish?.finish(emptyList())
+        if (pickerToDismiss != null) {
+            dispatch_async(dispatch_get_main_queue()) {
+                pickerToDismiss.dismissViewControllerAnimated(false, completion = null)
+            }
         }
     }
 
     dispatch_async(dispatch_get_main_queue()) {
-        if (!cont.isActive) return@dispatch_async
+        val isCancelledNow = run {
+            mediaPickerLock.lock()
+            try { cancelled } finally { mediaPickerLock.unlock() }
+        }
+        if (isCancelledNow || !cont.isActive) return@dispatch_async
         val topController = findMediaTopViewController()
         if (topController == null || topController.presentedViewController != null || topController.isBeingDismissed()) {
-            if (cont.isActive) cont.resume(null)
+            if (cont.isActive) cont.resume(emptyList())
             return@dispatch_async
         }
         val picker = UIDocumentPickerViewController(
@@ -156,19 +195,27 @@ actual suspend fun pickLocalFileForUpload(): PickedLocalFile? = suspendCancellab
         val delegate = IosImportPickerDelegate { picked ->
             if (cont.isActive) cont.resume(picked)
         }
-        presentedPicker = picker
-        activeDelegate = delegate
-        mediaPickerLock.lock()
-        try {
-            activeImportDelegates.add(delegate)
-        } finally {
-            mediaPickerLock.unlock()
+        val abortedAfterCreate = run {
+            mediaPickerLock.lock()
+            try {
+                if (cancelled) {
+                    true
+                } else {
+                    presentedPicker = picker
+                    activeDelegate = delegate
+                    activeImportDelegates.add(delegate)
+                    false
+                }
+            } finally {
+                mediaPickerLock.unlock()
+            }
         }
+        if (abortedAfterCreate) return@dispatch_async
         picker.delegate = delegate
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = allowMultiple
         topController.presentViewController(picker, animated = true) {
             if (topController.presentedViewController !== picker) {
-                delegate.finish(null)
+                delegate.finish(emptyList())
             }
         }
     }

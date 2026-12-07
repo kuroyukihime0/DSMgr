@@ -99,6 +99,7 @@ import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
+import com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.Job
@@ -1430,4 +1431,4 @@ private fun guessVideoMimeType(filename: String): String = when (filename.substr
 }
 
 private fun formatPhotoTimestamp(epochSec: Long): String =
-    com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds(epochSec)
+    formatLocalEpochSeconds(epochSec)

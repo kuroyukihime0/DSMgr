@@ -4,6 +4,7 @@ import kotlinx.cinterop.BooleanVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
@@ -51,7 +52,7 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
     return object : DownloadedFileSink {
         override fun write(buffer: ByteArray, length: Int) {
             if (length <= 0) return
-            kotlinx.cinterop.autoreleasepool {
+            autoreleasepool {
                 val data = buffer.usePinned { pinned ->
                     NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
                 }

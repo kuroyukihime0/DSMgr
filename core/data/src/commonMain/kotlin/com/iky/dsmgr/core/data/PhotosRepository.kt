@@ -153,6 +153,27 @@ interface PhotosRepository {
     )
 
     suspend fun deleteItem(item: PhotoItem): DsmResult<Unit> = DsmResult.Success(Unit)
+
+    suspend fun createAlbum(name: String, itemIds: List<Long> = emptyList()): DsmResult<PhotoAlbum> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Foto.Browse.NormalAlbum"))
+
+    suspend fun addItemsToAlbum(albumId: Long, itemIds: List<Long>): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Foto.Browse.NormalAlbum"))
+
+    suspend fun searchItems(
+        keyword: String,
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+        offset: Int = 0,
+        limit: Int = 100,
+    ): DsmResult<List<PhotoItem>> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Foto.Search.Search"))
+
+    suspend fun uploadPhoto(
+        space: PhotoSpace,
+        fileName: String,
+        bytes: ByteArray,
+        folderId: Long? = null,
+    ): DsmResult<Unit> = DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Foto.Upload.Item"))
 }
 
 class DefaultPhotosRepository(
@@ -613,6 +634,49 @@ class DefaultPhotosRepository(
                 prev.filterValues { cover -> cover == null || cover.unitId != item.unitId }
             }
             albumsCache.value = emptyMap()
+        }
+        return res
+    }
+
+    override suspend fun createAlbum(name: String, itemIds: List<Long>): DsmResult<PhotoAlbum> {
+        val res = authRepository.withActiveClient { PhotosApi(it).createAlbum(name, itemIds) }
+        if (res is DsmResult.Success) {
+            albumsCache.value = emptyMap()
+        }
+        return res
+    }
+
+    override suspend fun addItemsToAlbum(albumId: Long, itemIds: List<Long>): DsmResult<Unit> {
+        val res = authRepository.withActiveClient { PhotosApi(it).addItemsToAlbum(albumId, itemIds) }
+        if (res is DsmResult.Success) {
+            albumsCache.value = emptyMap()
+            itemsCache.update { prev -> prev.filterKeys { !it.contains("_${albumId}_") } }
+            itemsTotalCache.update { prev -> prev.filterKeys { !it.contains("_${albumId}_") } }
+        }
+        return res
+    }
+
+    override suspend fun searchItems(
+        keyword: String,
+        space: PhotoSpace,
+        offset: Int,
+        limit: Int,
+    ): DsmResult<List<PhotoItem>> =
+        authRepository.withActiveClient { PhotosApi(it).searchItems(keyword, space, offset, limit) }
+
+    override suspend fun uploadPhoto(
+        space: PhotoSpace,
+        fileName: String,
+        bytes: ByteArray,
+        folderId: Long?,
+    ): DsmResult<Unit> {
+        val targetFolderId = folderId ?: resolveRootFolderId(space)
+        val res = authRepository.withActiveClient { PhotosApi(it).uploadPhoto(space, fileName, bytes, targetFolderId) }
+        if (res is DsmResult.Success) {
+            val spaceToken = "_${space.name}_"
+            itemsCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
+            itemsTotalCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
+            folderCoverCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
         }
         return res
     }

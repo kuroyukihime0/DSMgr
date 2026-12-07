@@ -10,6 +10,7 @@ import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
 import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -40,7 +41,7 @@ class DashboardApi(
                         version = it.version,
                         params = mapOf(
                             "type" to "current".toJsonPrimitive(),
-                            "resource" to kotlinx.serialization.json.JsonArray(
+                            "resource" to JsonArray(
                                 listOf("cpu", "memory", "network").map(String::toJsonPrimitive),
                             ),
                         ),
