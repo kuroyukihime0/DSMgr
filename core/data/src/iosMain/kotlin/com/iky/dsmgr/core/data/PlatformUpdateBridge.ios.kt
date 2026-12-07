@@ -171,7 +171,7 @@ actual suspend fun downloadAndInstallUpdate(
         Result.success(Unit)
     } catch (t: Throwable) {
         runCatching { fileManager.removeItemAtPath(partPath, error = null) }
-        if (!handedToPicker) {
+        if (!handedToPicker && !hasActiveExportDelegateForDir(runDir)) {
             runCatching { fileManager.removeItemAtPath(runDir, error = null) }
         }
         if (t is CancellationException) throw t
@@ -201,16 +201,32 @@ internal fun protectedIosExportDirPaths(): Set<String> = withExportLock {
     }
 }
 
+private fun hasActiveExportDelegateForDir(dirPath: String): Boolean = withExportLock {
+    activeExportDelegates.any { it.tempDirPath == dirPath }
+}
+
 @OptIn(ExperimentalForeignApi::class)
 private class IosExportPickerDelegate(
     val tempDirPath: String,
 ) : NSObject(), UIDocumentPickerDelegateProtocol {
 
-    private fun cleanup() {
-        runCatching {
-            NSFileManager.defaultManager.removeItemAtPath(tempDirPath, error = null)
+    private var cleanedUp = false
+
+    fun cleanup() {
+        val shouldRemove = withExportLock {
+            if (cleanedUp) {
+                false
+            } else {
+                cleanedUp = true
+                activeExportDelegates.remove(this)
+                true
+            }
         }
-        withExportLock { activeExportDelegates.remove(this) }
+        if (shouldRemove) {
+            runCatching {
+                NSFileManager.defaultManager.removeItemAtPath(tempDirPath, error = null)
+            }
+        }
     }
 
     override fun documentPicker(
@@ -227,10 +243,39 @@ private class IosExportPickerDelegate(
 
 private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: String): Boolean =
     suspendCancellableCoroutine { cont ->
+        var cancelled = false
+        var presentedPicker: UIDocumentPickerViewController? = null
+        var activeDelegate: IosExportPickerDelegate? = null
+
+        cont.invokeOnCancellation {
+            val pickerToDismiss: UIDocumentPickerViewController?
+            val delegateToClean: IosExportPickerDelegate?
+            withExportLock {
+                cancelled = true
+                pickerToDismiss = presentedPicker
+                delegateToClean = activeDelegate
+                presentedPicker = null
+                activeDelegate = null
+            }
+            if (pickerToDismiss != null) {
+                dispatch_async(dispatch_get_main_queue()) {
+                    pickerToDismiss.dismissViewControllerAnimated(false) {
+                        delegateToClean?.cleanup()
+                    }
+                    if (pickerToDismiss.presentingViewController == null) {
+                        delegateToClean?.cleanup()
+                    }
+                }
+            } else {
+                delegateToClean?.cleanup()
+            }
+        }
+
         dispatch_async(dispatch_get_main_queue()) {
-            if (!cont.isActive) return@dispatch_async
+            val isCancelledNow = withExportLock { cancelled }
+            if (isCancelledNow || !cont.isActive) return@dispatch_async
             val topController = findTopViewController()
-            if (topController == null || topController.presentedViewController != null) {
+            if (topController == null || topController.presentedViewController != null || topController.isBeingDismissed()) {
                 if (cont.isActive) cont.resume(false)
                 return@dispatch_async
             }
@@ -240,12 +285,32 @@ private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: St
                 asCopy = true,
             )
             val delegate = IosExportPickerDelegate(tempDirPath)
-            withExportLock { activeExportDelegates.add(delegate) }
+            val abortedAfterCreate = withExportLock {
+                if (cancelled) {
+                    true
+                } else {
+                    presentedPicker = picker
+                    activeDelegate = delegate
+                    activeExportDelegates.add(delegate)
+                    false
+                }
+            }
+            if (abortedAfterCreate) return@dispatch_async
             picker.delegate = delegate
             picker.shouldShowFileExtensions = true
             topController.presentViewController(picker, animated = true) {
-                if (topController.presentedViewController !== picker) {
-                    delegate.documentPickerWasCancelled(picker)
+                val cancelledDuringPresent = withExportLock { cancelled }
+                if (cancelledDuringPresent) {
+                    picker.dismissViewControllerAnimated(false) {
+                        delegate.cleanup()
+                    }
+                    if (picker.presentingViewController == null) {
+                        delegate.cleanup()
+                    }
+                    return@presentViewController
+                }
+                if (picker.presentingViewController == null) {
+                    delegate.cleanup()
                     if (cont.isActive) cont.resume(false)
                 } else {
                     if (cont.isActive) cont.resume(true)
