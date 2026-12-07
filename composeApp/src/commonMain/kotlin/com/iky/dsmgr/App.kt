@@ -78,6 +78,7 @@ import com.iky.dsmgr.core.data.coreDataModule
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.UpdateInstallState
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrListRow
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
@@ -601,31 +602,17 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                 initialPage = MobileRootTabs.indexOf(selectedTab).coerceAtLeast(0),
                                 pageCount = { MobileRootTabs.size },
                             )
-                            var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
-                            LaunchedEffect(rootPagerState) {
-                                snapshotFlow { rootPagerState.currentPage }.collect { page ->
-                                    val target = programmaticTargetPage
-                                    if (target != null && page != target) return@collect
-                                    val tab = MobileRootTabs.getOrNull(page) ?: return@collect
+                            BindPagerTabSync(
+                                pagerState = rootPagerState,
+                                selectedPage = MobileRootTabs.indexOf(selectedTab),
+                                onPageSelected = { page ->
+                                    val tab = MobileRootTabs.getOrNull(page) ?: return@BindPagerTabSync
                                     if (selectedTabName != tab.name) {
                                         lastRootTabName = tab.name
                                         selectedTabName = tab.name
                                     }
-                                }
-                            }
-                            LaunchedEffect(selectedTab) {
-                                val targetPage = MobileRootTabs.indexOf(selectedTab)
-                                if (targetPage >= 0 && rootPagerState.currentPage != targetPage) {
-                                    programmaticTargetPage = targetPage
-                                    try {
-                                        rootPagerState.animateScrollToPage(targetPage)
-                                    } finally {
-                                        if (programmaticTargetPage == targetPage) {
-                                            programmaticTargetPage = null
-                                        }
-                                    }
-                                }
-                            }
+                                },
+                            )
                             Box(modifier = Modifier.fillMaxSize()) {
                                 HorizontalPager(
                                     state = rootPagerState,

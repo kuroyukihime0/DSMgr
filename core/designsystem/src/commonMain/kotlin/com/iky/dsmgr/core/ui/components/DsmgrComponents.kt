@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,7 +41,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +63,10 @@ import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Signature two-layer soft-tonal page container:
@@ -778,6 +784,60 @@ fun DsmgrBanner(
                         modifier = Modifier.size(16.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Bidirectional sync between a [PagerState] and a selected tab index:
+ * - Syncs immediately on `currentPage` during user swipes (no `settledPage` lag);
+ * - Ignores intermediate pages during multi-tab programmatic animations (`0 -> 2`);
+ * - Re-syncs state if a user's finger interrupts an in-flight programmatic animation;
+ * - Settles half-offset cancellations without fighting active user drags.
+ */
+@Composable
+fun BindPagerTabSync(
+    pagerState: PagerState,
+    selectedPage: Int,
+    onPageSelected: (Int) -> Unit,
+) {
+    val latestSelectedPage by rememberUpdatedState(selectedPage)
+    val latestOnPageSelected by rememberUpdatedState(onPageSelected)
+    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            val target = programmaticTargetPage
+            if (target != null && page != target) return@collect
+            if (page != latestSelectedPage) {
+                latestOnPageSelected(page)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedPage) {
+        if (selectedPage < 0) return@LaunchedEffect
+        val needsScroll = pagerState.currentPage != selectedPage ||
+            (!pagerState.isScrollInProgress && pagerState.currentPageOffsetFraction != 0f)
+        if (!needsScroll) return@LaunchedEffect
+        programmaticTargetPage = selectedPage
+        try {
+            pagerState.animateScrollToPage(selectedPage)
+        } catch (e: CancellationException) {
+            if (currentCoroutineContext().isActive) {
+                // Interrupted by user touch (MutatorMutex), not by a newer selectedPage
+                programmaticTargetPage = null
+                val settled = pagerState.currentPage
+                if (settled != latestSelectedPage) {
+                    latestOnPageSelected(settled)
+                }
+            } else {
+                throw e
+            }
+        } finally {
+            if (programmaticTargetPage == selectedPage) {
+                programmaticTargetPage = null
             }
         }
     }

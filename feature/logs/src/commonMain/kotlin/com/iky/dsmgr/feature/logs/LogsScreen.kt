@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
@@ -111,28 +112,14 @@ fun LogsScreen(
     )
     val chipRowState = rememberLazyListState()
     val displayFilter = LogLevelFilter.entries.getOrElse(pagerState.currentPage) { filter }
-    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }.collect { page ->
-            val targetPage = programmaticTargetPage
-            if (targetPage != null && page != targetPage) return@collect
-            val target = LogLevelFilter.entries.getOrNull(page) ?: return@collect
+    BindPagerTabSync(
+        pagerState = pagerState,
+        selectedPage = filter.ordinal,
+        onPageSelected = { page ->
+            val target = LogLevelFilter.entries.getOrNull(page) ?: return@BindPagerTabSync
             if (filterName != target.name) filterName = target.name
-        }
-    }
-    LaunchedEffect(filter) {
-        val targetPage = filter.ordinal
-        if (pagerState.currentPage != targetPage) {
-            programmaticTargetPage = targetPage
-            try {
-                pagerState.animateScrollToPage(targetPage)
-            } finally {
-                if (programmaticTargetPage == targetPage) {
-                    programmaticTargetPage = null
-                }
-            }
-        }
-    }
+        },
+    )
     LaunchedEffect(displayFilter) {
         chipRowState.animateScrollToItem(displayFilter.ordinal)
     }

@@ -51,6 +51,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
@@ -219,28 +220,14 @@ fun ControlPanelScreen(
                 initialPage = selectedTab.ordinal,
                 pageCount = { ControlPanelTab.entries.size },
             )
-            var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
-            LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.currentPage }.collect { page ->
-                    val target = programmaticTargetPage
-                    if (target != null && page != target) return@collect
-                    val tab = ControlPanelTab.entries.getOrNull(page) ?: return@collect
+            BindPagerTabSync(
+                pagerState = pagerState,
+                selectedPage = selectedTab.ordinal,
+                onPageSelected = { page ->
+                    val tab = ControlPanelTab.entries.getOrNull(page) ?: return@BindPagerTabSync
                     if (selectedTabName != tab.name) selectedTabName = tab.name
-                }
-            }
-            LaunchedEffect(selectedTab) {
-                val targetPage = selectedTab.ordinal
-                if (pagerState.currentPage != targetPage) {
-                    programmaticTargetPage = targetPage
-                    try {
-                        pagerState.animateScrollToPage(targetPage)
-                    } finally {
-                        if (programmaticTargetPage == targetPage) {
-                            programmaticTargetPage = null
-                        }
-                    }
-                }
-            }
+                },
+            )
 
             DsmgrSegmentedControl(
                 options = ControlPanelTab.entries,
