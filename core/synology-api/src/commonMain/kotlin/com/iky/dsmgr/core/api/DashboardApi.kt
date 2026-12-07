@@ -67,7 +67,7 @@ class DashboardApi(
             is DsmResult.Success -> runCatching {
                 parseSnapshot(compoundResult.data)
             }.fold(
-                onSuccess = { DsmResult.Success(it) },
+                onSuccess = { it },
                 onFailure = { DsmResult.Failure(DsmError.Network(it.message ?: "Failed to parse dashboard", it)) },
             )
         }
@@ -97,7 +97,7 @@ class DashboardApi(
         }
     }
 
-    private fun parseSnapshot(items: List<CompoundItemResultDto>): DashboardSnapshot {
+    private fun parseSnapshot(items: List<CompoundItemResultDto>): DsmResult<DashboardSnapshot> {
         var systemInfo: DsmSystemInfo? = null
         var coreSystemTemp: Int? = null
         var coreSystemTempWarn: Boolean? = null
@@ -105,9 +105,19 @@ class DashboardApi(
         var volumes: List<StorageVolumeInfo> = emptyList()
         var pools: List<StoragePoolInfo> = emptyList()
         var connections: List<ConnectedUser> = emptyList()
+        var anySucceeded = false
+        var firstError: DsmError? = null
 
         items.forEach { item ->
-            if (!item.success || item.data == null) return@forEach
+            if (!item.success || item.data == null) {
+                val mapped = SynoErrorMapper.map(item.api, item.error)
+                if (mapped is DsmError.SessionExpired) {
+                    return DsmResult.Failure(mapped)
+                }
+                if (firstError == null) firstError = mapped
+                return@forEach
+            }
+            anySucceeded = true
             val obj = runCatching { item.data.jsonObject }.getOrNull() ?: return@forEach
             when (item.api) {
                 CoreApiSpecs.DsmInfo.apiName -> {
@@ -147,6 +157,10 @@ class DashboardApi(
             }
         }
 
+        if (!anySucceeded && firstError != null) {
+            return DsmResult.Failure(firstError!!)
+        }
+
         val resolvedSystemInfo = systemInfo?.let { info ->
             if (coreSystemTemp != null) {
                 info.copy(
@@ -158,12 +172,14 @@ class DashboardApi(
             }
         }
 
-        return DashboardSnapshot(
-            systemInfo = resolvedSystemInfo,
-            utilization = utilization,
-            volumes = volumes,
-            pools = pools,
-            connections = connections,
+        return DsmResult.Success(
+            DashboardSnapshot(
+                systemInfo = resolvedSystemInfo,
+                utilization = utilization,
+                volumes = volumes,
+                pools = pools,
+                connections = connections,
+            ),
         )
     }
 

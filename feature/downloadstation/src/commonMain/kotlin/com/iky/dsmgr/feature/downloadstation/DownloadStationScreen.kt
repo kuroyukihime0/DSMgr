@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +35,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,8 +82,10 @@ fun DownloadStationScreen(
     val scope = rememberCoroutineScope()
 
     var tasks by remember { mutableStateOf<List<DownloadTask>>(emptyList()) }
-    var filter by remember { mutableStateOf(DownloadFilter.ALL) }
+    var filterName by rememberSaveable { mutableStateOf(DownloadFilter.ALL.name) }
+    val filter = runCatching { DownloadFilter.valueOf(filterName) }.getOrDefault(DownloadFilter.ALL)
     var isLoading by remember { mutableStateOf(false) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
     var isUnsupported by remember { mutableStateOf(false) }
     var reloadSeq by remember { mutableStateOf(0) }
     var isCreating by remember { mutableStateOf(false) }
@@ -107,6 +115,9 @@ fun DownloadStationScreen(
                     }
                 }
             }
+            if (seq == reloadSeq) {
+                hasLoadedOnce = true
+            }
         } finally {
             if (seq == reloadSeq) {
                 isLoading = false
@@ -126,15 +137,6 @@ fun DownloadStationScreen(
         }
     }
 
-    val filtered = remember(tasks, filter) {
-        when (filter) {
-            DownloadFilter.ALL -> tasks
-            DownloadFilter.ACTIVE -> tasks.filter { it.isDownloading }
-            DownloadFilter.PAUSED -> tasks.filter { it.isPaused }
-            DownloadFilter.FINISHED -> tasks.filter { it.isFinished }
-        }
-    }
-
     DsmgrOpsScaffold(
         title = s.dlTitle,
         subtitle = s.dlSubtitle(tasks.size),
@@ -142,7 +144,7 @@ fun DownloadStationScreen(
         actions = {
             Surface(
                 onClick = { showCreateDialog = true },
-                enabled = !isCreating,
+                enabled = !isCreating && !isUnsupported,
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(38.dp),
@@ -188,13 +190,33 @@ fun DownloadStationScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+            val pagerState = rememberPagerState(
+                initialPage = filter.ordinal,
+                pageCount = { DownloadFilter.entries.size },
+            )
+            val chipRowState = rememberLazyListState()
+            val displayFilter = DownloadFilter.entries.getOrElse(pagerState.currentPage) { filter }
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }.collect { page ->
+                    val target = DownloadFilter.entries.getOrNull(page) ?: return@collect
+                    if (filterName != target.name) filterName = target.name
+                }
+            }
+            LaunchedEffect(filter) {
+                if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
+                    pagerState.animateScrollToPage(filter.ordinal)
+                }
+            }
+            LaunchedEffect(displayFilter) {
+                chipRowState.animateScrollToItem(displayFilter.ordinal)
+            }
+
+            LazyRow(
+                state = chipRowState,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                DownloadFilter.entries.forEach { option ->
+                itemsIndexed(DownloadFilter.entries, key = { _, it -> it.name }) { _, option ->
                     val label = when (option) {
                         DownloadFilter.ALL -> s.commonAll
                         DownloadFilter.ACTIVE -> s.dlFilterActive
@@ -202,8 +224,8 @@ fun DownloadStationScreen(
                         DownloadFilter.FINISHED -> s.dlFilterFinished
                     }
                     FilterChip(
-                        selected = filter == option,
-                        onClick = { filter = option },
+                        selected = displayFilter == option,
+                        onClick = { filterName = option.name },
                         label = { Text(label) },
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -218,28 +240,42 @@ fun DownloadStationScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    isLoading && tasks.isEmpty() -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { page ->
+                val pageFilter = DownloadFilter.entries[page]
+                val pageFiltered = remember(tasks, pageFilter) {
+                    when (pageFilter) {
+                        DownloadFilter.ALL -> tasks
+                        DownloadFilter.ACTIVE -> tasks.filter { it.isDownloading }
+                        DownloadFilter.PAUSED -> tasks.filter { it.isPaused }
+                        DownloadFilter.FINISHED -> tasks.filter { it.isFinished }
                     }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        !hasLoadedOnce && isLoading && tasks.isEmpty() -> {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
 
-                    filtered.isEmpty() -> {
-                        Text(
-                            text = s.dlEmpty,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
+                        pageFiltered.isEmpty() -> {
+                            Text(
+                                text = s.dlEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
 
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = bottomDockPadding),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            itemsIndexed(filtered, key = { idx, it -> "${it.id}_$idx" }) { _, task ->
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                itemsIndexed(pageFiltered, key = { idx, it -> "${it.id}_$idx" }) { _, task ->
                                 DownloadTaskCard(
                                     task = task,
                                     s = s,
@@ -268,6 +304,7 @@ fun DownloadStationScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

@@ -792,6 +792,9 @@ internal fun PhotoFullScreenViewer(
                             }
                             if (info != null) {
                                 PhotoDetailInfoRow(s.photosInfoFilename, info.filename)
+                                if (info.filePath.isNotBlank()) {
+                                    PhotoDetailInfoRow(s.photosInfoPath, info.filePath)
+                                }
                                 PhotoDetailInfoRow(
                                     s.photosInfoSpace,
                                     if (info.space == PhotoSpace.SHARED) s.photosTabShared else s.photosTabPersonal,

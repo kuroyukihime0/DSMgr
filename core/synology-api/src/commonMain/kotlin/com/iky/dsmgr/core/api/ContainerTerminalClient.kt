@@ -277,6 +277,7 @@ class SynologyContainerTerminalSession(
         } finally {
             withContext(NonCancellable) {
                 cleanupResources()
+                sessionJob.cancel()
             }
         }
     }
@@ -349,7 +350,18 @@ class SynologyContainerTerminalSession(
                 }
             }
         }
-        monitorReaderJob = readerJob
+        val cancelledBeforeMonitorReader = closeMutex.withLock {
+            if (closed) {
+                true
+            } else {
+                monitorReaderJob = readerJob
+                false
+            }
+        }
+        if (cancelledBeforeMonitorReader) {
+            readerJob.cancel()
+            throw CancellationException("Terminal session closed before monitor reader registered")
+        }
 
         sendMonitorFrame(mws, buildJsonArray {
             add(JsonPrimitive("enter"))
@@ -401,10 +413,14 @@ class SynologyContainerTerminalSession(
     override suspend fun sendInput(text: String) {
         val ws = terminalWs ?: return
         if (closed || !ws.isActive) return
-        sendTerminalFrame(ws, buildJsonArray {
-            add(JsonPrimitive("data"))
-            add(JsonPrimitive(text))
-        })
+        try {
+            sendTerminalFrame(ws, buildJsonArray {
+                add(JsonPrimitive("data"))
+                add(JsonPrimitive(text))
+            })
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+        }
     }
 
     override suspend fun resize(rows: Int, cols: Int) {
@@ -412,11 +428,15 @@ class SynologyContainerTerminalSession(
         lastCols = cols.coerceIn(20, 300)
         val ws = terminalWs ?: return
         if (closed || !ws.isActive || _state.value != TerminalConnectionState.Connected) return
-        sendTerminalFrame(ws, buildJsonArray {
-            add(JsonPrimitive("resize"))
-            add(JsonPrimitive(lastRows))
-            add(JsonPrimitive(lastCols))
-        })
+        try {
+            sendTerminalFrame(ws, buildJsonArray {
+                add(JsonPrimitive("resize"))
+                add(JsonPrimitive(lastRows))
+                add(JsonPrimitive(lastCols))
+            })
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+        }
     }
 
     override suspend fun forceAttach() {
@@ -424,11 +444,18 @@ class SynologyContainerTerminalSession(
         val ttyId = activeTtyId ?: return
         if (closed || !ws.isActive) return
         _state.value = TerminalConnectionState.Connecting
-        sendTerminalFrame(ws, buildJsonArray {
-            add(JsonPrimitive("attach"))
-            add(JsonPrimitive(ttyId))
-            add(JsonPrimitive(true))
-        })
+        try {
+            sendTerminalFrame(ws, buildJsonArray {
+                add(JsonPrimitive("attach"))
+                add(JsonPrimitive(ttyId))
+                add(JsonPrimitive(true))
+            })
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (!closed) {
+                _state.value = TerminalConnectionState.Error(t.message ?: "Failed to attach terminal")
+            }
+        }
     }
 
     override suspend fun close() {

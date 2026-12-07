@@ -25,8 +25,18 @@ data class NasProfile(
 ) {
     val baseUrl: String
         get() {
-            val trimmed = host.trim()
-            val formattedHost = if (trimmed.contains(":") && !trimmed.startsWith("[")) "[$trimmed]" else trimmed
+            val cleaned = host.trim()
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore("/")
+                .trim()
+            val isIpv6 = cleaned.startsWith("[") || cleaned.count { it == ':' } > 1
+            val hostOnly = when {
+                cleaned.startsWith("[") && cleaned.contains("]") -> cleaned.substring(0, cleaned.indexOf(']') + 1)
+                !isIpv6 && cleaned.contains(":") -> cleaned.substringBefore(":")
+                else -> cleaned
+            }
+            val formattedHost = if (isIpv6 && !hostOnly.startsWith("[")) "[$hostOnly]" else hostOnly
             return "${if (useHttps) "https" else "http"}://$formattedHost:$port"
         }
 

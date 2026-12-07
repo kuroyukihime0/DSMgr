@@ -105,14 +105,15 @@ class DefaultUpdateRepository(
                 }
             }
 
-            preferencesRepository.setLastUpdateCheckEpochMs(now)
-
             if (response.status == HttpStatusCode.NotModified) {
+                preferencesRepository.setLastUpdateCheckEpochMs(now)
                 return UpdateCheckResult.UpToDate(currentVerStr)
             }
             if (!response.status.isSuccess()) {
                 return UpdateCheckResult.Error("HTTP ${response.status.value} ${response.status.description}")
             }
+
+            preferencesRepository.setLastUpdateCheckEpochMs(now)
 
             response.headers[HttpHeaders.ETag]?.let { etag ->
                 preferencesRepository.setUpdateEtag(etag)
@@ -208,6 +209,9 @@ class DefaultUpdateRepository(
     }
 
     override fun dismissUpdatePrompt() {
+        // Clear ETag when user chooses "Remind later" (not ignore) so the next 24h auto-check
+        // isn't silenced by HTTP 304 Not Modified.
+        preferencesRepository.setUpdateEtag("")
         _availableUpdate.value = null
         if (_installState.value !is UpdateInstallState.Downloading) {
             _installState.value = UpdateInstallState.Idle

@@ -425,6 +425,7 @@ interface DsmgrStrings {
     val photosDeleted: String
     val photosInfoTitle: String
     val photosInfoFilename: String
+    val photosInfoPath: String
     val photosInfoSpace: String
     val photosInfoTakenTime: String
     val photosInfoResolution: String

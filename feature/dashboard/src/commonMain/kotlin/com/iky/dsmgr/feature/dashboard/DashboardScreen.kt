@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -199,22 +200,30 @@ fun DashboardScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
+    val currentHasFullSnapshot by rememberUpdatedState(hasFullSnapshot)
 
-    // Initial full load (and process list on first visit to MONITOR tab)
-    LaunchedEffect(currentProfileId, selectedTab, session != null) {
+    // Initial full load
+    LaunchedEffect(currentProfileId, session != null) {
         if (session == null) return@LaunchedEffect
-        val needsFullSnapshot = !hasFullSnapshot
-        val needsProcesses = selectedTab == DashboardTab.MONITOR && processes.isEmpty()
-        if ((needsFullSnapshot || needsProcesses) && inFlightCount == 0) {
+        if (!currentHasFullSnapshot && inFlightCount == 0) {
             loadDashboard(
-                fullRefresh = needsFullSnapshot,
-                includeProcesses = needsProcesses,
+                fullRefresh = true,
+                includeProcesses = selectedTab == DashboardTab.MONITOR && processes.isEmpty(),
                 showSpinner = snapshot == null,
             )
         }
     }
 
-    // Foreground-only lightweight 2s polling (SYNO.DSM.Info + SYNO.Core.System.Utilization only).
+    // Independent process list fetch when visiting MONITOR tab (never skipped by 2s metrics poll)
+    LaunchedEffect(currentProfileId, selectedTab, session != null) {
+        if (session == null || selectedTab != DashboardTab.MONITOR || processes.isNotEmpty()) return@LaunchedEffect
+        when (val procResult = dashboardRepository.listProcesses()) {
+            is DsmResult.Success -> localProcesses = procResult.data
+            is DsmResult.Failure -> Unit
+        }
+    }
+
+    // Foreground-only lightweight 2s polling (SYNO.DSM.Info + SYNO.Core.System + SYNO.Core.System.Utilization).
     // Automatically upgrades to fullRefresh if initial full snapshot hasn't succeeded yet.
     // Automatically pauses when app enters background or a full-screen overlay covers the dashboard.
     LaunchedEffect(lifecycleOwner, currentProfileId, isPollingPaused, session != null) {
@@ -224,7 +233,7 @@ fun DashboardScreen(
             while (isActive && session != null) {
                 if (inFlightCount == 0 && !isManualRefreshing) {
                     loadDashboard(
-                        fullRefresh = !hasFullSnapshot,
+                        fullRefresh = !currentHasFullSnapshot,
                         includeProcesses = false,
                         showSpinner = false,
                     )

@@ -29,8 +29,17 @@ class DefaultTransferRepository(
     override val tasks: StateFlow<List<TransferTask>> = _tasks.asStateFlow()
     private val seqMutex = Mutex()
     private var seq = 0
+    private val sessionEpoch = MutableStateFlow(0L)
+
+    init {
+        authRepository.addSessionChangeListener {
+            sessionEpoch.update { it + 1L }
+            _tasks.value = emptyList()
+        }
+    }
 
     override suspend fun downloadFile(remotePath: String, fileName: String): TransferTask {
+        val startEpoch = sessionEpoch.value
         val taskId = nextTaskId("dl")
         val initial = TransferTask(
             id = taskId,
@@ -43,7 +52,7 @@ class DefaultTransferRepository(
 
         val client = authRepository.activeClient
         if (client == null) {
-            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"))
+            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"), startEpoch)
         }
 
         return withContext(ioDispatcher) {
@@ -64,6 +73,7 @@ class DefaultTransferRepository(
                                 sizeBytes = res.data,
                                 localPath = savedPath,
                             ),
+                            startEpoch,
                         )
                     }
 
@@ -81,13 +91,14 @@ class DefaultTransferRepository(
                                 status = TransferStatus.FAILED,
                                 errorMessage = res.error.toLocalizedMessage(),
                             ),
+                            startEpoch,
                         )
                     }
                 }
             } catch (t: Throwable) {
                 sink?.abort()
                 if (t is CancellationException) {
-                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "已取消"))
+                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "已取消"), startEpoch)
                     throw t
                 }
                 finishTask(
@@ -95,6 +106,7 @@ class DefaultTransferRepository(
                         status = TransferStatus.FAILED,
                         errorMessage = t.message ?: "保存文件失败",
                     ),
+                    startEpoch,
                 )
             }
         }
@@ -105,6 +117,7 @@ class DefaultTransferRepository(
         fileName: String,
         content: String,
     ): TransferTask {
+        val startEpoch = sessionEpoch.value
         val taskId = nextTaskId("ul")
         val bytes = content.encodeToByteArray()
         val initial = TransferTask(
@@ -119,13 +132,13 @@ class DefaultTransferRepository(
 
         val client = authRepository.activeClient
         if (client == null) {
-            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"))
+            return finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "未登录"), startEpoch)
         }
 
         return withContext(ioDispatcher) {
             try {
                 when (val res = FileStationApi(client).uploadBytes(destFolderPath, fileName, bytes)) {
-                    is DsmResult.Success -> finishTask(initial.copy(status = TransferStatus.COMPLETED))
+                    is DsmResult.Success -> finishTask(initial.copy(status = TransferStatus.COMPLETED), startEpoch)
                     is DsmResult.Failure -> {
                         if (
                             res.error is com.iky.dsmgr.core.model.DsmError.SessionExpired &&
@@ -138,12 +151,13 @@ class DefaultTransferRepository(
                                 status = TransferStatus.FAILED,
                                 errorMessage = res.error.toLocalizedMessage(),
                             ),
+                            startEpoch,
                         )
                     }
                 }
             } catch (t: Throwable) {
                 if (t is kotlin.coroutines.cancellation.CancellationException) {
-                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Cancelled"))
+                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Cancelled"), startEpoch)
                     throw t
                 }
                 finishTask(
@@ -151,6 +165,7 @@ class DefaultTransferRepository(
                         status = TransferStatus.FAILED,
                         errorMessage = t.message ?: "Upload failed",
                     ),
+                    startEpoch,
                 )
             }
         }
@@ -164,8 +179,10 @@ class DefaultTransferRepository(
         "${prefix}_${++seq}"
     }
 
-    private fun finishTask(updated: TransferTask): TransferTask {
-        _tasks.update { list -> list.map { if (it.id == updated.id) updated else it } }
+    private fun finishTask(updated: TransferTask, startEpoch: Long = sessionEpoch.value): TransferTask {
+        if (sessionEpoch.value == startEpoch) {
+            _tasks.update { list -> list.map { if (it.id == updated.id) updated else it } }
+        }
         return updated
     }
 }

@@ -35,7 +35,18 @@ class NasProfileStore(
     }
 
     fun saveProfile(profile: NasProfile): List<NasProfile> {
-        val updated = loadProfiles()
+        val raw = store.getString(KEY_PROFILES)
+        val existing = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                json.decodeFromString(ListSerializer(NasProfile.serializer()), raw)
+            }.getOrElse {
+                store.putString(KEY_PROFILES_BACKUP, raw)
+                emptyList()
+            }
+        }
+        val updated = existing
             .filterNot { it.id == profile.id }
             .let { listOf(profile) + it }
         store.putString(
@@ -46,13 +57,21 @@ class NasProfileStore(
     }
 
     fun deleteProfile(profileId: String): List<NasProfile> {
-        val updated = loadProfiles().filterNot { it.id == profileId }
-        store.putString(
-            KEY_PROFILES,
-            json.encodeToString(ListSerializer(NasProfile.serializer()), updated),
-        )
+        val raw = store.getString(KEY_PROFILES)
+        if (!raw.isNullOrBlank()) {
+            val parsed = runCatching {
+                json.decodeFromString(ListSerializer(NasProfile.serializer()), raw)
+            }.getOrNull() ?: return emptyList()
+            val updated = parsed.filterNot { it.id == profileId }
+            store.putString(
+                KEY_PROFILES,
+                json.encodeToString(ListSerializer(NasProfile.serializer()), updated),
+            )
+            deleteCredentials(profileId)
+            return updated
+        }
         deleteCredentials(profileId)
-        return updated
+        return emptyList()
     }
 
     fun saveCredentials(profileId: String, credentials: SavedCredentials) {
@@ -77,5 +96,6 @@ class NasProfileStore(
 
     companion object {
         private const val KEY_PROFILES = "nas_profiles_v1"
+        private const val KEY_PROFILES_BACKUP = "nas_profiles_v1_corrupt_backup"
     }
 }

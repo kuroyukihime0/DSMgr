@@ -62,6 +62,7 @@ fun VmmScreen(
     var busyGuestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var forceOffTarget by remember { mutableStateOf<VmmGuest?>(null) }
+    var shutdownTarget by remember { mutableStateOf<VmmGuest?>(null) }
 
     suspend fun reload() {
         isLoading = true
@@ -218,7 +219,7 @@ fun VmmScreen(
                                             } else if (guest.isRunning) {
                                                 OutlinedButton(
                                                     shape = RoundedCornerShape(12.dp),
-                                                    onClick = { runGuestAction(guest, s.vmmShutdown) { vmmRepository.shutdown(guest.id) } },
+                                                    onClick = { shutdownTarget = guest },
                                                 ) { Text(s.vmmShutdown) }
                                                 OutlinedButton(
                                                     shape = RoundedCornerShape(12.dp),
@@ -242,6 +243,29 @@ fun VmmScreen(
                 }
             }
         }
+    }
+
+    shutdownTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { shutdownTarget = null },
+            title = { Text(s.vmmShutdown) },
+            text = { Text("${s.vmmShutdown}: ${target.name}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        shutdownTarget = null
+                        runGuestAction(target, s.vmmShutdown) { vmmRepository.shutdown(target.id) }
+                    },
+                ) {
+                    Text(s.commonConfirm)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { shutdownTarget = null }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 
     forceOffTarget?.let { target ->

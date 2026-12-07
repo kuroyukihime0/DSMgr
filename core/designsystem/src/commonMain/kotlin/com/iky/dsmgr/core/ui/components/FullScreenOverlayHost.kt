@@ -2,31 +2,36 @@ package com.iky.dsmgr.core.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 
 @Stable
+data class FullScreenOverlayEntry(
+    val token: Any,
+    val overlay: @Composable () -> Unit,
+)
+
+@Stable
 class FullScreenOverlayState {
-    internal var ownerToken: Any? = null
-    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
-        private set
+    private val _entries = mutableStateListOf<FullScreenOverlayEntry>()
+    val entries: List<FullScreenOverlayEntry> get() = _entries
+    val content: (@Composable () -> Unit)? get() = _entries.lastOrNull()?.overlay
 
     fun set(token: Any, overlay: @Composable () -> Unit) {
-        ownerToken = token
-        content = overlay
+        val idx = _entries.indexOfFirst { it.token === token }
+        if (idx >= 0) {
+            _entries[idx] = FullScreenOverlayEntry(token, overlay)
+        } else {
+            _entries.add(FullScreenOverlayEntry(token, overlay))
+        }
     }
 
     fun clear(token: Any) {
-        if (ownerToken === token) {
-            ownerToken = null
-            content = null
-        }
+        _entries.removeAll { it.token === token }
     }
 }
 
