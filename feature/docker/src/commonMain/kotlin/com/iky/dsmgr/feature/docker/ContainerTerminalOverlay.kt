@@ -76,7 +76,9 @@ import com.iky.dsmgr.core.data.ContainerRepository
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val TerminalCanvasBg = Color(0xFF0B1020)
 private val TerminalBarBg = Color(0xFF111827)
@@ -191,7 +193,7 @@ fun ContainerTerminalOverlay(
                 bufferVersion++
             }
         } finally {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            withContext(NonCancellable) {
                 created.close()
             }
             if (activeSession === created) {

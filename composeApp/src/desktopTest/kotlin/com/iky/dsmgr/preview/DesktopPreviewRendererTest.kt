@@ -10,6 +10,10 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.iky.dsmgr.OpsHubScreen
 import com.iky.dsmgr.agent.AgentOverlayScreen
 import com.iky.dsmgr.core.api.ContainerTerminalSession
@@ -90,6 +94,7 @@ import com.iky.dsmgr.core.ui.i18n.StringsZhHans
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
+import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.feature.auth.AuthScreen
 import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
@@ -113,6 +118,7 @@ import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Shader
+import org.jetbrains.skia.Surface as SkiaSurface
 import java.io.File
 import kotlin.test.Test
 
@@ -263,16 +269,16 @@ class DesktopPreviewRendererTest {
         ) {
             val overlayState = remember { FullScreenOverlayState() }
             val testLifecycleOwner = remember {
-                object : androidx.lifecycle.LifecycleOwner {
-                    override val lifecycle: androidx.lifecycle.Lifecycle =
-                        androidx.lifecycle.LifecycleRegistry.createUnsafe(this).apply {
-                            currentState = androidx.lifecycle.Lifecycle.State.STARTED
+                object : LifecycleOwner {
+                    override val lifecycle: Lifecycle =
+                        LifecycleRegistry.createUnsafe(this).apply {
+                            currentState = Lifecycle.State.STARTED
                         }
                 }
             }
             CompositionLocalProvider(
-                androidx.lifecycle.compose.LocalLifecycleOwner provides testLifecycleOwner,
-                com.iky.dsmgr.core.ui.theme.LocalPollingPaused provides pollingPaused,
+                LocalLifecycleOwner provides testLifecycleOwner,
+                LocalPollingPaused provides pollingPaused,
                 LocalStrings provides StringsZhHans,
                 LocalIsCompactScreen provides isCompact,
                 LocalFloatingBarBottomPadding provides if (isCompact) 24.dp else 16.dp,
@@ -402,7 +408,7 @@ private object DesktopMockData {
             intArrayOf(0xFF2193B0.toInt(), 0xFF6DD5ED.toInt()),
         )
         val colors = palettes[(unitId % palettes.size).toInt().coerceAtLeast(0)]
-        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(200, 200)
+        val surface = SkiaSurface.makeRasterN32Premul(200, 200)
         val canvas = surface.canvas
         val paint = Paint().apply {
             shader = Shader.makeLinearGradient(0f, 0f, 200f, 200f, colors)

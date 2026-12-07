@@ -1,5 +1,6 @@
 package com.iky.dsmgr.core.security
 
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
@@ -114,8 +115,8 @@ private class IosKeychainKeyValueStore : KeyValueStore {
     }
 
     private fun createBaseQuery(
-        serviceRef: kotlinx.cinterop.COpaquePointer?,
-        accountRef: kotlinx.cinterop.COpaquePointer?,
+        serviceRef: COpaquePointer?,
+        accountRef: COpaquePointer?,
     ): CFMutableDictionaryRef {
         val dict = CFDictionaryCreateMutable(
             null,

@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -2477,7 +2478,7 @@ private fun PhotosTabPeekPlaceholder(
     photosRepository: PhotosRepository,
     cacheNamespace: String,
     imageLoader: ImageLoader,
-    bottomDockPadding: androidx.compose.ui.unit.Dp,
+    bottomDockPadding: Dp,
     s: DsmgrStrings,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {

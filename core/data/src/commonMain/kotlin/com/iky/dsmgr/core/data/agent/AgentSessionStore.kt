@@ -20,6 +20,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 
 @Serializable
@@ -645,11 +646,11 @@ internal class AgentSessionStore(
             val lastRole = (reconciledHistory.lastOrNull()?.get("role") as? JsonPrimitive)?.contentOrNull
             if (lastRole == "tool") {
                 reconciledHistory.add(
-                    kotlinx.serialization.json.buildJsonObject {
-                        put("role", kotlinx.serialization.json.JsonPrimitive("assistant"))
+                    buildJsonObject {
+                        put("role", JsonPrimitive("assistant"))
                         put(
                             "content",
-                            kotlinx.serialization.json.JsonPrimitive(
+                            JsonPrimitive(
                                 "[Response interrupted after tool execution before final reply]",
                             ),
                         )
@@ -671,9 +672,9 @@ internal class AgentSessionStore(
                             "[Response interrupted before completion]"
                         }
                         reconciledHistory.add(
-                            kotlinx.serialization.json.buildJsonObject {
-                                put("role", kotlinx.serialization.json.JsonPrimitive("assistant"))
-                                put("content", kotlinx.serialization.json.JsonPrimitive(closingText))
+                            buildJsonObject {
+                                put("role", JsonPrimitive("assistant"))
+                                put("content", JsonPrimitive(closingText))
                             },
                         )
                     }

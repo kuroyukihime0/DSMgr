@@ -1,8 +1,10 @@
 package com.iky.dsmgr.core.api
 
 import com.iky.dsmgr.core.model.ApiDescriptor
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
+import com.iky.dsmgr.core.model.SharedLink
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -149,11 +151,11 @@ class FileStationApiTest {
 
         val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
 
-        val links = assertIs<DsmResult.Success<List<com.iky.dsmgr.core.model.SharedLink>>>(api.listSharingLinks()).data
+        val links = assertIs<DsmResult.Success<List<SharedLink>>>(api.listSharingLinks()).data
         assertEquals(1, links.size)
         assertEquals("https://nas.local/sharing/abc", links.first().url)
 
-        val created = assertIs<DsmResult.Success<com.iky.dsmgr.core.model.SharedLink>>(api.createSharingLink("/docker/compose.yaml")).data
+        val created = assertIs<DsmResult.Success<SharedLink>>(api.createSharingLink("/docker/compose.yaml")).data
         assertEquals("lnk1", created.id)
         assertIs<DsmResult.Success<Unit>>(api.deleteSharingLink("lnk1"))
 
@@ -175,7 +177,7 @@ class FileStationApiTest {
         val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
 
         val result = assertIs<DsmResult.Failure>(api.downloadBytes("/docker/secret.txt"))
-        val err = assertIs<com.iky.dsmgr.core.model.DsmError.SessionExpired>(result.error)
+        val err = assertIs<DsmError.SessionExpired>(result.error)
         assertEquals(119, err.code)
     }
 
