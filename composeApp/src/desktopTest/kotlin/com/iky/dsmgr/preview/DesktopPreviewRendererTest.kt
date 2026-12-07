@@ -19,12 +19,16 @@ import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.ContainerRepository
 import com.iky.dsmgr.core.data.ControlPanelRepository
 import com.iky.dsmgr.core.data.DashboardRepository
+import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
+import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.UpdateRepository
+import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.data.agent.DsmAgentService
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
@@ -41,16 +45,20 @@ import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.AuthSession
 import com.iky.dsmgr.core.model.ConnectedUser
 import com.iky.dsmgr.core.model.DashboardSnapshot
+import com.iky.dsmgr.core.model.DiskDriveInfo
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmCapabilities
+import com.iky.dsmgr.core.model.DsmNotification
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmSystemInfo
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
+import com.iky.dsmgr.core.model.InstalledPackage
 import com.iky.dsmgr.core.model.LoginRequest
 import com.iky.dsmgr.core.model.NasProfile
 import com.iky.dsmgr.core.model.PhotoAlbum
@@ -62,8 +70,10 @@ import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import com.iky.dsmgr.core.model.SsdCacheInfo
 import com.iky.dsmgr.core.model.SshSettings
 import com.iky.dsmgr.core.model.SslPolicy
+import com.iky.dsmgr.core.model.StorageOverviewSnapshot
 import com.iky.dsmgr.core.model.StoragePoolInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
 import com.iky.dsmgr.core.model.SystemUtilization
@@ -72,6 +82,7 @@ import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.TransferTask
 import com.iky.dsmgr.core.model.UpdateCheckResult
 import com.iky.dsmgr.core.model.UpdateInstallState
+import com.iky.dsmgr.core.model.VmmGuest
 import com.iky.dsmgr.core.ui.components.FullScreenOverlayState
 import com.iky.dsmgr.core.ui.components.LocalFullScreenOverlay
 import com.iky.dsmgr.core.ui.i18n.LocalStrings
@@ -84,10 +95,14 @@ import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.ContainerTerminalOverlay
 import com.iky.dsmgr.feature.docker.DockerScreen
+import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
+import com.iky.dsmgr.feature.packages.PackagesScreen
 import com.iky.dsmgr.feature.photos.PhotoFullScreenPreview
 import com.iky.dsmgr.feature.photos.PhotosScreen
 import com.iky.dsmgr.feature.settings.SettingsScreen
+import com.iky.dsmgr.feature.storage.StorageScreen
+import com.iky.dsmgr.feature.vmm.VmmScreen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -122,6 +137,7 @@ class DesktopPreviewRendererTest {
                 onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
+                controlPanelRepository = remember { MockControlPanelRepo() },
             )
         }
         renderPng(File(outDir, "03_dashboard_dark.png"), 390, 844, darkTheme = true, isCompact = true) {
@@ -130,6 +146,7 @@ class DesktopPreviewRendererTest {
                 onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
+                controlPanelRepository = remember { MockControlPanelRepo() },
             )
         }
         renderPng(File(outDir, "04_dashboard_desktop.png"), 1140, 760, darkTheme = false, isCompact = false) {
@@ -138,6 +155,7 @@ class DesktopPreviewRendererTest {
                 onOpenAiAssistant = {},
                 authRepository = remember { MockAuthRepo() },
                 dashboardRepository = remember { MockDashboardRepo() },
+                controlPanelRepository = remember { MockControlPanelRepo() },
             )
         }
         renderPng(File(outDir, "05_files.png"), 390, 844, darkTheme = false, isCompact = true) {
@@ -176,6 +194,7 @@ class DesktopPreviewRendererTest {
                 dashboardRepository = remember { MockDashboardRepo() },
                 preferencesRepository = remember { MockPrefsRepo() },
                 updateRepository = remember { MockUpdateRepo() },
+                photosRepository = remember { MockPhotosRepo() },
             )
         }
         renderPng(File(outDir, "11_photo_detail.png"), 390, 844, darkTheme = true, isCompact = true, settleFrames = 10, sleepMs = 50L) {
@@ -201,6 +220,27 @@ class DesktopPreviewRendererTest {
                 preferencesRepository = remember { MockPrefsRepo() },
             )
         }
+        renderPng(File(outDir, "14_storage.png"), 390, 844, darkTheme = false, isCompact = true) {
+            StorageScreen(
+                onAskAi = {},
+                storageRepository = remember { MockStorageRepo() },
+            )
+        }
+        renderPng(File(outDir, "15_packages.png"), 390, 844, darkTheme = false, isCompact = true) {
+            PackagesScreen(
+                packageRepository = remember { MockPackageRepo() },
+            )
+        }
+        renderPng(File(outDir, "16_downloads.png"), 390, 844, darkTheme = false, isCompact = true, pollingPaused = false) {
+            DownloadStationScreen(
+                repository = remember { MockDownloadRepo() },
+            )
+        }
+        renderPng(File(outDir, "17_vmm.png"), 390, 844, darkTheme = false, isCompact = true) {
+            VmmScreen(
+                vmmRepository = remember { MockVmmRepo() },
+            )
+        }
     }
 
     private fun renderPng(
@@ -211,6 +251,7 @@ class DesktopPreviewRendererTest {
         isCompact: Boolean,
         settleFrames: Int = 4,
         sleepMs: Long = 20L,
+        pollingPaused: Boolean = true,
         content: @Composable () -> Unit,
     ) {
         val density = 2f
@@ -224,14 +265,14 @@ class DesktopPreviewRendererTest {
             val testLifecycleOwner = remember {
                 object : androidx.lifecycle.LifecycleOwner {
                     override val lifecycle: androidx.lifecycle.Lifecycle =
-                        androidx.lifecycle.LifecycleRegistry(this).apply {
+                        androidx.lifecycle.LifecycleRegistry.createUnsafe(this).apply {
                             currentState = androidx.lifecycle.Lifecycle.State.STARTED
                         }
                 }
             }
             CompositionLocalProvider(
                 androidx.lifecycle.compose.LocalLifecycleOwner provides testLifecycleOwner,
-                com.iky.dsmgr.core.ui.theme.LocalPollingPaused provides true,
+                com.iky.dsmgr.core.ui.theme.LocalPollingPaused provides pollingPaused,
                 LocalStrings provides StringsZhHans,
                 LocalIsCompactScreen provides isCompact,
                 LocalFloatingBarBottomPadding provides if (isCompact) 24.dp else 16.dp,
@@ -271,7 +312,7 @@ private object DesktopMockData {
         useHttps = true,
         sslPolicy = SslPolicy.TRUST_ALL,
         username = "admin",
-        dsmVersion = "DSM 7.2.2-72806 Update 3",
+        dsmVersion = "DSM 7.3.1-72806 Update 2",
         model = "DS923+",
     )
     val studioNas = NasProfile(
@@ -282,13 +323,13 @@ private object DesktopMockData {
         useHttps = true,
         sslPolicy = SslPolicy.TOFU_PINNING,
         username = "ops",
-        dsmVersion = "DSM 7.2.2",
+        dsmVersion = "DSM 7.3.1",
         model = "DS1621+",
         quickConnectId = "studio-nas",
     )
     val systemInfo = DsmSystemInfo(
         model = "DS923+",
-        versionString = "DSM 7.2.2-72806 Update 3",
+        versionString = "DSM 7.3.1-72806 Update 2",
         ramMb = 16384L,
         temperature = 41,
         temperatureWarn = false,
@@ -337,18 +378,18 @@ private object DesktopMockData {
         ),
     )
     val photoItems = listOf(
-        PhotoItem(1001, "IMG_20261201_Sunset.jpg", "photo", 4_320_000L, 1764580000L, 4032, 3024, 1001, "k1"),
-        PhotoItem(1002, "IMG_20261128_Kyoto.jpg", "photo", 5_180_000L, 1764320000L, 4032, 3024, 1002, "k2"),
-        PhotoItem(1003, "VID_20261124_Drone.mp4", "video", 84_500_000L, 1764000000L, 3840, 2160, 1003, "k3"),
-        PhotoItem(1004, "IMG_20261119_Coffee.jpg", "photo", 3_210_000L, 1763500000L, 3024, 4032, 1004, "k4"),
-        PhotoItem(1005, "IMG_20261115_Harbor.jpg", "photo", 4_890_000L, 1763200000L, 4032, 3024, 1005, "k5"),
-        PhotoItem(1006, "IMG_20261111_Snow.jpg", "photo", 6_120_000L, 1762800000L, 4032, 3024, 1006, "k6"),
-        PhotoItem(1007, "IMG_20261108_Night.jpg", "photo", 4_050_000L, 1762500000L, 4032, 3024, 1007, "k7"),
-        PhotoItem(1008, "IMG_20261102_Forest.jpg", "photo", 5_440_000L, 1762000000L, 4032, 3024, 1008, "k8"),
-        PhotoItem(1009, "VID_20261029_Coast.mov", "video", 62_100_000L, 1761700000L, 3840, 2160, 1009, "k9"),
-        PhotoItem(1010, "IMG_20261021_Alps.jpg", "photo", 4_770_000L, 1761000000L, 4032, 3024, 1010, "k10"),
-        PhotoItem(1011, "IMG_20261015_Lake.jpg", "photo", 5_010_000L, 1760500000L, 4032, 3024, 1011, "k11"),
-        PhotoItem(1012, "IMG_20261010_City.jpg", "photo", 3_880_000L, 1760000000L, 4032, 3024, 1012, "k12"),
+        PhotoItem(1001, "IMG_20261205_Sunset.jpg", "photo", 4_320_000L, 1796428800L, 4032, 3024, 1001, "k1"),
+        PhotoItem(1002, "IMG_20261202_Kyoto.jpg", "photo", 5_180_000L, 1796169600L, 4032, 3024, 1002, "k2"),
+        PhotoItem(1003, "VID_20261201_Drone.mp4", "video", 84_500_000L, 1796083200L, 3840, 2160, 1003, "k3"),
+        PhotoItem(1004, "IMG_20261124_Coffee.jpg", "photo", 3_210_000L, 1795478400L, 3024, 4032, 1004, "k4"),
+        PhotoItem(1005, "IMG_20261119_Harbor.jpg", "photo", 4_890_000L, 1795046400L, 4032, 3024, 1005, "k5"),
+        PhotoItem(1006, "IMG_20261115_Snow.jpg", "photo", 6_120_000L, 1794700800L, 4032, 3024, 1006, "k6"),
+        PhotoItem(1007, "IMG_20261108_Night.jpg", "photo", 4_050_000L, 1794096000L, 4032, 3024, 1007, "k7"),
+        PhotoItem(1008, "IMG_20261029_Forest.jpg", "photo", 5_440_000L, 1793232000L, 4032, 3024, 1008, "k8"),
+        PhotoItem(1009, "VID_20261021_Coast.mov", "video", 62_100_000L, 1792540800L, 3840, 2160, 1009, "k9"),
+        PhotoItem(1010, "IMG_20261015_Alps.jpg", "photo", 4_770_000L, 1792022400L, 4032, 3024, 1010, "k10"),
+        PhotoItem(1011, "IMG_20260918_Lake.jpg", "photo", 5_010_000L, 1789689600L, 4032, 3024, 1011, "k11"),
+        PhotoItem(1012, "IMG_20260910_City.jpg", "photo", 3_880_000L, 1788998400L, 4032, 3024, 1012, "k12"),
     )
 
     fun skiaGradientPng(unitId: Long): ByteArray {
@@ -509,6 +550,12 @@ private class MockControlPanelRepo : ControlPanelRepository {
     override suspend fun listUsers() = DsmResult.Success(listOf(DsmUserInfo("admin", "系统管理员", "admin@home.local", "normal")))
     override suspend fun getSshSettings() = DsmResult.Success(SshSettings(true, 2222, false))
     override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
+    override suspend fun listNotifications() = DsmResult.Success(
+        listOf(
+            DsmNotification("n1", "存储空间健康报告", "存储空间 1 月度 S.M.A.R.T. 检测完成，所有硬盘状态正常。", 1796515200L, "info"),
+            DsmNotification("n2", "套件更新可用", "Container Manager 与 Synology Photos 有新版本可供更新。", 1796480000L, "warning"),
+        ),
+    )
 }
 
 private class MockPrefsRepo : PreferencesRepository {
@@ -539,7 +586,7 @@ private class MockPrefsRepo : PreferencesRepository {
 }
 
 private class MockUpdateRepo : UpdateRepository {
-    override val currentVersion = "1.3.0"
+    override val currentVersion = "1.6.0"
     override val supportsInAppInstall = true
     override val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     override val installState = MutableStateFlow<UpdateInstallState>(UpdateInstallState.Idle)
@@ -636,4 +683,180 @@ private class MockAgentService : DsmAgentService {
     override fun compactConversation() = Unit
     override suspend fun searchSessions(query: String) = sessions.value
     override suspend fun testConnection(config: AiProviderConfig) = Result.success("OK")
+}
+
+private class MockStorageRepo : StorageRepository {
+    override suspend fun loadOverview() = DsmResult.Success(
+        StorageOverviewSnapshot(
+            volumes = DesktopMockData.dashboardSnapshot.volumes,
+            pools = DesktopMockData.dashboardSnapshot.pools,
+            disks = listOf(
+                DiskDriveInfo(
+                    id = "sata1",
+                    name = "硬盘 1",
+                    model = "ST16000NM001G-2KK103",
+                    vendor = "Seagate",
+                    serial = "ZL28K9A1",
+                    diskType = "SATA",
+                    sizeBytes = 16_000_000_000_000L,
+                    temperature = 36,
+                    status = "normal",
+                    smartStatus = "normal",
+                    badSectorCount = 0,
+                    powerOnHours = 8420,
+                    isSsd = false,
+                ),
+                DiskDriveInfo(
+                    id = "sata2",
+                    name = "硬盘 2",
+                    model = "ST16000NM001G-2KK103",
+                    vendor = "Seagate",
+                    serial = "ZL28K9B2",
+                    diskType = "SATA",
+                    sizeBytes = 16_000_000_000_000L,
+                    temperature = 38,
+                    status = "normal",
+                    smartStatus = "normal",
+                    badSectorCount = 0,
+                    powerOnHours = 8420,
+                    isSsd = false,
+                ),
+                DiskDriveInfo(
+                    id = "nvme0n1",
+                    name = "M.2 硬盘 1",
+                    model = "SNV3410-800G",
+                    vendor = "Synology",
+                    serial = "2410SNV8001",
+                    diskType = "NVMe",
+                    sizeBytes = 800_000_000_000L,
+                    temperature = 42,
+                    status = "normal",
+                    smartStatus = "normal",
+                    remainLifePercent = 96,
+                    badSectorCount = 0,
+                    powerOnHours = 4120,
+                    isSsd = true,
+                ),
+            ),
+            ssdCaches = listOf(
+                SsdCacheInfo(
+                    id = "ssdcache_1",
+                    status = "normal",
+                    raidType = "RAID 1",
+                    mode = "read_write",
+                    totalBytes = 800_000_000_000L,
+                    usedBytes = 294_000_000_000L,
+                ),
+            ),
+        ),
+    )
+}
+
+private class MockPackageRepo : PackageRepository {
+    override suspend fun listInstalled() = DsmResult.Success(
+        listOf(
+            InstalledPackage(
+                id = "ContainerManager",
+                name = "Container Manager",
+                version = "24.0.2-1535",
+                status = "running",
+                isRunning = true,
+                description = "轻量级虚拟化与 Docker Compose 管理",
+                availableUpdateVersion = "24.0.5-1560",
+            ),
+            InstalledPackage(
+                id = "SynologyPhotos",
+                name = "Synology Photos",
+                version = "1.7.0-0795",
+                status = "running",
+                isRunning = true,
+                description = "智能照片管理与人脸/地点识别",
+                availableUpdateVersion = "1.8.0-0812",
+            ),
+            InstalledPackage(
+                id = "HyperBackup",
+                name = "Hyper Backup",
+                version = "4.1.2-4039",
+                status = "running",
+                isRunning = true,
+                description = "多版本加密异地与云端备份",
+            ),
+            InstalledPackage(
+                id = "DownloadStation",
+                name = "Download Station",
+                version = "4.0.1-4711",
+                status = "running",
+                isRunning = true,
+                description = "BT / PT / HTTP 离线下载服务",
+            ),
+            InstalledPackage(
+                id = "Virtualization",
+                name = "Virtual Machine Manager",
+                version = "2.7.0-12198",
+                status = "stopped",
+                isRunning = false,
+                description = "轻量级虚拟机与快照管理",
+            ),
+        ),
+    )
+    override suspend fun start(packageId: String) = DsmResult.Success(Unit)
+    override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
+    override suspend fun upgrade(packageId: String, downloadUrl: String?) = DsmResult.Success(Unit)
+}
+
+private class MockDownloadRepo : DownloadStationRepository {
+    override suspend fun listTasks() = DsmResult.Success(
+        listOf(
+            DownloadTask(
+                id = "dl_1",
+                title = "Ubuntu-24.04.2-live-server-amd64.iso",
+                type = "bt",
+                status = "downloading",
+                totalBytes = 2_760_000_000L,
+                downloadedBytes = 1_890_000_000L,
+                downloadSpeedBytesPerSec = 38_400_000L,
+                uploadSpeedBytesPerSec = 4_200_000L,
+                destination = "downloads/iso",
+            ),
+            DownloadTask(
+                id = "dl_2",
+                title = "Planet.Earth.III.2160p.UHD.BluRay.REMUX.mkv",
+                type = "bt",
+                status = "paused",
+                totalBytes = 42_500_000_000L,
+                downloadedBytes = 18_700_000_000L,
+                downloadSpeedBytesPerSec = 0L,
+                uploadSpeedBytesPerSec = 0L,
+                destination = "video/documentary",
+            ),
+            DownloadTask(
+                id = "dl_3",
+                title = "DSM_DS923+_72806.pat",
+                type = "https",
+                status = "finished",
+                totalBytes = 382_000_000L,
+                downloadedBytes = 382_000_000L,
+                downloadSpeedBytesPerSec = 0L,
+                uploadSpeedBytesPerSec = 0L,
+                destination = "downloads/firmware",
+            ),
+        ),
+    )
+    override suspend fun createTask(uri: String, destination: String?) = DsmResult.Success(Unit)
+    override suspend fun pause(taskId: String) = DsmResult.Success(Unit)
+    override suspend fun resume(taskId: String) = DsmResult.Success(Unit)
+    override suspend fun delete(taskId: String) = DsmResult.Success(Unit)
+}
+
+private class MockVmmRepo : VmmRepository {
+    override suspend fun listGuests() = DsmResult.Success(
+        listOf(
+            VmmGuest("vm_1", "HomeAssistant-OS", "running", true, vcpuCount = 2, vramMb = 4096L, description = "全屋智能中枢 · Zigbee2MQTT"),
+            VmmGuest("vm_2", "Ubuntu-Dev-Runner", "running", true, vcpuCount = 4, vramMb = 8192L, description = "CI/CD 构建与内网服务节点"),
+            VmmGuest("vm_3", "Windows-11-Sandbox", "shutdown", false, vcpuCount = 4, vramMb = 8192L, description = "临时远程办公测试环境"),
+        ),
+    )
+    override suspend fun powerOn(guestId: String) = DsmResult.Success(Unit)
+    override suspend fun shutdown(guestId: String) = DsmResult.Success(Unit)
+    override suspend fun forcePowerOff(guestId: String) = DsmResult.Success(Unit)
 }

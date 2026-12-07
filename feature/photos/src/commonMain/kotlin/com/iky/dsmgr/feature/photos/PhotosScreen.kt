@@ -818,33 +818,14 @@ fun PhotosScreen(
 
             val displayTab = PhotosTab.entries.getOrElse(photosPagerState.currentPage) { activeTab }
 
-            // Single compact top control row: [Personal | Shared | Albums] + [Folders toggle] + [Refresh]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DsmgrSegmentedControl(
-                    options = PhotosTab.entries,
-                    selected = displayTab,
-                    onSelect = { switchTab(it) },
-                    label = { tab ->
-                        when (tab) {
-                            PhotosTab.PERSONAL -> s.photosTabPersonal
-                            PhotosTab.SHARED -> s.photosTabShared
-                            PhotosTab.ALBUMS -> s.photosTabAlbums
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-
+            val photosActionButtons: @Composable () -> Unit = {
                 if (displayTab != PhotosTab.ALBUMS) {
                     val inFolders = viewMode == PhotosViewMode.FOLDERS
                     Surface(
                         onClick = toggleViewMode,
                         shape = CircleShape,
                         color = if (inFolders) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -865,7 +846,7 @@ fun PhotosScreen(
                         },
                         shape = CircleShape,
                         color = palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -919,7 +900,7 @@ fun PhotosScreen(
                         enabled = uploadProgress == null && !isPickingUpload,
                         shape = CircleShape,
                         color = palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (uploadProgress != null) {
@@ -945,7 +926,7 @@ fun PhotosScreen(
                         },
                         shape = CircleShape,
                         color = if (showSearchBar) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -963,7 +944,7 @@ fun PhotosScreen(
                         },
                         shape = CircleShape,
                         color = if (selectionMode) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -975,8 +956,31 @@ fun PhotosScreen(
                         }
                     }
                 }
+            }
 
-                if (isCompact) {
+            // Top control row: on wide screens keep inline; on compact phones avoid squeezing tab labels
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DsmgrSegmentedControl(
+                    options = PhotosTab.entries,
+                    selected = displayTab,
+                    onSelect = { switchTab(it) },
+                    label = { tab ->
+                        when (tab) {
+                            PhotosTab.PERSONAL -> s.photosTabPersonal
+                            PhotosTab.SHARED -> s.photosTabShared
+                            PhotosTab.ALBUMS -> s.photosTabAlbums
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+
+                if (!isCompact) {
+                    photosActionButtons()
+                } else {
                     Surface(
                         onClick = { scope.launch { loadInitial(clearExisting = false) } },
                         enabled = !isLoading,
@@ -997,6 +1001,24 @@ fun PhotosScreen(
                             }
                         }
                     }
+                }
+            }
+
+            if (isCompact) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                    photosActionButtons()
                 }
             }
 
@@ -1333,7 +1355,9 @@ fun PhotosScreen(
                             )
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            PhotoTotalCountStrip(label = countLabel)
+                            if (!isCompact) {
+                                PhotoTotalCountStrip(label = countLabel)
+                            }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 LazyVerticalGrid(
                                     state = allPhotosGridState,
