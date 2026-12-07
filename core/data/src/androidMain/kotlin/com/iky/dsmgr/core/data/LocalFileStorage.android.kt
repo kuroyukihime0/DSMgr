@@ -43,8 +43,8 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
     if (!dir.exists() && !dir.mkdirs()) {
         error("Failed to create download directory: ${dir.absolutePath}")
     }
-    val target = File(dir, safeName)
-    return DirectFileSink(target, FileOutputStream(target))
+    val tempFile = File.createTempFile("dsmgr_dl_", ".part", dir)
+    return DirectFileSink(dir, safeName, tempFile, FileOutputStream(tempFile))
 }
 
 private class MediaStoreFileSink(
@@ -80,7 +80,9 @@ private class MediaStoreFileSink(
 }
 
 private class DirectFileSink(
-    private val target: File,
+    private val dir: File,
+    private val safeName: String,
+    private val tempFile: File,
     private val out: OutputStream,
 ) : DownloadedFileSink {
     override fun write(buffer: ByteArray, length: Int) {
@@ -90,12 +92,27 @@ private class DirectFileSink(
     override fun commit(): String {
         out.flush()
         out.close()
+        var target = File(dir, safeName)
+        if (target.exists()) {
+            val dot = safeName.lastIndexOf('.')
+            val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+            val ext = if (dot > 0) safeName.substring(dot) else ""
+            var idx = 1
+            while (target.exists() && idx < 10_000) {
+                target = File(dir, "$stem ($idx)$ext")
+                idx++
+            }
+        }
+        if (!tempFile.renameTo(target)) {
+            tempFile.copyTo(target, overwrite = true)
+            tempFile.delete()
+        }
         return target.absolutePath
     }
 
     override fun abort() {
         runCatching { out.close() }
-        runCatching { target.delete() }
+        runCatching { tempFile.delete() }
     }
 }
 

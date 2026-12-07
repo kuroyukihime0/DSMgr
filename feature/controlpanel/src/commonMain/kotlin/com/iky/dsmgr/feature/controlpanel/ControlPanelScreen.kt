@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -28,6 +31,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,9 +82,12 @@ fun ControlPanelScreen(
     var selectedTabName by rememberSaveable { mutableStateOf(ControlPanelTab.TASKS.name) }
     val selectedTab = runCatching { ControlPanelTab.valueOf(selectedTabName) }.getOrDefault(ControlPanelTab.TASKS)
     var isLoading by remember { mutableStateOf(false) }
+    var loadingTab by remember { mutableStateOf<ControlPanelTab?>(null) }
+    var loadedTabs by remember { mutableStateOf<Set<ControlPanelTab>>(emptySet()) }
     var busyTaskIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var pendingRunTask by remember { mutableStateOf<ScheduledTask?>(null) }
     var isSavingSsh by remember { mutableStateOf(false) }
-    var tabRequestSeq by remember { mutableStateOf(0) }
+    val tabRequestSeqByTab = remember { mutableMapOf<ControlPanelTab, Int>() }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -92,60 +100,68 @@ fun ControlPanelScreen(
     var sshLoaded by remember { mutableStateOf(false) }
 
     suspend fun loadTab(tab: ControlPanelTab) {
-        val seq = ++tabRequestSeq
+        val seq = (tabRequestSeqByTab[tab] ?: 0) + 1
+        tabRequestSeqByTab[tab] = seq
         isLoading = true
+        loadingTab = tab
         try {
             when (tab) {
                 ControlPanelTab.TASKS -> when (val res = repository.listTasks()) {
-                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                    is DsmResult.Success -> if (seq == tabRequestSeqByTab[tab]) {
                         tasks = res.data
                         errorText = null
                     }
-                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                    is DsmResult.Failure -> if (seq == tabRequestSeqByTab[tab]) {
                         errorText = s.cpLoadTasksFailed(s.errorMessage(res.error))
                         statusMessage = null
                     }
                 }
 
                 ControlPanelTab.SHARES -> when (val res = repository.listSharedFolders()) {
-                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                    is DsmResult.Success -> if (seq == tabRequestSeqByTab[tab]) {
                         shares = res.data
                         errorText = null
                     }
-                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                    is DsmResult.Failure -> if (seq == tabRequestSeqByTab[tab]) {
                         errorText = s.cpLoadSharesFailed(s.errorMessage(res.error))
                         statusMessage = null
                     }
                 }
 
                 ControlPanelTab.USERS -> when (val res = repository.listUsers()) {
-                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                    is DsmResult.Success -> if (seq == tabRequestSeqByTab[tab]) {
                         users = res.data
                         errorText = null
                     }
-                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                    is DsmResult.Failure -> if (seq == tabRequestSeqByTab[tab]) {
                         errorText = s.cpLoadUsersFailed(s.errorMessage(res.error))
                         statusMessage = null
                     }
                 }
 
                 ControlPanelTab.SSH -> when (val res = repository.getSshSettings()) {
-                    is DsmResult.Success -> if (seq == tabRequestSeq) {
+                    is DsmResult.Success -> if (seq == tabRequestSeqByTab[tab]) {
                         sshEnabled = res.data.enabled
                         sshPortText = res.data.port.toString()
                         telnetEnabled = res.data.enableTelnet
                         sshLoaded = true
                         errorText = null
                     }
-                    is DsmResult.Failure -> if (seq == tabRequestSeq) {
+                    is DsmResult.Failure -> if (seq == tabRequestSeqByTab[tab]) {
                         errorText = s.cpLoadSshFailed(s.errorMessage(res.error))
                         statusMessage = null
                     }
                 }
             }
+            if (seq == tabRequestSeqByTab[tab]) {
+                loadedTabs = loadedTabs + tab
+            }
         } finally {
-            if (seq == tabRequestSeq) {
-                isLoading = false
+            if (seq == tabRequestSeqByTab[tab]) {
+                if (loadingTab == tab) {
+                    isLoading = false
+                    loadingTab = null
+                }
             }
         }
     }
@@ -162,7 +178,7 @@ fun ControlPanelScreen(
         actions = {
             Surface(
                 onClick = { scope.launch { loadTab(selectedTab) } },
-                enabled = !isLoading,
+                enabled = !isLoading && !isSavingSsh,
                 shape = CircleShape,
                 color = palette.iconBadgeBg,
                 modifier = Modifier.size(38.dp),
@@ -189,9 +205,25 @@ fun ControlPanelScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val pagerState = rememberPagerState(
+                initialPage = selectedTab.ordinal,
+                pageCount = { ControlPanelTab.entries.size },
+            )
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }.collect { page ->
+                    val tab = ControlPanelTab.entries.getOrNull(page) ?: return@collect
+                    if (selectedTabName != tab.name) selectedTabName = tab.name
+                }
+            }
+            LaunchedEffect(selectedTab) {
+                if (pagerState.currentPage != selectedTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
+                    pagerState.animateScrollToPage(selectedTab.ordinal)
+                }
+            }
+
             DsmgrSegmentedControl(
                 options = ControlPanelTab.entries,
-                selected = selectedTab,
+                selected = ControlPanelTab.entries.getOrElse(pagerState.currentPage) { selectedTab },
                 onSelect = { selectedTabName = it.name },
                 label = { tab ->
                     when (tab) {
@@ -217,11 +249,16 @@ fun ControlPanelScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when (selectedTab) {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { page ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                when (ControlPanelTab.entries[page]) {
                     ControlPanelTab.TASKS -> {
                         when {
-                            isLoading && tasks.isEmpty() -> {
+                            (loadingTab == ControlPanelTab.TASKS || ControlPanelTab.TASKS !in loadedTabs) && tasks.isEmpty() -> {
                                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                             }
 
@@ -298,23 +335,8 @@ fun ControlPanelScreen(
                                                         enabled = !taskBusy,
                                                         shape = RoundedCornerShape(12.dp),
                                                         onClick = {
-                                                            if (task.id in busyTaskIds) return@OutlinedButton
-                                                            scope.launch {
-                                                                busyTaskIds = busyTaskIds + task.id
-                                                                try {
-                                                                    when (val res = repository.runTask(task.id)) {
-                                                                        is DsmResult.Success -> {
-                                                                            errorText = null
-                                                                            statusMessage = s.cpTaskRunTriggered(task.name)
-                                                                        }
-                                                                        is DsmResult.Failure -> {
-                                                                            statusMessage = null
-                                                                            errorText = s.cpTaskRunFailed(s.errorMessage(res.error))
-                                                                        }
-                                                                    }
-                                                                } finally {
-                                                                    busyTaskIds = busyTaskIds - task.id
-                                                                }
+                                                            if (task.id !in busyTaskIds) {
+                                                                pendingRunTask = task
                                                             }
                                                         },
                                                     ) {
@@ -338,7 +360,7 @@ fun ControlPanelScreen(
 
                     ControlPanelTab.SHARES -> {
                         when {
-                            isLoading && shares.isEmpty() -> {
+                            (loadingTab == ControlPanelTab.SHARES || ControlPanelTab.SHARES !in loadedTabs) && shares.isEmpty() -> {
                                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                             }
 
@@ -401,7 +423,7 @@ fun ControlPanelScreen(
 
                     ControlPanelTab.USERS -> {
                         when {
-                            isLoading && users.isEmpty() -> {
+                            (loadingTab == ControlPanelTab.USERS || ControlPanelTab.USERS !in loadedTabs) && users.isEmpty() -> {
                                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                             }
 
@@ -458,6 +480,9 @@ fun ControlPanelScreen(
                     }
 
                     ControlPanelTab.SSH -> {
+                        if ((loadingTab == ControlPanelTab.SSH || ControlPanelTab.SSH !in loadedTabs) && !sshLoaded) {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        } else {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -535,10 +560,52 @@ fun ControlPanelScreen(
                             }
                             Spacer(modifier = Modifier.height(bottomDockPadding))
                         }
+                        }
                     }
+                }
                 }
             }
         }
+    }
+
+    pendingRunTask?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRunTask = null },
+            title = { Text(s.cpTaskRunNow) },
+            text = { Text("${s.cpTaskRunNow}: ${target.name}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRunTask = null
+                        if (target.id in busyTaskIds) return@TextButton
+                        scope.launch {
+                            busyTaskIds = busyTaskIds + target.id
+                            try {
+                                when (val res = repository.runTask(target.id)) {
+                                    is DsmResult.Success -> {
+                                        errorText = null
+                                        statusMessage = s.cpTaskRunTriggered(target.name)
+                                    }
+                                    is DsmResult.Failure -> {
+                                        statusMessage = null
+                                        errorText = s.cpTaskRunFailed(s.errorMessage(res.error))
+                                    }
+                                }
+                            } finally {
+                                busyTaskIds = busyTaskIds - target.id
+                            }
+                        }
+                    },
+                ) {
+                    Text(s.commonConfirm)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRunTask = null }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 }
 

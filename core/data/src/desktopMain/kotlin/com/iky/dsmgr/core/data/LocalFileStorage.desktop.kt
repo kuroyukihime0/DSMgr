@@ -16,8 +16,8 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
     if (!dir.exists() && !dir.mkdirs()) {
         error("Failed to create download directory: ${dir.absolutePath}")
     }
-    val target = File(dir, safeName)
-    val out = FileOutputStream(target)
+    val tempFile = File.createTempFile("dsmgr_dl_", ".part", dir)
+    val out = FileOutputStream(tempFile)
     return object : DownloadedFileSink {
         override fun write(buffer: ByteArray, length: Int) {
             out.write(buffer, 0, length)
@@ -26,14 +26,34 @@ actual fun openDownloadedFileSink(fileName: String): DownloadedFileSink {
         override fun commit(): String {
             out.flush()
             out.close()
+            val target = resolveUniqueFile(dir, safeName)
+            try {
+                Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
             return target.absolutePath
         }
 
         override fun abort() {
             runCatching { out.close() }
-            runCatching { target.delete() }
+            runCatching { tempFile.delete() }
         }
     }
+}
+
+private fun resolveUniqueFile(dir: File, safeName: String): File {
+    var candidate = File(dir, safeName)
+    if (!candidate.exists()) return candidate
+    val dot = safeName.lastIndexOf('.')
+    val stem = if (dot > 0) safeName.substring(0, dot) else safeName
+    val ext = if (dot > 0) safeName.substring(dot) else ""
+    var idx = 1
+    while (candidate.exists() && idx < 10_000) {
+        candidate = File(dir, "$stem ($idx)$ext")
+        idx++
+    }
+    return candidate
 }
 
 private fun resolveDesktopPrivateFile(relativePath: String): File {

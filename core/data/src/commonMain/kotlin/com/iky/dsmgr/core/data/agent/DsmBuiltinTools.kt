@@ -493,6 +493,7 @@ private class ExecContainerShellTool(
             ) ?: return@coroutineScope DsmToolResult.error("Not connected to Synology NAS.")
 
             val outputMutex = Mutex()
+            val maxCaptureChars = 256 * 1024
             val outputBuilder = StringBuilder()
             val completionDeferred = CompletableDeferred<Int?>()
 
@@ -501,8 +502,22 @@ private class ExecContainerShellTool(
                     session.outputChunks.collect { chunk ->
                         val cleaned = AnsiEscapeRegex.replace(chunk, "").replace("\r", "")
                         val matchCode = outputMutex.withLock {
-                            outputBuilder.append(cleaned)
-                            val match = sentinelRegex.find(outputBuilder)
+                            val prevLen = outputBuilder.length
+                            if (prevLen < maxCaptureChars) {
+                                val remaining = maxCaptureChars - prevLen
+                                if (cleaned.length <= remaining) {
+                                    outputBuilder.append(cleaned)
+                                } else {
+                                    outputBuilder.append(cleaned, 0, remaining)
+                                }
+                            } else {
+                                // Keep tail window so sentinel can still be detected even after cap
+                                val dropCount = cleaned.length.coerceAtMost(outputBuilder.length)
+                                if (dropCount > 0) outputBuilder.deleteRange(0, dropCount)
+                                outputBuilder.append(cleaned.takeLast(maxCaptureChars))
+                            }
+                            val scanStart = (outputBuilder.length - cleaned.length - 128).coerceAtLeast(0)
+                            val match = sentinelRegex.find(outputBuilder, startIndex = scanStart)
                             match?.groupValues?.getOrNull(2)?.toIntOrNull()
                         }
                         if (matchCode != null && !completionDeferred.isCompleted) {

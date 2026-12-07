@@ -223,6 +223,7 @@ class PhotosApiTest {
                           {
                             "id": 42,
                             "filename": "IMG_0042.HEIC",
+                            "folder_id": 15,
                             "type": "photo",
                             "filesize": 3145728,
                             "time": 1711958400,
@@ -249,6 +250,11 @@ class PhotosApiTest {
                     HttpStatusCode.OK,
                     headers,
                 )
+                form["api"] == "SYNO.Foto.Browse.Folder" && form["method"] == "get" && form["id"] == "15" -> respond(
+                    """{"success": true, "data": {"folder": {"id": 15, "name": "/2026/Tokyo"}}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
                 form["method"] == "delete" -> {
                     deletedCalls += (form["api"].orEmpty() to form["id"].orEmpty())
                     respond("""{"success": true}""", HttpStatusCode.OK, headers)
@@ -262,6 +268,7 @@ class PhotosApiTest {
         val sharedItem = PhotoItem(id = 99L, filename = "team.jpg", type = "photo", space = PhotoSpace.SHARED)
 
         val detail = assertIs<DsmResult.Success<PhotoDetailInfo>>(api.getItemDetail(personalItem)).data
+        assertEquals("/Photos/2026/Tokyo/IMG_0042.HEIC", detail.filePath)
         assertEquals("iPhone 15 Pro", detail.camera)
         assertEquals("f/1.78", detail.aperture)
         assertEquals("Japan · Tokyo · Shibuya", detail.address)

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -31,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,7 +70,8 @@ fun PackagesScreen(
     val scope = rememberCoroutineScope()
 
     var packages by remember { mutableStateOf<List<InstalledPackage>>(emptyList()) }
-    var filter by remember { mutableStateOf(PackageFilter.ALL) }
+    var filterName by rememberSaveable { mutableStateOf(PackageFilter.ALL.name) }
+    val filter = runCatching { PackageFilter.valueOf(filterName) }.getOrDefault(PackageFilter.ALL)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var busyPackageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -113,21 +117,6 @@ fun PackagesScreen(
         reload()
     }
 
-    val filtered = remember(packages, filter, searchQuery) {
-        val q = searchQuery.trim()
-        packages.filter { pkg ->
-            val matchFilter = when (filter) {
-                PackageFilter.ALL -> true
-                PackageFilter.RUNNING -> pkg.isRunning
-                PackageFilter.STOPPED -> !pkg.isRunning
-            }
-            val matchQuery = q.isEmpty() ||
-                pkg.name.contains(q, ignoreCase = true) ||
-                pkg.id.contains(q, ignoreCase = true)
-            matchFilter && matchQuery
-        }
-    }
-
     DsmgrOpsScaffold(
         title = s.pkgTitle,
         subtitle = s.pkgSubtitle(packages.size, packages.count { it.isRunning }),
@@ -162,7 +151,24 @@ fun PackagesScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val pagerState = rememberPagerState(
+                initialPage = filter.ordinal,
+                pageCount = { PackageFilter.entries.size },
+            )
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }.collect { page ->
+                    val target = PackageFilter.entries.getOrNull(page) ?: return@collect
+                    if (filterName != target.name) filterName = target.name
+                }
+            }
+            LaunchedEffect(filter) {
+                if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
+                    pagerState.animateScrollToPage(filter.ordinal)
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val displayFilter = PackageFilter.entries.getOrElse(pagerState.currentPage) { filter }
                 PackageFilter.entries.forEach { option ->
                     val label = when (option) {
                         PackageFilter.ALL -> s.commonAll
@@ -170,8 +176,8 @@ fun PackagesScreen(
                         PackageFilter.STOPPED -> s.commonStopped
                     }
                     FilterChip(
-                        selected = filter == option,
-                        onClick = { filter = option },
+                        selected = displayFilter == option,
+                        onClick = { filterName = option.name },
                         label = { Text(label) },
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -192,28 +198,48 @@ fun PackagesScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    isLoading && packages.isEmpty() -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { page ->
+                val pageFilter = PackageFilter.entries[page]
+                val pageFiltered = remember(packages, pageFilter, searchQuery) {
+                    val q = searchQuery.trim()
+                    packages.filter { pkg ->
+                        val matchFilter = when (pageFilter) {
+                            PackageFilter.ALL -> true
+                            PackageFilter.RUNNING -> pkg.isRunning
+                            PackageFilter.STOPPED -> !pkg.isRunning
+                        }
+                        val matchQuery = q.isEmpty() ||
+                            pkg.name.contains(q, ignoreCase = true) ||
+                            pkg.id.contains(q, ignoreCase = true)
+                        matchFilter && matchQuery
                     }
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        isLoading && packages.isEmpty() -> {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
 
-                    filtered.isEmpty() -> {
-                        Text(
-                            text = s.pkgEmpty,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                    }
+                        pageFiltered.isEmpty() -> {
+                            Text(
+                                text = s.pkgEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
 
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = bottomDockPadding),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            itemsIndexed(filtered, key = { idx, it -> "${it.id}_$idx" }) { _, pkg ->
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                itemsIndexed(pageFiltered, key = { idx, it -> "${it.id}_$idx" }) { _, pkg ->
                                 PackageCard(
                                     pkg = pkg,
                                     s = s,
@@ -229,6 +255,7 @@ fun PackagesScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

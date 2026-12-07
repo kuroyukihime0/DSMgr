@@ -405,6 +405,7 @@ object StringsEs : DsmgrStrings {
     override val photosDeleted = "Eliminado"
     override val photosInfoTitle = "Información detallada"
     override val photosInfoFilename = "Archivo"
+    override val photosInfoPath = "Ruta"
     override val photosInfoSpace = "Espacio"
     override val photosInfoTakenTime = "Fecha de captura"
     override val photosInfoResolution = "Resolución"

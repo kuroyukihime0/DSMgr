@@ -402,7 +402,11 @@ internal class AgentSessionStore(
 
                     conn.execSQL("COMMIT;")
                 } catch (t: Throwable) {
-                    runCatching { conn.execSQL("ROLLBACK;") }
+                    val rollbackOk = runCatching { conn.execSQL("ROLLBACK;") }.isSuccess
+                    if (!rollbackOk) {
+                        runCatching { conn.close() }
+                        connection = null
+                    }
                     throw t
                 }
             }

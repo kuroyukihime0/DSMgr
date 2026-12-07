@@ -11,16 +11,21 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,12 +47,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -222,7 +229,11 @@ private fun ThemedRoot(
             }
             Box(modifier = Modifier.fillMaxSize()) {
                 RootRouter()
-                fullScreenOverlayState.content?.invoke()
+                fullScreenOverlayState.entries.forEach { entry ->
+                    key(entry.token) {
+                        entry.overlay()
+                    }
+                }
             }
             availableUpdate?.let { update ->
                 val isSupportedInAppAsset = update.assetName?.let { name ->
@@ -392,7 +403,7 @@ private fun RootRouter(
 ) {
     val activeSession by authRepository.activeSession.collectAsState()
     val sessionToken = activeSession?.let { "${it.profile.id}::${it.sid}" }
-    var allowAutoConnect by remember { mutableStateOf(true) }
+    var allowAutoConnect by rememberSaveable { mutableStateOf(true) }
     if (activeSession == null) {
         AuthScreen(
             autoConnectDefault = allowAutoConnect,
@@ -504,7 +515,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
                         )
                     }
                     VerticalDivider(thickness = 1.dp, color = palette.cardBorder)
-                    Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxSize().navigationBarsPadding()) {
                         tabStateHolder.SaveableStateProvider(tabStateKey(effectiveDesktopTab)) {
                             TabContent(
                                 tab = effectiveDesktopTab,
@@ -521,8 +532,9 @@ private fun AdaptiveMainShell(sessionKey: String) {
                 selectTab(lastRootTab)
             }
 
+            val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             CompositionLocalProvider(
-                LocalFloatingBarBottomPadding provides if (isOpsTool) 20.dp else 96.dp,
+                LocalFloatingBarBottomPadding provides if (isOpsTool) 20.dp else (96.dp + navBarBottomPadding),
                 LocalIsCompactScreen provides true,
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -550,29 +562,61 @@ private fun AdaptiveMainShell(sessionKey: String) {
                                 }
                             }
                         } else {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                tabStateHolder.SaveableStateProvider(tabStateKey(selectedTab)) {
-                                    TabContent(
-                                        tab = selectedTab,
-                                        onSelectTab = selectTab,
-                                        onOpenAgent = openAgent,
-                                    )
+                            val rootPagerState = rememberPagerState(
+                                initialPage = MobileRootTabs.indexOf(selectedTab).coerceAtLeast(0),
+                                pageCount = { MobileRootTabs.size },
+                            )
+                            LaunchedEffect(rootPagerState) {
+                                snapshotFlow { rootPagerState.settledPage }.collect { page ->
+                                    val tab = MobileRootTabs.getOrNull(page) ?: return@collect
+                                    if (selectedTabName != tab.name) {
+                                        lastRootTabName = tab.name
+                                        selectedTabName = tab.name
+                                    }
                                 }
                             }
-                        }
-                    }
+                            LaunchedEffect(selectedTab) {
+                                val targetPage = MobileRootTabs.indexOf(selectedTab)
+                                if (targetPage >= 0 && (rootPagerState.currentPage != targetPage || rootPagerState.currentPageOffsetFraction != 0f)) {
+                                    rootPagerState.animateScrollToPage(targetPage)
+                                }
+                            }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                HorizontalPager(
+                                    state = rootPagerState,
+                                    beyondViewportPageCount = 1,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) { page ->
+                                    val pageTab = MobileRootTabs[page]
+                                    val isPageActive = rootPagerState.currentPage == page && !showAgentOverlay
+                                    CompositionLocalProvider(
+                                        LocalPollingPaused provides !isPageActive,
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            tabStateHolder.SaveableStateProvider(tabStateKey(pageTab)) {
+                                                TabContent(
+                                                    tab = pageTab,
+                                                    isPageActive = isPageActive,
+                                                    onSelectTab = selectTab,
+                                                    onOpenAgent = openAgent,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
 
-                    // Floating Pill Bottom Dock on top-level tabs
-                    if (!isOpsTool) {
-                        FloatingBottomDock(
-                            tabs = MobileRootTabs,
-                            selectedTab = selectedTab,
-                            onSelect = selectTab,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
-                        )
+                                // Floating Pill Bottom Dock on top-level tabs
+                                FloatingBottomDock(
+                                    tabs = MobileRootTabs,
+                                    selectedTab = MobileRootTabs.getOrElse(rootPagerState.currentPage) { selectedTab },
+                                    onSelect = selectTab,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -774,6 +818,7 @@ private fun FloatingBottomDock(
 @Composable
 private fun TabContent(
     tab: MainTab,
+    isPageActive: Boolean = true,
     onSelectTab: (MainTab) -> Unit,
     onOpenAgent: (String?) -> Unit,
 ) {
@@ -796,8 +841,9 @@ private fun TabContent(
             onOpenAiAssistant = { onOpenAgent(null) },
         )
         MainTab.Files -> FilesScreen(
+            isPageActive = isPageActive,
             backHandler = { enabled, onBack ->
-                PlatformBackHandler(enabled = enabled, onBack = onBack)
+                PlatformBackHandler(enabled = enabled && isPageActive, onBack = onBack)
             },
         )
         MainTab.OpsHub -> OpsHubScreen(

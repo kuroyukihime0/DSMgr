@@ -70,6 +70,7 @@ import org.koin.compose.koinInject
 @Composable
 fun FilesScreen(
     modifier: Modifier = Modifier,
+    isPageActive: Boolean = true,
     backHandler: @Composable (enabled: Boolean, onBack: () -> Unit) -> Unit = { _, _ -> },
     fileStationRepository: FileStationRepository = koinInject(),
     transferRepository: TransferRepository = koinInject(),
@@ -176,10 +177,18 @@ fun FilesScreen(
         }
     }
 
-    LaunchedEffect(currentPath) {
+    var hasBeenActive by rememberSaveable { mutableStateOf(isPageActive) }
+    LaunchedEffect(isPageActive) {
+        if (isPageActive) hasBeenActive = true
+    }
+
+    LaunchedEffect(currentPath, hasBeenActive) {
+        if (!hasBeenActive) return@LaunchedEffect
         searchQuery = ""
         val cached = fileStationRepository.getCachedDirectory(currentPath)
         if (cached != null) {
+            listRequestSeq++
+            isLoading = false
             entries = cached
             loadedPathKey = currentPath.orEmpty()
             errorText = null
@@ -363,7 +372,7 @@ fun FilesScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                isLoading && entries.isEmpty() -> {
+                (isLoading || !hasBeenActive) && entries.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
@@ -464,7 +473,10 @@ fun FilesScreen(
                 showCreateFolderDialog = false
                 scope.launch {
                     when (val result = fileStationRepository.createFolder(parent, name)) {
-                        is DsmResult.Success -> reload(parent)
+                        is DsmResult.Success -> {
+                            fileStationRepository.invalidateDirectory(parent)
+                            if (currentPath == parent) reload(parent)
+                        }
                         is DsmResult.Failure -> errorText = s.filesFolderCreateFailed(s.errorMessage(result.error))
                     }
                 }

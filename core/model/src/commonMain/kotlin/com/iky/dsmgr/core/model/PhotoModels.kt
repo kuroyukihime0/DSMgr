@@ -84,6 +84,7 @@ data class PhotoCategoryItem(
 data class PhotoDetailInfo(
     val id: Long,
     val filename: String,
+    val filePath: String = "",
     val type: String,
     val space: PhotoSpace,
     val fileSizeBytes: Long = 0L,

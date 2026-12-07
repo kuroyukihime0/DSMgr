@@ -405,6 +405,7 @@ object StringsEn : DsmgrStrings {
     override val photosDeleted = "Deleted"
     override val photosInfoTitle = "Details"
     override val photosInfoFilename = "Filename"
+    override val photosInfoPath = "Path"
     override val photosInfoSpace = "Space"
     override val photosInfoTakenTime = "Date Taken"
     override val photosInfoResolution = "Resolution"
