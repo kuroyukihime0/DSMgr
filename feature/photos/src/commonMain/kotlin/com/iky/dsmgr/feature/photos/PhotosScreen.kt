@@ -73,11 +73,13 @@ import com.iky.dsmgr.core.model.PhotoFolder
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
+import com.iky.dsmgr.core.model.PhotoTimelineMonth
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
+import com.iky.dsmgr.core.ui.components.DsmgrSearchToggleButton
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
@@ -139,6 +141,7 @@ fun PhotosScreen(
     var resolvedRootFolderIds by remember { mutableStateOf<Map<PhotoSpace, Long>>(emptyMap()) }
 
     var items by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
+    var timelineMonths by remember { mutableStateOf<List<PhotoTimelineMonth>>(emptyList()) }
     var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
     var totalItemCount by remember { mutableStateOf<Int?>(null) }
@@ -249,7 +252,13 @@ fun PhotosScreen(
         }
     }
 
-    LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, selectedSystemAlbum, selectedCategory?.id, currentFolder?.id) {
+    val activeFolderKey = if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS) {
+        currentFolder?.id
+    } else {
+        null
+    }
+
+    LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, selectedSystemAlbum, selectedCategory?.id, activeFolderKey) {
         selectionMode = false
         selectedKeys = emptySet()
         searchQuery = ""
@@ -623,7 +632,61 @@ fun PhotosScreen(
         }
     }
 
-    LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, selectedSystemAlbum, selectedCategory?.id, currentFolder?.id) {
+    suspend fun jumpToTimelineMonth(month: PhotoTimelineMonth) {
+        val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        val seq = ++reloadSeq
+        isLoading = true
+        isLoadingMore = false
+        loadMoreFailed = false
+        errorText = null
+        try {
+            when (
+                val res = photosRepository.listItemsPage(
+                    space = space,
+                    albumId = null,
+                    folderId = null,
+                    offset = month.cumulativeOffset,
+                    limit = PAGE_SIZE,
+                )
+            ) {
+                is DsmResult.Success -> if (seq == reloadSeq) {
+                    val page = res.data
+                    val deduped = page.items.distinctBy { it.id }
+                    items = deduped
+                    val resolvedTotal = page.totalCount ?: totalItemCount ?: timelineMonths.sumOf { it.itemCount }.takeIf { it > 0 }
+                    if (resolvedTotal != null) totalItemCount = resolvedTotal
+                    nextOffset = month.cumulativeOffset + page.items.size
+                    hasMore = computeHasMore(nextOffset, page.items.size, PAGE_SIZE, resolvedTotal)
+                    allPhotosGridState.scrollToItem(0)
+                }
+                is DsmResult.Failure -> if (seq == reloadSeq) {
+                    errorText = mapError(res.error)
+                }
+            }
+        } finally {
+            if (seq == reloadSeq) isLoading = false
+        }
+    }
+
+    LaunchedEffect(activeTab, viewMode) {
+        if (activeTab == PhotosTab.ALBUMS || viewMode != PhotosViewMode.ALL) {
+            timelineMonths = emptyList()
+            return@LaunchedEffect
+        }
+        val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        val cached = photosRepository.getCachedTimelineMonths(space)
+        if (cached != null) {
+            timelineMonths = cached
+        } else {
+            timelineMonths = emptyList()
+            when (val res = photosRepository.listTimelineMonths(space)) {
+                is DsmResult.Success -> timelineMonths = res.data
+                is DsmResult.Failure -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(activeTab, viewMode, selectedAlbum?.id, selectedSystemAlbum, selectedCategory?.id, activeFolderKey) {
         val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
         when {
             activeTab == PhotosTab.ALBUMS && selectedAlbum == null && selectedSystemAlbum == null -> {
@@ -693,7 +756,6 @@ fun PhotosScreen(
             else -> {
                 val albumId = if (activeTab == PhotosTab.ALBUMS) selectedAlbum?.id else null
                 val cachedItems = photosRepository.getCachedItems(space, albumId = albumId, folderId = null)
-                allPhotosGridState.requestScrollToItem(0)
                 if (cachedItems != null) {
                     reloadSeq++
                     isLoading = false
@@ -711,8 +773,10 @@ fun PhotosScreen(
                     nextOffset = cachedItems.size
                     hasMore = computeHasMore(dedupedItems.size, cachedItems.size, PAGE_SIZE, cachedTotal)
                     errorText = null
+                    allPhotosGridState.scrollToItem(0)
                 } else {
                     loadInitial(clearExisting = true)
+                    allPhotosGridState.scrollToItem(0)
                 }
             }
         }
@@ -764,13 +828,14 @@ fun PhotosScreen(
 
     val toggleViewMode: () -> Unit = {
         pendingAlbumGridRestore = false
+        isLoading = false
         if (viewMode == PhotosViewMode.ALL) {
             preferencesRepository.setPhotosViewMode(PhotosViewMode.FOLDERS.name)
             pendingFolderScrollTarget = "${activeTab.name}_0" to false
         } else {
-            preferencesRepository.setPhotosViewMode(PhotosViewMode.ALL.name)
-            pendingFolderScrollTarget = null
             folderStack = emptyList()
+            pendingFolderScrollTarget = null
+            preferencesRepository.setPhotosViewMode(PhotosViewMode.ALL.name)
         }
     }
 
@@ -1059,10 +1124,10 @@ fun PhotosScreen(
                         placeholder = if (serverSearchEnabled) s.photosServerSearchHint else s.photosSearchPlaceholder,
                         modifier = Modifier.weight(1f),
                     )
-                    FilterChip(
+                    DsmgrSearchToggleButton(
+                        label = s.photosServerSearchToggle,
                         selected = serverSearchEnabled,
                         onClick = { serverSearchEnabled = !serverSearchEnabled },
-                        label = { Text(s.photosServerSearchToggle, maxLines = 1) },
                     )
                 }
             }
@@ -1429,20 +1494,55 @@ fun PhotosScreen(
                                     }
                                 }
 
-                                // Right-edge quick date scrubber bar when multiple year-month sections exist
-                                if (timelineGroups.size >= 2) {
-                                    val displayScrubberGroups = remember(timelineGroups) {
-                                        if (timelineGroups.size <= 10) {
-                                            timelineGroups
-                                        } else {
-                                            val step = (timelineGroups.size - 1).toFloat() / 9f
-                                            (0..9).map { i -> timelineGroups[(i * step).toInt().coerceIn(0, timelineGroups.lastIndex)] }.distinctBy { it.first }
-                                        }
+                                // Right-edge quick date scrubber bar: full-library timeline months when available, else loaded groups
+                                val useFullTimelineScrubber = activeTab != PhotosTab.ALBUMS &&
+                                    viewMode == PhotosViewMode.ALL &&
+                                    !isServerSearchActive &&
+                                    searchQuery.isBlank() &&
+                                    timelineMonths.size >= 2
+                                val fullScrubberMonths = remember(timelineMonths, useFullTimelineScrubber) {
+                                    if (!useFullTimelineScrubber) {
+                                        emptyList()
+                                    } else if (timelineMonths.size <= 12) {
+                                        timelineMonths
+                                    } else {
+                                        val step = (timelineMonths.size - 1).toFloat() / 11f
+                                        (0..11).map { i ->
+                                            timelineMonths[(i * step).toInt().coerceIn(0, timelineMonths.lastIndex)]
+                                        }.distinctBy { it.label }
                                     }
-                                    val activeMonthLabel by remember(displayScrubberGroups) {
+                                }
+                                val displayScrubberGroups = remember(timelineGroups, useFullTimelineScrubber) {
+                                    if (useFullTimelineScrubber || timelineGroups.size < 2) {
+                                        emptyList()
+                                    } else if (timelineGroups.size <= 12) {
+                                        timelineGroups
+                                    } else {
+                                        val step = (timelineGroups.size - 1).toFloat() / 11f
+                                        (0..11).map { i ->
+                                            timelineGroups[(i * step).toInt().coerceIn(0, timelineGroups.lastIndex)]
+                                        }.distinctBy { it.first }
+                                    }
+                                }
+                                if (fullScrubberMonths.size >= 2 || displayScrubberGroups.size >= 2) {
+                                    val loadedMonthStartIdx = remember(timelineGroups) {
+                                        timelineGroups.associate { it.first to it.second }
+                                    }
+                                    val visibleMonthLabel by remember(timelineGroups) {
                                         derivedStateOf {
                                             val firstVisible = allPhotosGridState.firstVisibleItemIndex
-                                            displayScrubberGroups.lastOrNull { it.second <= firstVisible }?.first
+                                            timelineGroups.lastOrNull { it.second <= firstVisible }?.first
+                                                ?: timelineGroups.firstOrNull()?.first
+                                                ?: ""
+                                        }
+                                    }
+                                    val activeScrubberLabel = remember(visibleMonthLabel, fullScrubberMonths, displayScrubberGroups) {
+                                        if (fullScrubberMonths.isNotEmpty()) {
+                                            fullScrubberMonths.firstOrNull { it.label == visibleMonthLabel }?.label
+                                                ?: fullScrubberMonths.firstOrNull { it.label <= visibleMonthLabel }?.label
+                                                ?: fullScrubberMonths.first().label
+                                        } else {
+                                            displayScrubberGroups.firstOrNull { it.first == visibleMonthLabel }?.first
                                                 ?: displayScrubberGroups.first().first
                                         }
                                     }
@@ -1459,25 +1559,56 @@ fun PhotosScreen(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
-                                            displayScrubberGroups.forEach { (label, startIdx, _) ->
-                                                val isActive = label == activeMonthLabel
-                                                Surface(
-                                                    onClick = {
-                                                        scope.launch { allPhotosGridState.animateScrollToItem(startIdx) }
-                                                    },
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                ) {
-                                                    Text(
-                                                        text = if (label == s.photosUnknownDate) "—" else label.take(7),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (isActive) {
-                                                            MaterialTheme.colorScheme.onPrimary
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                            if (fullScrubberMonths.isNotEmpty()) {
+                                                fullScrubberMonths.forEach { month ->
+                                                    val isActive = month.label == activeScrubberLabel
+                                                    Surface(
+                                                        onClick = {
+                                                            val loadedIdx = loadedMonthStartIdx[month.label]
+                                                            scope.launch {
+                                                                if (loadedIdx != null) {
+                                                                    allPhotosGridState.animateScrollToItem(loadedIdx)
+                                                                } else {
+                                                                    jumpToTimelineMonth(month)
+                                                                }
+                                                            }
                                                         },
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                                    )
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                    ) {
+                                                        Text(
+                                                            text = month.label,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (isActive) {
+                                                                MaterialTheme.colorScheme.onPrimary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                displayScrubberGroups.forEach { (label, startIdx, _) ->
+                                                    val isActive = label == activeScrubberLabel
+                                                    Surface(
+                                                        onClick = {
+                                                            scope.launch { allPhotosGridState.animateScrollToItem(startIdx) }
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                    ) {
+                                                        Text(
+                                                            text = if (label == s.photosUnknownDate) "—" else label.take(7),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (isActive) {
+                                                                MaterialTheme.colorScheme.onPrimary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

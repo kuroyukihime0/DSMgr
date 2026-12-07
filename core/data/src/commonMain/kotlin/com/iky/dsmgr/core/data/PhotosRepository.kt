@@ -11,10 +11,13 @@ import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoPage
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
+import com.iky.dsmgr.core.model.PhotoTimelineMonth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 data class PhotoCoverRef(
@@ -174,6 +177,12 @@ interface PhotosRepository {
         bytes: ByteArray,
         folderId: Long? = null,
     ): DsmResult<Unit> = DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Foto.Upload.Item"))
+
+    fun getCachedTimelineMonths(space: PhotoSpace): List<PhotoTimelineMonth>? = null
+
+    suspend fun listTimelineMonths(
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+    ): DsmResult<List<PhotoTimelineMonth>> = DsmResult.Success(emptyList())
 }
 
 class DefaultPhotosRepository(
@@ -187,6 +196,8 @@ class DefaultPhotosRepository(
     private val foldersCache = MutableStateFlow<Map<String, List<PhotoFolder>>>(emptyMap())
     private val foldersTotalCache = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val albumsCache = MutableStateFlow<Map<String, List<PhotoAlbum>>>(emptyMap())
+    private val timelineMonthsCache = MutableStateFlow<Map<String, List<PhotoTimelineMonth>>>(emptyMap())
+    private val coverProbeSemaphore = Semaphore(4)
 
     init {
         authRepository.addSessionChangeListener { clearSessionCache() }
@@ -241,6 +252,7 @@ class DefaultPhotosRepository(
         foldersCache.value = emptyMap()
         foldersTotalCache.value = emptyMap()
         albumsCache.value = emptyMap()
+        timelineMonthsCache.value = emptyMap()
     }
 
     override suspend fun listItems(
@@ -379,9 +391,15 @@ class DefaultPhotosRepository(
         if (snapshot.containsKey(key)) {
             return snapshot[key]
         }
-        // Query PhotosApi directly so a 1-item cover probe never pollutes itemsCache.
-        val res = authRepository.withActiveClient {
-            PhotosApi(it).listItems(space = space, albumId = null, folderId = folderId, offset = 0, limit = 1)
+        // Query PhotosApi directly under a bounded semaphore so folder cover probes never starve page loads.
+        val res = coverProbeSemaphore.withPermit {
+            val freshSnapshot = folderCoverCache.value
+            if (freshSnapshot.containsKey(key)) {
+                return freshSnapshot[key]
+            }
+            authRepository.withActiveClient {
+                PhotosApi(it).listItems(space = space, albumId = null, folderId = folderId, offset = 0, limit = 1)
+            }
         }
         if (res !is DsmResult.Success) {
             // Do not cache transient network/auth errors so retries can succeed later.
@@ -677,6 +695,27 @@ class DefaultPhotosRepository(
             itemsCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
             itemsTotalCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
             folderCoverCache.update { prev -> prev.filterKeys { !it.contains(spaceToken) } }
+            timelineMonthsCache.update { prev -> prev.filterKeys { !it.endsWith("_${space.name}") } }
+        }
+        return res
+    }
+
+    override fun getCachedTimelineMonths(space: PhotoSpace): List<PhotoTimelineMonth>? {
+        val ns = currentSessionNamespace() ?: return null
+        return timelineMonthsCache.value["${ns}_${space.name}"]
+    }
+
+    override suspend fun listTimelineMonths(
+        space: PhotoSpace,
+    ): DsmResult<List<PhotoTimelineMonth>> {
+        val ns = currentSessionNamespace()
+        val key = ns?.let { "${it}_${space.name}" }
+        if (key != null) {
+            timelineMonthsCache.value[key]?.let { return DsmResult.Success(it) }
+        }
+        val res = authRepository.withActiveClient { PhotosApi(it).listTimelineMonths(space) }
+        if (res is DsmResult.Success && key != null && currentSessionNamespace() == ns) {
+            timelineMonthsCache.update { prev -> putBounded(prev, key, res.data, MAX_ALBUMS_CACHE_ENTRIES) }
         }
         return res
     }

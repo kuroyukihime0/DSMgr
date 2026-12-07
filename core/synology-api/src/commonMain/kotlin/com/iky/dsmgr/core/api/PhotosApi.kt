@@ -10,6 +10,7 @@ import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoPage
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
+import com.iky.dsmgr.core.model.PhotoTimelineMonth
 import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
@@ -672,6 +673,7 @@ class PhotosApi(
             endpoint = endpoint,
             method = countMethod,
             extraParams = extraParams,
+            requestTimeoutMillis = 5_000L,
         )
         val envelope = DsmJson.decodeFromString(
             SynoEnvelope.serializer(JsonElement.serializer()),
@@ -1305,6 +1307,89 @@ class PhotosApi(
                 }
                 lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
                 if (envelope.error?.code != 104) break
+            }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
+        }
+    }
+
+    suspend fun listTimelineMonths(
+        space: PhotoSpace = PhotoSpace.PERSONAL,
+    ): DsmResult<List<PhotoTimelineMonth>> {
+        val spec = if (space == PhotoSpace.SHARED) {
+            CoreApiSpecs.PhotosTeamTimeline
+        } else {
+            CoreApiSpecs.PhotosTimeline
+        }
+        val resolved = client.registry.resolve(spec)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
+        val candidates = listOf(resolved.version, 2, 1)
+            .filter { it <= resolved.version }
+            .distinct()
+            .map { resolved.copy(version = it) }
+
+        return safeCall(spec.apiName) {
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "get",
+                    extraParams = mapOf(
+                        "timeline_group_unit" to "month",
+                        "group_unit" to "month",
+                    ),
+                )
+                val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (envelope.success && envelope.data != null) {
+                    val dataObj = envelope.data as? JsonObject
+                    val countsByYm = LinkedHashMap<Pair<Int, Int>, Int>()
+                    val sections = (dataObj?.get("section") as? JsonArray)
+                        ?: (dataObj?.get("sections") as? JsonArray)
+                    if (sections != null) {
+                        sections.forEach { secEl ->
+                            val secObj = secEl as? JsonObject ?: return@forEach
+                            val list = (secObj["list"] as? JsonArray) ?: return@forEach
+                            list.forEach { entryEl ->
+                                val entry = entryEl as? JsonObject ?: return@forEach
+                                val y = entry.int("year") ?: return@forEach
+                                val m = entry.int("month") ?: return@forEach
+                                val cnt = entry.int("item_count") ?: entry.int("count") ?: 0
+                                if (y > 0 && m in 1..12 && cnt > 0) {
+                                    val key = y to m
+                                    countsByYm[key] = (countsByYm[key] ?: 0) + cnt
+                                }
+                            }
+                        }
+                    } else {
+                        val directList = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
+                        directList.forEach { entryEl ->
+                            val entry = entryEl as? JsonObject ?: return@forEach
+                            val y = entry.int("year") ?: return@forEach
+                            val m = entry.int("month") ?: return@forEach
+                            val cnt = entry.int("item_count") ?: entry.int("count") ?: 0
+                            if (y > 0 && m in 1..12 && cnt > 0) {
+                                val key = y to m
+                                countsByYm[key] = (countsByYm[key] ?: 0) + cnt
+                            }
+                        }
+                    }
+                    var runningOffset = 0
+                    val months = countsByYm.entries
+                        .sortedWith(compareByDescending<Map.Entry<Pair<Int, Int>, Int>> { it.key.first }.thenByDescending { it.key.second })
+                        .map { (ym, cnt) ->
+                            val entry = PhotoTimelineMonth(
+                                year = ym.first,
+                                month = ym.second,
+                                itemCount = cnt,
+                                cumulativeOffset = runningOffset,
+                            )
+                            runningOffset += cnt
+                            entry
+                        }
+                    return@safeCall DsmResult.Success(months)
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                val code = envelope.error?.code
+                if (code != 103 && code != 104) break
             }
             DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
         }
