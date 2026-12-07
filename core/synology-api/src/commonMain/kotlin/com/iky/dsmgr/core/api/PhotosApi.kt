@@ -56,6 +56,7 @@ class PhotosApi(
         limit: Int = 60,
         extraFilterParams: Map<String, String> = emptyMap(),
         includeTotalCount: Boolean = (offset == 0),
+        endTimeSec: Long? = null,
     ): DsmResult<PhotoPage<PhotoItem>> {
         val spec = if (space == PhotoSpace.SHARED && albumId == null) {
             CoreApiSpecs.PhotosTeamBrowse
@@ -70,9 +71,13 @@ class PhotosApi(
             extraFilterParams = buildMap {
                 if (albumId != null) put("album_id", albumId.toString())
                 if (folderId != null) put("folder_id", folderId.toString())
+                if (endTimeSec != null && endTimeSec > 0L) {
+                    put("start_time", "0")
+                    put("end_time", endTimeSec.toString())
+                }
                 putAll(extraFilterParams)
             },
-            includeTotalCount = includeTotalCount,
+            includeTotalCount = includeTotalCount && endTimeSec == null,
         )
     }
 

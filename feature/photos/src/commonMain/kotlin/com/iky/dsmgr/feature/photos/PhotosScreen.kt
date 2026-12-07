@@ -1,20 +1,30 @@
 package com.iky.dsmgr.feature.photos
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -51,11 +61,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -142,6 +158,14 @@ fun PhotosScreen(
 
     var items by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
     var timelineMonths by remember { mutableStateOf<List<PhotoTimelineMonth>>(emptyList()) }
+    var activeTimelineEndTime by remember { mutableStateOf<Long?>(null) }
+    var activeTimelineLabel by remember { mutableStateOf<String?>(null) }
+    var gridDensityLevel by rememberSaveable { mutableStateOf(1) } // 0=large(156dp), 1=default(104dp), 2=dense(68dp)
+    val gridMinTileSize = when (gridDensityLevel) {
+        0 -> 156.dp
+        2 -> 68.dp
+        else -> 104.dp
+    }
     var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
     var totalItemCount by remember { mutableStateOf<Int?>(null) }
@@ -265,6 +289,8 @@ fun PhotosScreen(
         showSearchBar = false
         serverSearchEnabled = false
         serverSearchResults = null
+        activeTimelineEndTime = null
+        activeTimelineLabel = null
     }
 
     val allPhotosGridState = rememberLazyGridState()
@@ -361,6 +387,8 @@ fun PhotosScreen(
 
     suspend fun loadInitial(clearExisting: Boolean = false) {
         val seq = ++reloadSeq
+        activeTimelineEndTime = null
+        activeTimelineLabel = null
         isLoading = true
         isLoadingMore = false
         isLoadingMoreCategories = false
@@ -616,6 +644,7 @@ fun PhotosScreen(
                     folderId = folderId,
                     offset = nextOffset,
                     limit = PAGE_SIZE,
+                    endTimeSec = if (albumId == null && folderId == null) activeTimelineEndTime else null,
                 )
             }
             when (res) {
@@ -641,7 +670,13 @@ fun PhotosScreen(
     }
 
     suspend fun jumpToTimelineMonth(month: PhotoTimelineMonth) {
+        if (timelineMonths.firstOrNull()?.label == month.label) {
+            loadInitial(clearExisting = false)
+            allPhotosGridState.scrollToItem(0)
+            return
+        }
         val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+        val endSec = endOfMonthEpochSec(month.year, month.month)
         val seq = ++reloadSeq
         isLoading = true
         isLoadingMore = false
@@ -653,19 +688,22 @@ fun PhotosScreen(
                     space = space,
                     albumId = null,
                     folderId = null,
-                    offset = month.cumulativeOffset,
+                    offset = 0,
                     limit = PAGE_SIZE,
+                    endTimeSec = endSec,
                 )
             ) {
                 is DsmResult.Success -> if (seq == reloadSeq) {
                     val page = res.data
                     val deduped = page.items.distinctBy { it.id }
-                    items = deduped
-                    val resolvedTotal = page.totalCount ?: totalItemCount ?: timelineMonths.sumOf { it.itemCount }.takeIf { it > 0 }
-                    if (resolvedTotal != null) totalItemCount = resolvedTotal
-                    nextOffset = month.cumulativeOffset + page.items.size
-                    hasMore = computeHasMore(nextOffset, page.items.size, PAGE_SIZE, resolvedTotal)
-                    allPhotosGridState.scrollToItem(0)
+                    if (deduped.isNotEmpty()) {
+                        activeTimelineEndTime = endSec
+                        activeTimelineLabel = month.label
+                        items = deduped
+                        nextOffset = page.items.size
+                        hasMore = page.items.size >= PAGE_SIZE
+                        allPhotosGridState.scrollToItem(0)
+                    }
                 }
                 is DsmResult.Failure -> if (seq == reloadSeq) {
                     errorText = mapError(res.error)
@@ -1449,17 +1487,80 @@ fun PhotosScreen(
                             )
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (!isCompact || isServerSearchActive || selectedAlbum != null || selectedCategory != null) {
+                            val jumpedLabel = activeTimelineLabel
+                            if (jumpedLabel != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = countLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Surface(
+                                        onClick = { scope.launch { loadInitial(clearExisting = false) } },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = jumpedLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                            Icon(
+                                                imageVector = DsmgrIcons.Close,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (!isCompact || isServerSearchActive || selectedAlbum != null || selectedCategory != null) {
                                 PhotoTotalCountStrip(label = countLabel)
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 LazyVerticalGrid(
                                     state = allPhotosGridState,
-                                    columns = GridCells.Adaptive(minSize = 104.dp),
+                                    columns = GridCells.Adaptive(minSize = gridMinTileSize),
                                     contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalArrangement = Arrangement.spacedBy(if (gridDensityLevel == 2) 2.dp else 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (gridDensityLevel == 2) 2.dp else 4.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            awaitEachGesture {
+                                                var cumulativeZoom = 1f
+                                                var stepped = false
+                                                awaitFirstDown(requireUnconsumed = false)
+                                                do {
+                                                    val event = awaitPointerEvent()
+                                                    if (event.changes.count { it.pressed } >= 2) {
+                                                        val zoom = event.calculateZoom()
+                                                        if (zoom != 1f) {
+                                                            cumulativeZoom *= zoom
+                                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                                            if (!stepped && cumulativeZoom > 1.25f) {
+                                                                gridDensityLevel = (gridDensityLevel - 1).coerceIn(0, 2)
+                                                                stepped = true
+                                                            } else if (!stepped && cumulativeZoom < 0.8f) {
+                                                                gridDensityLevel = (gridDensityLevel + 1).coerceIn(0, 2)
+                                                                stepped = true
+                                                            }
+                                                        }
+                                                    }
+                                                } while (event.changes.any { it.pressed })
+                                            }
+                                        },
                                 ) {
                                     timelineGroups.forEach { (monthLabel, _, groupItems) ->
                                         item(
@@ -1502,143 +1603,68 @@ fun PhotosScreen(
                                     }
                                 }
 
-                                // Right-edge quick date scrubber bar: full-library timeline months when available, else loaded groups
+                                // iOS / Synology Photos style auto-hiding edge fast-scrubber (zero occlusion when idle)
                                 val useFullTimelineScrubber = activeTab != PhotosTab.ALBUMS &&
                                     viewMode == PhotosViewMode.ALL &&
                                     !isServerSearchActive &&
                                     searchQuery.isBlank() &&
                                     timelineMonths.size >= 2
-                                val fullScrubberMonths = remember(timelineMonths, useFullTimelineScrubber) {
-                                    if (!useFullTimelineScrubber) {
-                                        emptyList()
-                                    } else if (timelineMonths.size <= 12) {
-                                        timelineMonths
+                                val scrubberLabels = remember(timelineMonths, timelineGroups, useFullTimelineScrubber, s.photosUnknownDate) {
+                                    if (useFullTimelineScrubber) {
+                                        timelineMonths.map { it.label }
+                                    } else if (timelineGroups.size >= 2) {
+                                        timelineGroups.map { (label, _, _) ->
+                                            if (label == s.photosUnknownDate) "—" else label
+                                        }
                                     } else {
-                                        val step = (timelineMonths.size - 1).toFloat() / 11f
-                                        (0..11).map { i ->
-                                            val idx = if (i == 11) {
-                                                timelineMonths.lastIndex
-                                            } else {
-                                                (i * step).roundToInt().coerceIn(0, timelineMonths.lastIndex)
-                                            }
-                                            timelineMonths[idx]
-                                        }.distinctBy { it.label }
+                                        emptyList()
                                     }
                                 }
-                                val displayScrubberGroups = remember(timelineGroups, useFullTimelineScrubber) {
-                                    if (useFullTimelineScrubber || timelineGroups.size < 2) {
-                                        emptyList()
-                                    } else if (timelineGroups.size <= 12) {
-                                        timelineGroups
-                                    } else {
-                                        val step = (timelineGroups.size - 1).toFloat() / 11f
-                                        (0..11).map { i ->
-                                            val idx = if (i == 11) {
-                                                timelineGroups.lastIndex
-                                            } else {
-                                                (i * step).roundToInt().coerceIn(0, timelineGroups.lastIndex)
-                                            }
-                                            timelineGroups[idx]
-                                        }.distinctBy { it.first }
-                                    }
-                                }
-                                if (fullScrubberMonths.size >= 2 || displayScrubberGroups.size >= 2) {
+                                if (scrubberLabels.size >= 2) {
                                     val loadedMonthStartIdx = remember(timelineGroups) {
                                         timelineGroups.associate { it.first to it.second }
                                     }
-                                    val activeScrubberLabel by remember(
-                                        timelineGroups,
-                                        fullScrubberMonths,
-                                        displayScrubberGroups,
-                                        s.photosUnknownDate,
-                                    ) {
+                                    val currentFraction by remember(timelineGroups, scrubberLabels, useFullTimelineScrubber) {
                                         derivedStateOf {
                                             val firstVisible = allPhotosGridState.firstVisibleItemIndex
-                                            if (fullScrubberMonths.isNotEmpty()) {
-                                                val visibleMonth = timelineGroups.lastOrNull { it.second <= firstVisible }?.first
-                                                    ?: timelineGroups.firstOrNull()?.first
-                                                    ?: ""
-                                                when {
-                                                    visibleMonth.isEmpty() -> fullScrubberMonths.first().label
-                                                    visibleMonth == s.photosUnknownDate -> fullScrubberMonths.last().label
-                                                    visibleMonth > fullScrubberMonths.first().label -> fullScrubberMonths.first().label
-                                                    else -> fullScrubberMonths.firstOrNull { it.label == visibleMonth }?.label
-                                                        ?: fullScrubberMonths.firstOrNull { it.label <= visibleMonth }?.label
-                                                        ?: fullScrubberMonths.last().label
-                                                }
+                                            val visibleMonth = timelineGroups.lastOrNull { it.second <= firstVisible }?.first
+                                                ?: timelineGroups.firstOrNull()?.first
+                                                ?: ""
+                                            val idx = if (useFullTimelineScrubber) {
+                                                scrubberLabels.indexOfFirst { it == visibleMonth }.takeIf { it >= 0 }
+                                                    ?: scrubberLabels.indexOfFirst { it <= visibleMonth }.takeIf { it >= 0 }
+                                                    ?: if (visibleMonth == s.photosUnknownDate) scrubberLabels.lastIndex else 0
                                             } else {
-                                                displayScrubberGroups.lastOrNull { it.second <= firstVisible }?.first
-                                                    ?: displayScrubberGroups.first().first
+                                                timelineGroups.indexOfLast { it.second <= firstVisible }.coerceAtLeast(0)
                                             }
+                                            (idx.toFloat() / (scrubberLabels.size - 1).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                                         }
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                                        tonalElevation = 2.dp,
-                                        modifier = Modifier
-                                            .align(Alignment.CenterEnd)
-                                            .padding(end = 4.dp, bottom = bottomDockPadding),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            if (fullScrubberMonths.isNotEmpty()) {
-                                                fullScrubberMonths.forEach { month ->
-                                                    val isActive = month.label == activeScrubberLabel
-                                                    Surface(
-                                                        onClick = {
-                                                            val loadedIdx = loadedMonthStartIdx[month.label]
-                                                            scope.launch {
-                                                                if (loadedIdx != null) {
-                                                                    allPhotosGridState.animateScrollToItem(loadedIdx)
-                                                                } else {
-                                                                    jumpToTimelineMonth(month)
-                                                                }
-                                                            }
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                    ) {
-                                                        Text(
-                                                            text = month.label,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (isActive) {
-                                                                MaterialTheme.colorScheme.onPrimary
-                                                            } else {
-                                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                                            },
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                                        )
+                                    TimelineEdgeScrubber(
+                                        labels = scrubberLabels,
+                                        isGridScrolling = allPhotosGridState.isScrollInProgress,
+                                        scrollFraction = currentFraction,
+                                        bottomPadding = bottomDockPadding,
+                                        onCommitIndex = { targetIdx ->
+                                            if (useFullTimelineScrubber) {
+                                                val targetMonth = timelineMonths.getOrNull(targetIdx) ?: return@TimelineEdgeScrubber
+                                                val loadedIdx = if (activeTimelineEndTime == null) loadedMonthStartIdx[targetMonth.label] else null
+                                                scope.launch {
+                                                    if (loadedIdx != null) {
+                                                        allPhotosGridState.animateScrollToItem(loadedIdx)
+                                                    } else {
+                                                        jumpToTimelineMonth(targetMonth)
                                                     }
                                                 }
                                             } else {
-                                                displayScrubberGroups.forEach { (label, startIdx, _) ->
-                                                    val isActive = label == activeScrubberLabel
-                                                    Surface(
-                                                        onClick = {
-                                                            scope.launch { allPhotosGridState.animateScrollToItem(startIdx) }
-                                                        },
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                    ) {
-                                                        Text(
-                                                            text = if (label == s.photosUnknownDate) "—" else label.take(7),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (isActive) {
-                                                                MaterialTheme.colorScheme.onPrimary
-                                                            } else {
-                                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                                            },
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                                        )
-                                                    }
+                                                val targetGroup = timelineGroups.getOrNull(targetIdx) ?: return@TimelineEdgeScrubber
+                                                scope.launch {
+                                                    allPhotosGridState.animateScrollToItem(targetGroup.second)
                                                 }
                                             }
-                                        }
-                                    }
+                                        },
+                                        modifier = Modifier.align(Alignment.CenterEnd),
+                                    )
                                 }
                             }
                         }
@@ -2816,4 +2842,159 @@ private fun PhotosTabPeekPlaceholder(
             }
         }
     }
+}
+
+/**
+ * iOS Photos / Synology Photos style auto-hiding edge fast-scrubber:
+ * - Invisible when idle so photos are 100% unobstructed;
+ * - Slim edge handle appears during scrolling and fades out after 1.5s;
+ * - Dragging or tapping along the right edge displays a floating date bubble
+ *   and commits the jump on release.
+ */
+@Composable
+private fun TimelineEdgeScrubber(
+    labels: List<String>,
+    isGridScrolling: Boolean,
+    scrollFraction: Float,
+    bottomPadding: Dp,
+    onCommitIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (labels.size < 2) return
+    val density = LocalDensity.current
+    var trackHeightPx by remember { mutableStateOf(0) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableStateOf(scrollFraction) }
+    var visible by remember { mutableStateOf(false) }
+
+    val latestLabels by rememberUpdatedState(labels)
+    val latestOnCommit by rememberUpdatedState(onCommitIndex)
+
+    LaunchedEffect(isGridScrolling, isDragging) {
+        if (isGridScrolling || isDragging) {
+            visible = true
+        } else if (visible) {
+            delay(1_500L)
+            visible = false
+        }
+    }
+
+    val handleAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 1f else if (visible) 0.78f else 0.22f,
+        label = "scrubber_alpha",
+    )
+
+    val effectiveFraction = if (isDragging) dragFraction else scrollFraction
+    val activeIdx = (effectiveFraction * (labels.size - 1)).roundToInt().coerceIn(0, labels.lastIndex)
+    val activeLabel = labels[activeIdx]
+
+    val thumbHeightDp = if (isDragging) 48.dp else 40.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val usableHeightPx = (trackHeightPx.toFloat() - thumbHeightPx).coerceAtLeast(1f)
+    val thumbOffsetY = (effectiveFraction * usableHeightPx).roundToInt()
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(top = 8.dp, bottom = bottomPadding + 8.dp, end = 2.dp)
+            .width(if (isDragging) 128.dp else 26.dp)
+            .onSizeChanged { trackHeightPx = it.height },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        // Right-edge invisible touch rail (26dp wide) for drag & tap scrubbing
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(26.dp)
+                .pointerInput(trackHeightPx) {
+                    detectTapGestures { offset ->
+                        val frac = ((offset.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
+                        dragFraction = frac
+                        visible = true
+                        val idx = (frac * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
+                        latestOnCommit(idx)
+                    }
+                }
+                .pointerInput(trackHeightPx) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            dragFraction = ((offset.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
+                        },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            dragFraction = ((change.position.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            val idx = (dragFraction * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
+                            isDragging = false
+                            latestOnCommit(idx)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                    )
+                },
+        )
+
+        // Floating date bubble (ONLY shown while actively dragging)
+        if (isDragging && trackHeightPx > 0) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(x = -with(density) { 22.dp.roundToPx() }, y = thumbOffsetY) },
+            ) {
+                Text(
+                    text = activeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        // Slim pill handle on the far right edge (6dp wide — zero photo occlusion)
+        if (trackHeightPx > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(x = 0, y = thumbOffsetY) }
+                    .padding(end = 2.dp)
+                    .width(if (isDragging) 8.dp else 5.dp)
+                    .height(thumbHeightDp)
+                    .alpha(handleAlpha)
+                    .clip(CircleShape)
+                    .background(
+                        if (isDragging) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    ),
+            )
+        }
+    }
+}
+
+/**
+ * Computes the end-of-month Unix epoch seconds for [year]-[month] with a +1 day timezone buffer
+ * so Synology Photos' `end_time` filter never excludes photos taken on the last day of the month.
+ */
+private fun endOfMonthEpochSec(year: Int, month: Int): Long {
+    val nextYear = if (month >= 12) year + 1 else year
+    val nextMonth = if (month >= 12) 1 else month + 1
+    // Howard Hinnant's civil-from-days inverse algorithm (days since 1970-01-01)
+    val y = nextYear - if (nextMonth <= 2) 1 else 0
+    val era = (if (y >= 0) y else y - 399) / 400
+    val yoe = y - era * 400
+    val m = nextMonth
+    val doy = (153 * (m + if (m > 2) -3 else 9) + 2) / 5
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    val daysSinceEpoch = era * 146097L + doe - 719468L
+    // Subtract 1 second from 1st of next month, plus 14h UTC+14 buffer
+    return daysSinceEpoch * 86_400L + 14L * 3_600L - 1L
 }
