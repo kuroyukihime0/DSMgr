@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.6.1] - 2026-12-07
+
+### 体验优化与问题修复
+- **搜索栏与右侧切换按钮视觉统一**：将全局 `DsmgrSearchField` 重构为更紧凑的 `42dp` 圆角搜索条（全区域点击聚焦 + 聚焦边框动效 + 一键清空），并新增等高 `42dp` 的 `DsmgrSearchToggleButton` 替换文件管理「递归搜索」与相册「全库搜索」处的 `FilterChip`，彻底消除高低不齐问题。
+- **修复相册从文件夹切回日期模式卡死无限 Loading**：去重 `LaunchedEffect` 文件夹依赖键消除切换竞态；为文件夹封面探测增加 `Semaphore(4)` 并发限流防止占满连接池；为 `fetchCount` 统计请求补充 5 秒超时保护。
+- **相册右侧年月定位条接入全库时间线**：新增 `SYNO.Foto.Browse.Timeline` / `SYNO.FotoTeam.Browse.Timeline` 接口支持，右侧定位条覆盖全库完整年月跨度并支持点击任意历史月份直接按偏移量跨页跳转、无缝向下分页，且在刷新/上传/删除后自动同步更新。
+- **修复 DSM 通知中心原始 JSON 参数未解析**：新增 `DsmNotificationParser` 自动将 `SYNO.Core.DSMNotify` 的模板 Key（如 `SecurityScanPackageOutOfDate`、`SecurityScanAlarm` 等）及 `%PARAM%` JSON 参数渲染为可读中文标题与正文，并过滤 `DESKTOP_NOTIFY_*` 等内部字段。
+
+---
+
 ## [v1.6.0] - 2026-12-07
 
 ### File Station 进阶文件管理
