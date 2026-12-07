@@ -409,7 +409,7 @@ class ContainerManagerApi(
                     DockerImage(
                         id = img.str("id").ifBlank { "$repo:${tags.firstOrNull().orEmpty()}" },
                         repository = repo,
-                        tags = tags.ifEmpty { listOf("latest") },
+                        tags = tags,
                         sizeBytes = size,
                     )
                 }.sortedBy { it.repository.lowercase() }
@@ -425,14 +425,17 @@ class ContainerManagerApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
 
         return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val params = buildMap {
+                put("repository", repository)
+                if (tag.isNotBlank()) {
+                    put("tag", tag)
+                }
+                put("force", "true")
+            }
             val raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = "delete",
-                extraParams = mapOf(
-                    "repository" to repository,
-                    "tag" to tag,
-                    "force" to "true",
-                ),
+                extraParams = params,
             )
             decodeUnit(CoreApiSpecs.DockerImage.apiName, raw)
         }
@@ -507,7 +510,7 @@ class ContainerManagerApi(
                 DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), line)
             }.getOrNull() ?: continue
             sawValidEvent = true
-            if (!env.success && env.error != null) {
+            if (!env.success) {
                 return DsmResult.Failure(SynoErrorMapper.map(apiName, env.error))
             }
         }

@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -35,6 +36,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +64,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -69,6 +73,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -81,10 +91,12 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.data.openLocalMediaWithSystemPlayer
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoDetailInfo
 import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
+import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -137,6 +149,8 @@ internal fun PhotoFullScreenViewer(
     isDeleting: Boolean,
     feedbackMessage: String?,
     feedbackIsError: Boolean,
+    feedbackActionLabel: String? = null,
+    onFeedbackAction: (() -> Unit)? = null,
     onClearFeedback: () -> Unit,
     onLoadMore: () -> Unit,
     onDownload: (PhotoItem) -> Unit,
@@ -180,25 +194,41 @@ internal fun PhotoFullScreenViewer(
     val loadingOriginalProgress by loadingOriginalProgressFlow.collectAsState()
     var loadingOriginalJob by remember { mutableStateOf<Job?>(null) }
     var originalLoadError by remember { mutableStateOf<String?>(null) }
+    var videoBufferingKey by remember { mutableStateOf<String?>(null) }
+    val videoProgressFlow = remember { MutableStateFlow(0f) }
+    val videoProgress by videoProgressFlow.collectAsState()
+    var videoLoadJob by remember { mutableStateOf<Job?>(null) }
+    var videoPlayError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
             loadingOriginalJob?.cancel()
+            videoLoadJob?.cancel()
             originalBytesMap.clear()
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
+    val safeCurrentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val currentItem = items[safeCurrentPage]
+    val currentKey = "${currentItem.space}_${currentItem.id}"
+
+    LaunchedEffect(currentKey) {
         currentPageZoomed = false
         originalLoadError = null
+        videoPlayError = null
         showMoreMenu = false
-        // Cancel any in-flight original load from the previous page so swiping away saves bandwidth.
-        val activeKey = items.getOrNull(pagerState.currentPage)?.let { "${it.space}_${it.id}" }
-        if (loadingOriginalKey != null && loadingOriginalKey != activeKey) {
+        // Cancel any in-flight original or video load from the previous item so swiping/deleting saves bandwidth.
+        if (loadingOriginalKey != null && loadingOriginalKey != currentKey) {
             loadingOriginalJob?.cancel()
             loadingOriginalJob = null
             loadingOriginalKey = null
             loadingOriginalProgressFlow.value = 0f
+        }
+        if (videoBufferingKey != null && videoBufferingKey != currentKey) {
+            videoLoadJob?.cancel()
+            videoLoadJob = null
+            videoBufferingKey = null
+            videoProgressFlow.value = 0f
         }
         onClearFeedback()
     }
@@ -226,16 +256,12 @@ internal fun PhotoFullScreenViewer(
         }
     }
 
-    val safeCurrentPage = pagerState.currentPage.coerceIn(0, items.lastIndex)
-    val currentItem = items[safeCurrentPage]
-
     // Seamlessly prefetch next page when swiping within 15 items of the loaded end
     LaunchedEffect(safeCurrentPage, items.size, hasMore, isLoadingMore, autoPrefetchEnabled) {
         if (autoPrefetchEnabled && hasMore && !isLoadingMore && items.size - 1 - safeCurrentPage <= 15) {
             onLoadMore()
         }
     }
-    val currentKey = "${currentItem.space}_${currentItem.id}"
     val isOriginalLoaded = originalBytesMap.containsKey(currentKey)
     val isLoadingOriginal = loadingOriginalKey == currentKey
 
@@ -282,12 +308,50 @@ internal fun PhotoFullScreenViewer(
         }
     }
 
+    val viewerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { viewerFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(infoTargetItem, pendingDeleteItem) {
+        if (infoTargetItem == null && pendingDeleteItem == null) {
+            runCatching { viewerFocusRequester.requestFocus() }
+        }
+    }
+
     FullScreenOverlay {
         PlatformDarkSystemBarsEffect(darkBackground = useDarkSurface)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(canvasColor),
+                .background(canvasColor)
+                .focusRequester(viewerFocusRequester)
+                .focusable()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.key) {
+                        Key.Escape -> {
+                            when {
+                                infoTargetItem != null -> { infoTargetItem = null; true }
+                                pendingDeleteItem != null -> { if (!isDeleting) pendingDeleteItem = null; true }
+                                !isDownloading && !isDeleting -> { onDismiss(); true }
+                                else -> false
+                            }
+                        }
+                        Key.DirectionLeft -> {
+                            if (pagerState.currentPage > 0) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                true
+                            } else false
+                        }
+                        Key.DirectionRight -> {
+                            if (pagerState.currentPage < items.lastIndex) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                },
         ) {
             HorizontalPager(
                 state = pagerState,
@@ -311,6 +375,118 @@ internal fun PhotoFullScreenViewer(
                         }
                     },
                 )
+            }
+
+            // Lightweight multi-platform native video playback overlay
+            if (currentItem.isVideo) {
+                val isBufferingThisVideo = videoBufferingKey == currentKey
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            if (isBufferingThisVideo) {
+                                videoLoadJob?.cancel()
+                                videoLoadJob = null
+                                videoBufferingKey = null
+                                videoProgressFlow.value = 0f
+                                return@Surface
+                            }
+                            videoLoadJob?.cancel()
+                            videoBufferingKey = currentKey
+                            videoProgressFlow.value = 0.04f
+                            videoPlayError = null
+                            val targetVideo = currentItem
+                            val targetKey = currentKey
+                            videoLoadJob = scope.launch {
+                                try {
+                                    when (
+                                        val res = photosRepository.downloadVideoToCache(targetVideo) { loaded, total ->
+                                            videoProgressFlow.value = if (total > 0L) {
+                                                (loaded.toFloat() / total.toFloat()).coerceIn(0.04f, 0.99f)
+                                            } else {
+                                                ((loaded % 4_000_000L).toFloat() / 4_000_000f).coerceIn(0.08f, 0.92f)
+                                            }
+                                        }
+                                    ) {
+                                        is DsmResult.Success -> {
+                                            val opened = openLocalMediaWithSystemPlayer(
+                                                filePath = res.data,
+                                                mimeType = guessVideoMimeType(targetVideo.filename),
+                                            )
+                                            if (!opened) {
+                                                videoPlayError = s.photosVideoPlayFailed("No system player available")
+                                            }
+                                        }
+                                        is DsmResult.Failure -> {
+                                            videoPlayError = s.photosVideoPlayFailed(s.errorMessage(res.error))
+                                        }
+                                    }
+                                } finally {
+                                    if (videoBufferingKey == targetKey) {
+                                        videoBufferingKey = null
+                                        videoProgressFlow.value = 0f
+                                    }
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.62f),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.7f)),
+                        modifier = Modifier.size(68.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isBufferingThisVideo) {
+                                CircularProgressIndicator(
+                                    progress = { videoProgress },
+                                    color = Color.White,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Icon(
+                                    imageVector = DsmgrIcons.Close,
+                                    contentDescription = s.commonCancel,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = DsmgrIcons.Play,
+                                    contentDescription = s.photosPlayVideo,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (isBufferingThisVideo) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.Black.copy(alpha = 0.65f),
+                        ) {
+                            Text(
+                                text = "${s.photosVideoDownloading} ${(videoProgress * 100).toInt()}%",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    } else if (videoPlayError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                        ) {
+                            Text(
+                                text = videoPlayError.orEmpty(),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             // Top overlay bar (back, filename + counter, download original)
@@ -530,18 +706,32 @@ internal fun PhotoFullScreenViewer(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = activeBannerText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (activeBannerIsError) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    Color.White
-                                },
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = activeBannerText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (activeBannerIsError) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        Color.White
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!activeBannerIsError && !feedbackActionLabel.isNullOrBlank() && onFeedbackAction != null) {
+                                    TextButton(
+                                        onClick = onFeedbackAction,
+                                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                                    ) {
+                                        Text(feedbackActionLabel, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -755,7 +945,14 @@ internal fun PhotoFullScreenViewer(
                                     loadingOriginalKey = null
                                     loadingOriginalProgressFlow.value = 0f
                                 }
+                                if (videoBufferingKey == targetKey) {
+                                    videoLoadJob?.cancel()
+                                    videoLoadJob = null
+                                    videoBufferingKey = null
+                                    videoProgressFlow.value = 0f
+                                }
                                 originalLoadError = null
+                                videoPlayError = null
                                 originalBytesMap.remove(targetKey)
                                 onDelete(target)
                             },
@@ -793,7 +990,7 @@ internal fun PhotoFullScreenViewer(
                             if (info != null) {
                                 PhotoDetailInfoRow(s.photosInfoFilename, info.filename)
                                 if (info.filePath.isNotBlank()) {
-                                    PhotoDetailInfoRow(s.photosInfoPath, info.filePath)
+                                    PhotoDetailInfoRow(s.photosInfoPath, info.filePath, copyable = true)
                                 }
                                 PhotoDetailInfoRow(
                                     s.photosInfoSpace,
@@ -999,6 +1196,41 @@ private fun ZoomablePhotoPage(
             .fillMaxSize()
             .onSizeChanged { containerSize = it }
             .pointerInput(item.space, item.id) {
+                var scrollSnapJob: Job? = null
+                var targetScale = scaleAnim.value
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            var scrollX = 0f
+                            var scrollY = 0f
+                            event.changes.forEach { change ->
+                                scrollX += change.scrollDelta.x
+                                scrollY += change.scrollDelta.y
+                            }
+                            // Only zoom on predominantly vertical wheel/scroll gestures so horizontal trackpad swipes still page
+                            val absY = kotlin.math.abs(scrollY)
+                            val absX = kotlin.math.abs(scrollX)
+                            if (absY > absX && absY > 0.05f) {
+                                val base = if (scrollSnapJob?.isActive == true) targetScale else scaleAnim.value
+                                val factor = if (scrollY < 0f) 1.18f else 1f / 1.18f
+                                val nextScale = (base * factor).coerceIn(1f, 8f)
+                                targetScale = if (nextScale <= 1.02f) 1f else nextScale
+                                val nextOffset = if (targetScale <= 1f) Offset.Zero else clampOffset(offsetAnim.value, targetScale)
+                                zoomAnimJob?.cancel()
+                                scrollSnapJob?.cancel()
+                                val snapScale = targetScale
+                                scrollSnapJob = scope.launch {
+                                    scaleAnim.snapTo(snapScale)
+                                    offsetAnim.snapTo(nextOffset)
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            }
+            .pointerInput(item.space, item.id) {
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { tapOffset ->
@@ -1132,18 +1364,33 @@ private fun ZoomablePhotoPage(
 private fun PhotoDetailInfoRow(
     label: String,
     value: String,
+    copyable: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SelectionContainer {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (copyable && value.isNotBlank()) {
+            DsmgrCopyIconButton(textToCopy = value)
+        }
     }
 }
 
@@ -1172,26 +1419,15 @@ private fun formatCoord(value: Double): String {
     return scaled.toString()
 }
 
-private fun formatPhotoTimestamp(epochSec: Long): String {
-    if (epochSec <= 0L) return ""
-    val days = kotlin.math.floor(epochSec.toDouble() / 86400.0).toLong()
-    val remSec = (epochSec - days * 86400L).coerceIn(0L, 86399L)
-    val hour = remSec / 3600L
-    val minute = (remSec % 3600L) / 60L
-    val second = remSec % 60L
-
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm, UTC)
-    val z = days + 719468L
-    val era = (if (z >= 0) z else z - 146096L) / 146097L
-    val doe = z - era * 146097L
-    val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
-    val y = yoe + era * 400L
-    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
-    val mp = (5L * doy + 2L) / 153L
-    val day = doy - (153L * mp + 2L) / 5L + 1L
-    val month = mp + (if (mp < 10L) 3L else -9L)
-    val year = y + (if (month <= 2L) 1L else 0L)
-
-    fun pad2(v: Long) = v.toString().padStart(2, '0')
-    return "$year-${pad2(month)}-${pad2(day)} ${pad2(hour)}:${pad2(minute)}:${pad2(second)} UTC"
+private fun guessVideoMimeType(filename: String): String = when (filename.substringAfterLast('.', "").lowercase()) {
+    "mp4", "m4v" -> "video/mp4"
+    "mov" -> "video/quicktime"
+    "mkv" -> "video/x-matroska"
+    "webm" -> "video/webm"
+    "avi" -> "video/x-msvideo"
+    "3gp" -> "video/3gpp"
+    else -> "video/*"
 }
+
+private fun formatPhotoTimestamp(epochSec: Long): String =
+    com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds(epochSec)

@@ -60,6 +60,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +92,7 @@ import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
@@ -224,7 +232,7 @@ private fun ThemedRoot(
         LocalFullScreenOverlay provides fullScreenOverlayState,
     ) {
         DsmgrTheme(darkTheme = darkTheme) {
-            if (fullScreenOverlayState.content == null) {
+            if (fullScreenOverlayState.content == null && themeMode != AppThemeMode.SYSTEM) {
                 PlatformDarkSystemBarsEffect(darkBackground = darkTheme)
             }
             Box(modifier = Modifier.fillMaxSize()) {
@@ -425,6 +433,7 @@ private fun AdaptiveMainShell(sessionKey: String) {
     var showToolSwitcher by remember { mutableStateOf(false) }
     var showAgentOverlay by remember { mutableStateOf(false) }
     var agentInitialPrompt by remember { mutableStateOf<String?>(null) }
+    var globalRefreshTick by remember { mutableStateOf(0) }
 
     val openAgent: (String?) -> Unit = { prompt ->
         agentInitialPrompt = prompt
@@ -457,11 +466,37 @@ private fun AdaptiveMainShell(sessionKey: String) {
         selectedTabName = target.name
     }
 
-    CompositionLocalProvider(LocalPollingPaused provides showAgentOverlay) {
+    CompositionLocalProvider(
+        LocalPollingPaused provides showAgentOverlay,
+        LocalGlobalRefreshTick provides globalRefreshTick,
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.sheetCanvas),
+                .background(palette.sheetCanvas)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.isMetaPressed || keyEvent.isCtrlPressed)
+                    ) {
+                        when (keyEvent.key) {
+                            Key.K -> {
+                                showAgentOverlay = !showAgentOverlay
+                                true
+                            }
+                            Key.R -> {
+                                if (!showAgentOverlay) {
+                                    globalRefreshTick++
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
         ) {
         val useRail = maxWidth >= 680.dp
 
@@ -839,6 +874,7 @@ private fun TabContent(
                 onSelectTab(target)
             },
             onOpenAiAssistant = { onOpenAgent(null) },
+            onAskAi = { prompt -> onOpenAgent(prompt) },
         )
         MainTab.Files -> FilesScreen(
             isPageActive = isPageActive,
@@ -862,11 +898,15 @@ private fun TabContent(
             },
         )
         MainTab.Downloads -> DownloadStationScreen()
-        MainTab.Storage -> StorageScreen()
+        MainTab.Storage -> StorageScreen(
+            onAskAi = { prompt -> onOpenAgent(prompt) },
+        )
         MainTab.Packages -> PackagesScreen()
         MainTab.Vmm -> VmmScreen()
-        MainTab.Logs -> LogsScreen()
+        MainTab.Logs -> LogsScreen(
+            onAskAi = { prompt -> onOpenAgent(prompt) },
+        )
         MainTab.ControlPanel -> ControlPanelScreen()
-        MainTab.Settings -> SettingsScreen()
+        MainTab.Settings -> SettingsScreen(isPageActive = isPageActive)
     }
 }

@@ -33,6 +33,8 @@ interface FileStationRepository {
     suspend fun createSharingLink(path: String, password: String? = null): DsmResult<SharedLink>
     suspend fun deleteSharingLink(linkId: String): DsmResult<Unit>
     suspend fun readTextPreview(path: String): DsmResult<String>
+    suspend fun readImageBytes(path: String, maxBytes: Int = 15 * 1024 * 1024): DsmResult<ByteArray> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Download"))
 }
 
 class DefaultFileStationRepository(
@@ -176,6 +178,9 @@ class DefaultFileStationRepository(
 
     override suspend fun readTextPreview(path: String): DsmResult<String> =
         authRepository.withActiveClient { FileStationApi(it).readTextPreview(path) }
+
+    override suspend fun readImageBytes(path: String, maxBytes: Int): DsmResult<ByteArray> =
+        authRepository.withActiveClient { FileStationApi(it).readImageBytes(path, maxBytes) }
 
     companion object {
         private const val MAX_DIR_CACHE_ENTRIES = 24

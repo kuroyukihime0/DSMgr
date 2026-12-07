@@ -20,12 +20,14 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,10 +46,13 @@ import com.iky.dsmgr.core.model.SystemLogEntry
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -62,6 +67,7 @@ private enum class LogLevelFilter {
 @Composable
 fun LogsScreen(
     modifier: Modifier = Modifier,
+    onAskAi: ((String) -> Unit)? = null,
     logRepository: LogCenterRepository = koinInject(),
 ) {
     val s = strings
@@ -89,6 +95,10 @@ fun LogsScreen(
         } finally {
             isLoading = false
         }
+    }
+
+    OnGlobalRefresh {
+        reload()
     }
 
     LaunchedEffect(Unit) {
@@ -198,7 +208,11 @@ fun LogsScreen(
                 val pageFiltered = remember(logs, pageFilter, query) {
                     filterLogs(logs, pageFilter, query)
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
+                DsmgrPullToRefreshBox(
+                    isRefreshing = isLoading && logs.isNotEmpty() && pagerState.currentPage == page,
+                    onRefresh = { scope.launch { reload() } },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     when {
                         isLoading && logs.isEmpty() -> {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -228,6 +242,8 @@ fun LogsScreen(
                                         modifier = Modifier.padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
+                                        val isError = entry.level.contains("err", ignoreCase = true)
+                                        val isWarn = entry.level.contains("warn", ignoreCase = true)
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -238,8 +254,6 @@ fun LogsScreen(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
-                                            val isError = entry.level.contains("err", ignoreCase = true)
-                                            val isWarn = entry.level.contains("warn", ignoreCase = true)
                                             val badgeBg = when {
                                                 isError -> MaterialTheme.colorScheme.errorContainer
                                                 isWarn -> palette.statusWarning.copy(alpha = 0.16f)
@@ -262,13 +276,42 @@ fun LogsScreen(
                                                 )
                                             }
                                         }
-                                        Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                                        if (entry.user.isNotBlank()) {
-                                            Text(
-                                                text = "${s.commonUser}: ${entry.user}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                        SelectionContainer {
+                                            Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (entry.user.isNotBlank()) {
+                                                Text(
+                                                    text = "${s.commonUser}: ${entry.user}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            } else {
+                                                Box(modifier = Modifier.size(0.dp))
+                                            }
+                                            if (onAskAi != null && (isError || isWarn)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onAskAi(s.logsAskAiPrompt(entry.level.uppercase(), entry.description))
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = DsmgrIcons.Bolt,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = s.commonAskAi,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        modifier = Modifier.padding(start = 4.dp),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

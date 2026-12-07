@@ -346,6 +346,35 @@ class FileStationApi(
         }
     }
 
+    suspend fun readImageBytes(path: String, maxBytes: Int = 15 * 1024 * 1024): DsmResult<ByteArray> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationDownload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
+
+        return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
+            when (
+                val result = client.downloadAuthenticatedPrefix(
+                    endpoint = endpoint,
+                    method = "download",
+                    extraParams = mapOf(
+                        "path" to path,
+                        "mode" to "download",
+                    ),
+                    maxBytes = maxBytes,
+                )
+            ) {
+                is DsmResult.Failure -> result
+                is DsmResult.Success -> {
+                    val (bytes, truncated) = result.data
+                    if (truncated) {
+                        DsmResult.Failure(DsmError.Network("IMAGE_TOO_LARGE"))
+                    } else {
+                        DsmResult.Success(bytes)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun uploadBytes(
         destFolderPath: String,
         fileName: String,

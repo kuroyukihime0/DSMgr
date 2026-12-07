@@ -17,8 +17,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -50,6 +52,8 @@ import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -57,6 +61,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
@@ -85,6 +90,7 @@ fun DownloadStationScreen(
     var filterName by rememberSaveable { mutableStateOf(DownloadFilter.ALL.name) }
     val filter = runCatching { DownloadFilter.valueOf(filterName) }.getOrDefault(DownloadFilter.ALL)
     var isLoading by remember { mutableStateOf(false) }
+    var isManualRefreshing by remember { mutableStateOf(false) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
     var isUnsupported by remember { mutableStateOf(false) }
     var reloadSeq by remember { mutableStateOf(0) }
@@ -95,8 +101,9 @@ fun DownloadStationScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var deletingTask by remember { mutableStateOf<DownloadTask?>(null) }
 
-    suspend fun reload() {
+    suspend fun reload(manual: Boolean = false) {
         val seq = ++reloadSeq
+        if (manual) isManualRefreshing = true
         isLoading = true
         try {
             when (val result = repository.listTasks()) {
@@ -121,12 +128,16 @@ fun DownloadStationScreen(
         } finally {
             if (seq == reloadSeq) {
                 isLoading = false
+                if (manual) isManualRefreshing = false
             }
         }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
+    OnGlobalRefresh(enabled = !isPollingPaused) {
+        reload(manual = true)
+    }
     LaunchedEffect(lifecycleOwner, isPollingPaused) {
         if (isPollingPaused) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -254,19 +265,27 @@ fun DownloadStationScreen(
                         DownloadFilter.FINISHED -> tasks.filter { it.isFinished }
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
+                DsmgrPullToRefreshBox(
+                    isRefreshing = isManualRefreshing && pagerState.currentPage == page,
+                    onRefresh = { scope.launch { reload(manual = true) } },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     when {
                         !hasLoadedOnce && isLoading && tasks.isEmpty() -> {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                         }
 
                         pageFiltered.isEmpty() -> {
-                            Text(
-                                text = s.dlEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = s.dlEmpty,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
 
                         else -> {
@@ -389,12 +408,19 @@ private fun DownloadTaskCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
+                val statusLabel = when (task.status.lowercase()) {
+                    "downloading" -> s.dlFilterActive
+                    "paused" -> s.dlFilterPaused
+                    "finished", "seeding" -> s.dlFilterFinished
+                    "" -> s.commonUnknown
+                    else -> task.status
+                }
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
-                        text = task.status.ifBlank { s.commonUnknown },
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -428,7 +454,10 @@ private fun DownloadTaskCard(
                     if (isBusy) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        if (!task.isFinished) {
+                        val canPauseOrResume = task.isPaused || task.isDownloading ||
+                            task.status.equals("waiting", ignoreCase = true) ||
+                            task.status.equals("seeding", ignoreCase = true)
+                        if (canPauseOrResume) {
                             IconButton(onClick = onPauseResume) {
                                 Icon(
                                     imageVector = if (task.isPaused) DsmgrIcons.Play else DsmgrIcons.Pause,

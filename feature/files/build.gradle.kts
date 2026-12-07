@@ -27,6 +27,7 @@ kotlin {
             implementation(projects.core.designsystem)
             implementation(projects.core.data)
             implementation(libs.koin.compose)
+            implementation(libs.coil.compose)
         }
     }
 }

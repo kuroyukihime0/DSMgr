@@ -521,6 +521,78 @@ interface DsmgrStrings {
     val dockerAskAiContainerPrompt: (String, String, String) -> String
     val dockerAskAiLogsPrompt: (String, String) -> String
 
+    // v1.5 Common & UX
+    val commonCopy: String
+    val commonCopied: String
+    val commonEdit: String
+    val commonSave: String
+    val commonAskAi: String
+    val commonRetry: String
+    val commonClearAll: String
+    val commonSelect: String
+    val commonSelectAll: String
+    val commonSelectedCount: (Int) -> String
+
+    // v1.5 OpsHub & Settings
+    val opsBentoDocker: String
+    val opsBentoDownloads: String
+    val opsBentoStorage: String
+    val settingsSslStrict: String
+    val settingsSslTofu: String
+    val settingsSslTrustAll: String
+    val settingsLogoutConfirmBody: (String) -> String
+
+    // v1.5 Dashboard & Notifications
+    val dashNotificationsTitle: String
+    val dashNotificationsEmpty: String
+    val dashNotificationsClearConfirm: String
+    val dashProcessLoadFailed: (String) -> String
+    val dashAskAiProcessPrompt: (String, Int, String) -> String
+    val dashAskAiNotifyPrompt: (String) -> String
+
+    // v1.5 Files
+    val filesTotalItems: (Int) -> String
+    val filesDeleteShareConfirm: (String) -> String
+    val filesUploadFile: String
+    val filesSortName: String
+    val filesSortSize: String
+    val filesSortTime: String
+    val filesTextSaved: String
+    val filesImagePreviewTitle: (String) -> String
+    val filesImageTooLarge: String
+
+    // v1.5 Photos
+    val photosSearchPlaceholder: String
+    val photosPlayVideo: String
+    val photosVideoDownloading: String
+    val photosVideoPlayFailed: (String) -> String
+    val photosBatchDownload: String
+    val photosBatchDelete: String
+    val photosBatchDeleteConfirm: (Int) -> String
+    val photosBatchDownloaded: (Int, Int) -> String
+    val photosBatchDeleted: (Int) -> String
+
+    // v1.5 Storage Deep Ops
+    val storageSsdCaches: (Int) -> String
+    val storageSsdCacheMode: (String) -> String
+    val storageDiskLifeRemaining: (Int) -> String
+    val storageDiskBadSectors: (Int) -> String
+    val storageDiskPowerOnHours: (Int) -> String
+    val storageAskAiPrompt: (String) -> String
+
+    // v1.5 Packages Update
+    val pkgUpdateAvailable: (String) -> String
+    val pkgUpgradeAction: String
+    val pkgUpgrading: String
+    val pkgUpgradeTriggered: (String) -> String
+
+    // v1.5 Logs AI
+    val logsAskAiPrompt: (String, String) -> String
+
+    // v1.5 Polish: Share/Open & Action Feedback
+    val commonShareOrOpen: String
+    val actionSucceeded: (action: String, target: String) -> String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

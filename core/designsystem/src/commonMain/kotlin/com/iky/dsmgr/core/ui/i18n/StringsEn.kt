@@ -514,4 +514,75 @@ object StringsEn : DsmgrStrings {
     override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
         "Please analyze the recent logs of container $name for errors or anomalies and suggest fixes:\n```\n$snippet\n```"
     }
+
+    override val commonCopy = "Copy"
+    override val commonCopied = "Copied"
+    override val commonEdit = "Edit"
+    override val commonSave = "Save"
+    override val commonAskAi = "Ask AI"
+    override val commonRetry = "Retry"
+    override val commonClearAll = "Clear All"
+    override val commonSelect = "Select"
+    override val commonSelectAll = "Select All"
+    override val commonSelectedCount: (Int) -> String = { "$it selected" }
+
+    override val opsBentoDocker = "Containers"
+    override val opsBentoDownloads = "BT / HTTP"
+    override val opsBentoStorage = "RAID / Disk"
+    override val settingsSslStrict = "Strict CA Verification"
+    override val settingsSslTofu = "Trust on First Use"
+    override val settingsSslTrustAll = "Trust Self-Signed"
+    override val settingsLogoutConfirmBody: (String) -> String = { "Sign out from $it?" }
+
+    override val dashNotificationsTitle = "DSM Notifications"
+    override val dashNotificationsEmpty = "No system notifications"
+    override val dashNotificationsClearConfirm = "Clear all DSM system notifications?"
+    override val dashProcessLoadFailed: (String) -> String = { "Failed to load processes: $it" }
+    override val dashAskAiProcessPrompt: (String, Int, String) -> String = { cmd, cpu, mem ->
+        "My NAS process `$cmd` is using CPU $cpu% and RAM $mem. What is it doing and how should I troubleshoot high resource usage?"
+    }
+    override val dashAskAiNotifyPrompt: (String) -> String = { msg ->
+        "Please explain this Synology DSM notification and advise whether action is needed:\n$msg"
+    }
+
+    override val filesTotalItems: (Int) -> String = { "$it items" }
+    override val filesDeleteShareConfirm: (String) -> String = { "Delete share link for \"$it\"? The existing link will stop working immediately." }
+    override val filesUploadFile = "Upload File"
+    override val filesSortName = "Name"
+    override val filesSortSize = "Size"
+    override val filesSortTime = "Modified"
+    override val filesTextSaved = "File saved"
+    override val filesImagePreviewTitle: (String) -> String = { "Preview: $it" }
+    override val filesImageTooLarge = "Image exceeds 15 MB. Please download it to view."
+
+    override val photosSearchPlaceholder = "Filter photos or videos by filename…"
+    override val photosPlayVideo = "Play Video"
+    override val photosVideoDownloading = "Buffering video…"
+    override val photosVideoPlayFailed: (String) -> String = { "Video playback failed: $it" }
+    override val photosBatchDownload = "Download"
+    override val photosBatchDelete = "Delete"
+    override val photosBatchDeleteConfirm: (Int) -> String = { "Permanently delete $it selected items? This cannot be undone." }
+    override val photosBatchDownloaded: (Int, Int) -> String = { ok, total -> "Downloaded $ok / $total items" }
+    override val photosBatchDeleted: (Int) -> String = { "Deleted $it items" }
+
+    override val storageSsdCaches: (Int) -> String = { "SSD Caches ($it)" }
+    override val storageSsdCacheMode: (String) -> String = { "Mode: $it" }
+    override val storageDiskLifeRemaining: (Int) -> String = { "Life $it%" }
+    override val storageDiskBadSectors: (Int) -> String = { "$it bad sectors" }
+    override val storageDiskPowerOnHours: (Int) -> String = { "$it h" }
+    override val storageAskAiPrompt: (String) -> String = { detail ->
+        "Please diagnose this Synology Storage Manager warning and recommend safe recovery steps:\n$detail"
+    }
+
+    override val pkgUpdateAvailable: (String) -> String = { "Update: $it" }
+    override val pkgUpgradeAction = "Update"
+    override val pkgUpgrading = "Updating…"
+    override val pkgUpgradeTriggered: (String) -> String = { "Started updating package: $it" }
+
+    override val logsAskAiPrompt: (String, String) -> String = { level, msg ->
+        "Please explain the root cause and troubleshooting steps for this Synology [$level] log:\n$msg"
+    }
+
+    override val commonShareOrOpen = "Open / Share"
+    override val actionSucceeded: (String, String) -> String = { action, target -> "$action succeeded: $target" }
 }

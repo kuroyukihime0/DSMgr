@@ -81,6 +81,21 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 1
     }
+    val CorePackageServer = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package.Server"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val CorePackageInstallation = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.Package.Installation"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 2
+    }
+    val DsmNotify = object : SynoApiSpec {
+        override val apiName = "SYNO.Core.DSMNotify"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 1
+    }
     val FileStationList = object : SynoApiSpec {
         override val apiName = "SYNO.FileStation.List"
         override val minSupportedVersion = 2
