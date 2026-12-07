@@ -1,5 +1,6 @@
 package com.iky.dsmgr.feature.files
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,14 +12,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -46,19 +50,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.data.TransferRepository
+import com.iky.dsmgr.core.data.pickLocalFileForUpload
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
+import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
+import com.iky.dsmgr.core.model.SortDirection
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
+import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
+import com.iky.dsmgr.core.ui.components.FullScreenOverlay
+import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -84,8 +100,15 @@ fun FilesScreen(
         mutableStateOf(fileStationRepository.getCachedDirectory(currentPath).orEmpty())
     }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortByName by rememberSaveable { mutableStateOf(FileSortBy.NAME.name) }
+    var sortAsc by rememberSaveable { mutableStateOf(true) }
+    val sortBy = runCatching { FileSortBy.valueOf(sortByName) }.getOrDefault(FileSortBy.NAME)
+    val sortDirection = if (sortAsc) SortDirection.ASC else SortDirection.DESC
+    var showSortMenu by remember { mutableStateOf(false) }
+
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusCopyText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -100,9 +123,18 @@ fun FilesScreen(
     var renamingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var deletingEntry by remember { mutableStateOf<FileEntry?>(null) }
     var inspectingEntry by remember { mutableStateOf<FileEntry?>(null) }
-    var previewTitle by remember { mutableStateOf<String?>(null) }
+    var previewEntry by remember { mutableStateOf<FileEntry?>(null) }
     var previewContent by remember { mutableStateOf<String?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+    var previewSaveError by remember { mutableStateOf<String?>(null) }
+    var isEditingPreview by remember { mutableStateOf(false) }
+    var editedPreviewContent by remember { mutableStateOf("") }
+    var isSavingPreview by remember { mutableStateOf(false) }
     var isLoadingPreview by remember { mutableStateOf(false) }
+    var imagePreviewEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var imagePreviewBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var isLoadingImagePreview by remember { mutableStateOf(false) }
+    var imagePreviewError by remember { mutableStateOf<String?>(null) }
     var listRequestSeq by remember { mutableStateOf(0) }
     var previewRequestSeq by remember { mutableStateOf(0) }
     val listState = rememberLazyListState()
@@ -154,24 +186,75 @@ fun FilesScreen(
         }
     }
 
+    fun closeImagePreview() {
+        previewRequestSeq++
+        imagePreviewEntry = null
+        imagePreviewBytes = null
+        imagePreviewError = null
+        isLoadingImagePreview = false
+    }
+
+    fun closeTextPreview() {
+        previewRequestSeq++
+        previewEntry = null
+        previewContent = null
+        previewError = null
+        previewSaveError = null
+        isEditingPreview = false
+        isLoadingPreview = false
+    }
+
     fun openTextPreview(entry: FileEntry) {
         val seq = ++previewRequestSeq
-        previewTitle = entry.name
+        previewEntry = entry
         previewContent = null
+        previewError = null
+        previewSaveError = null
+        isEditingPreview = false
+        editedPreviewContent = ""
         isLoadingPreview = true
         scope.launch {
             try {
                 when (val res = fileStationRepository.readTextPreview(entry.path)) {
-                    is DsmResult.Success -> if (seq == previewRequestSeq && previewTitle == entry.name) {
+                    is DsmResult.Success -> if (seq == previewRequestSeq && previewEntry?.path == entry.path) {
                         previewContent = res.data
+                        editedPreviewContent = res.data
                     }
-                    is DsmResult.Failure -> if (seq == previewRequestSeq && previewTitle == entry.name) {
-                        previewContent = s.filesPreviewFailed(s.errorMessage(res.error))
+                    is DsmResult.Failure -> if (seq == previewRequestSeq && previewEntry?.path == entry.path) {
+                        previewError = s.filesPreviewFailed(s.errorMessage(res.error))
                     }
                 }
             } finally {
                 if (seq == previewRequestSeq) {
                     isLoadingPreview = false
+                }
+            }
+        }
+    }
+
+    fun openImagePreview(entry: FileEntry) {
+        val seq = ++previewRequestSeq
+        imagePreviewEntry = entry
+        imagePreviewBytes = null
+        imagePreviewError = null
+        isLoadingImagePreview = true
+        scope.launch {
+            try {
+                when (val res = fileStationRepository.readImageBytes(entry.path)) {
+                    is DsmResult.Success -> if (seq == previewRequestSeq && imagePreviewEntry?.path == entry.path) {
+                        imagePreviewBytes = res.data
+                    }
+                    is DsmResult.Failure -> if (seq == previewRequestSeq && imagePreviewEntry?.path == entry.path) {
+                        imagePreviewError = if (res.error is DsmError.Network && (res.error as DsmError.Network).message == "IMAGE_TOO_LARGE") {
+                            s.filesImageTooLarge
+                        } else {
+                            s.filesPreviewFailed(s.errorMessage(res.error))
+                        }
+                    }
+                }
+            } finally {
+                if (seq == previewRequestSeq) {
+                    isLoadingImagePreview = false
                 }
             }
         }
@@ -202,9 +285,16 @@ fun FilesScreen(
         entries.distinctBy { it.path }
     }
 
-    val filteredEntries = remember(uniqueEntries, searchQuery) {
+    val filteredEntries = remember(uniqueEntries, searchQuery, sortBy, sortDirection) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) uniqueEntries else uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
+        val matched = if (q.isEmpty()) uniqueEntries else uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
+        val baseComparator: Comparator<FileEntry> = when (sortBy) {
+            FileSortBy.NAME -> compareBy { it.name.lowercase() }
+            FileSortBy.SIZE -> compareBy<FileEntry> { it.sizeBytes }.thenBy { it.name.lowercase() }
+            FileSortBy.MTIME -> compareBy<FileEntry> { it.modifiedEpochSeconds }.thenBy { it.name.lowercase() }
+        }
+        val directional = if (sortDirection == SortDirection.ASC) baseComparator else baseComparator.reversed()
+        matched.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.then(directional))
     }
 
     LaunchedEffect(currentPath, loadedPathKey, filteredEntries.size, isLoading) {
@@ -228,8 +318,12 @@ fun FilesScreen(
     val palette = dsmgrColors
     var showHeaderMenu by remember { mutableStateOf(false) }
 
-    backHandler(currentPath != null) {
-        navigateTo(parentPathOf(currentPath), restoreScroll = true)
+    backHandler(imagePreviewEntry != null || currentPath != null) {
+        if (imagePreviewEntry != null) {
+            closeImagePreview()
+        } else {
+            navigateTo(parentPathOf(currentPath), restoreScroll = true)
+        }
     }
 
     DsmgrPageShell(
@@ -287,6 +381,29 @@ fun FilesScreen(
                     onDismissRequest = { showHeaderMenu = false },
                 ) {
                     if (currentPath != null) {
+                        DropdownMenuItem(
+                            text = { Text(s.filesUploadFile) },
+                            leadingIcon = { Icon(DsmgrIcons.Upload, contentDescription = null) },
+                            onClick = {
+                                showHeaderMenu = false
+                                val parent = currentPath ?: return@DropdownMenuItem
+                                scope.launch {
+                                    val picked = pickLocalFileForUpload() ?: return@launch
+                                    errorText = null
+                                    statusCopyText = null
+                                    statusMessage = s.filesUploading(picked.name)
+                                    val task = transferRepository.uploadFile(parent, picked.name, picked.bytes)
+                                    if (task.status == TransferStatus.COMPLETED) {
+                                        statusMessage = s.filesUploaded(picked.name)
+                                        fileStationRepository.invalidateDirectory(parent)
+                                        if (currentPath == parent) reload(parent)
+                                    } else {
+                                        statusMessage = null
+                                        errorText = s.filesUploadFailed(task.errorMessage.orEmpty())
+                                    }
+                                }
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text(s.filesCreateFolder) },
                             leadingIcon = { Icon(DsmgrIcons.CreateNewFolder, contentDescription = null) },
@@ -366,40 +483,104 @@ fun FilesScreen(
             DsmgrBanner(
                 text = statusMessage.orEmpty(),
                 isError = false,
-                onDismiss = { statusMessage = null },
+                copyText = statusCopyText,
+                onDismiss = {
+                    statusMessage = null
+                    statusCopyText = null
+                },
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        DsmgrPullToRefreshBox(
+            isRefreshing = isLoading && entries.isNotEmpty(),
+            onRefresh = { scope.launch { reload() } },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
             when {
                 (isLoading || !hasBeenActive) && entries.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
                 filteredEntries.isEmpty() -> {
-                    Text(
-                        text = if (searchQuery.isBlank()) s.filesEmptyDir else s.filesNoMatch,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (searchQuery.isBlank()) s.filesEmptyDir else s.filesNoMatch,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 else -> {
                     val countText = if (searchQuery.isBlank()) {
-                        s.photosTotalItems(uniqueEntries.size)
+                        s.filesTotalItems(uniqueEntries.size)
                     } else {
                         "${filteredEntries.size} / ${uniqueEntries.size}"
                     }
+                    val sortLabel = when (sortBy) {
+                        FileSortBy.NAME -> s.filesSortName
+                        FileSortBy.SIZE -> s.filesSortSize
+                        FileSortBy.MTIME -> s.filesSortTime
+                    } + if (sortAsc) " ↑" else " ↓"
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Text(
-                            text = countText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 4.dp, bottom = 6.dp),
-                        )
+                                .padding(start = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = countText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box {
+                                TextButton(
+                                    onClick = { showSortMenu = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = DsmgrIcons.Sort,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = sortLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(start = 4.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                ) {
+                                    listOf(
+                                        FileSortBy.NAME to s.filesSortName,
+                                        FileSortBy.SIZE to s.filesSortSize,
+                                        FileSortBy.MTIME to s.filesSortTime,
+                                    ).forEach { (option, label) ->
+                                        val selected = sortBy == option
+                                        val suffix = if (selected) (if (sortAsc) " ↑" else " ↓") else ""
+                                        DropdownMenuItem(
+                                            text = { Text("$label$suffix") },
+                                            onClick = {
+                                                if (selected) {
+                                                    sortAsc = !sortAsc
+                                                } else {
+                                                    sortByName = option.name
+                                                    sortAsc = option == FileSortBy.NAME
+                                                }
+                                                showSortMenu = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -413,18 +594,24 @@ fun FilesScreen(
                                 onClick = {
                                     when {
                                         entry.isDirectory -> navigateTo(entry.path, restoreScroll = false)
+                                        isImagePreviewable(entry.name) -> openImagePreview(entry)
                                         isTextPreviewable(entry.name) -> openTextPreview(entry)
                                         else -> inspectingEntry = entry
                                     }
                                 },
-                                onPreviewText = { openTextPreview(entry) },
+                                onPreviewText = {
+                                    if (isImagePreviewable(entry.name)) openImagePreview(entry)
+                                    else openTextPreview(entry)
+                                },
                                 onDownload = {
                                     errorText = null
+                                    statusCopyText = null
                                     statusMessage = s.filesDownloading(entry.name)
                                     scope.launch {
                                         val task = transferRepository.downloadFile(entry.path, entry.name)
                                         if (task.status == TransferStatus.COMPLETED) {
                                             errorText = null
+                                            statusCopyText = null
                                             statusMessage = s.filesDownloadedTo(task.localPath.orEmpty())
                                         } else {
                                             statusMessage = null
@@ -438,9 +625,11 @@ fun FilesScreen(
                                             is DsmResult.Success -> {
                                                 errorText = null
                                                 statusMessage = s.filesShareCreated(res.data.url)
+                                                statusCopyText = res.data.url
                                             }
                                             is DsmResult.Failure -> {
                                                 statusMessage = null
+                                                statusCopyText = null
                                                 errorText = s.filesShareCreateFailed(s.errorMessage(res.error))
                                             }
                                         }
@@ -532,8 +721,14 @@ fun FilesScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(link.name.ifBlank { link.path }, style = MaterialTheme.typography.bodyMedium)
-                                        Text(link.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        SelectionContainer {
+                                            Text(link.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
+                                    DsmgrCopyIconButton(
+                                        textToCopy = link.url,
+                                        contentDescription = s.commonCopy,
+                                    )
                                     if (deletingShareLinkId == link.id) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     } else {
@@ -560,7 +755,7 @@ fun FilesScreen(
         AlertDialog(
             onDismissRequest = { deletingShareLink = null },
             title = { Text(s.commonDelete) },
-            text = { Text(s.dockerDeleteConfirm(link.name.ifBlank { link.path })) },
+            text = { Text(s.filesDeleteShareConfirm(link.name.ifBlank { link.path })) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -635,32 +830,202 @@ fun FilesScreen(
         )
     }
 
-    previewTitle?.let { title ->
+    previewEntry?.let { targetEntry ->
+        val canEdit = !isLoadingPreview && previewError == null && currentPath != null && previewContent != null &&
+            !previewContent.orEmpty().contains("...（内容过长，已截断预览）")
         AlertDialog(
-            onDismissRequest = { previewTitle = null },
-            title = { Text(s.filesPreviewTitle(title)) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 400.dp)
-                        .verticalScroll(rememberScrollState()),
+            onDismissRequest = { if (!isSavingPreview) closeTextPreview() },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    if (isLoadingPreview) {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        Text(
-                            text = previewContent.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
+                    Text(
+                        text = s.filesPreviewTitle(targetEntry.name),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!isLoadingPreview && previewError == null && !previewContent.isNullOrEmpty()) {
+                        DsmgrCopyIconButton(
+                            textToCopy = if (isEditingPreview) editedPreviewContent else previewContent.orEmpty(),
+                            contentDescription = s.commonCopy,
                         )
                     }
                 }
             },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (previewSaveError != null) {
+                        DsmgrBanner(
+                            text = previewSaveError.orEmpty(),
+                            isError = true,
+                            onDismiss = { previewSaveError = null },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 400.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        when {
+                            isLoadingPreview -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                            previewError != null -> Text(
+                                text = previewError.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            isEditingPreview -> OutlinedTextField(
+                                value = editedPreviewContent,
+                                onValueChange = {
+                                    editedPreviewContent = it
+                                    previewSaveError = null
+                                },
+                                enabled = !isSavingPreview,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
+                            )
+                            else -> SelectionContainer {
+                                Text(
+                                    text = previewContent.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { previewTitle = null }) { Text(s.commonClose) }
+                if (isEditingPreview) {
+                    TextButton(
+                        enabled = !isSavingPreview,
+                        onClick = {
+                            val parent = parentPathOf(targetEntry.path) ?: currentPath ?: return@TextButton
+                            scope.launch {
+                                isSavingPreview = true
+                                previewSaveError = null
+                                try {
+                                    val task = transferRepository.uploadTextFile(parent, targetEntry.name, editedPreviewContent)
+                                    if (task.status == TransferStatus.COMPLETED) {
+                                        previewContent = editedPreviewContent
+                                        isEditingPreview = false
+                                        statusCopyText = null
+                                        statusMessage = s.filesTextSaved
+                                        fileStationRepository.invalidateDirectory(parent)
+                                        if (currentPath == parent) reload(parent)
+                                    } else {
+                                        previewSaveError = s.filesUploadFailed(task.errorMessage.orEmpty())
+                                    }
+                                } finally {
+                                    isSavingPreview = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isSavingPreview) s.commonSaving else s.commonSave)
+                    }
+                } else {
+                    TextButton(onClick = { closeTextPreview() }) { Text(s.commonClose) }
+                }
+            },
+            dismissButton = {
+                if (isEditingPreview) {
+                    TextButton(
+                        enabled = !isSavingPreview,
+                        onClick = {
+                            editedPreviewContent = previewContent.orEmpty()
+                            previewSaveError = null
+                            isEditingPreview = false
+                        },
+                    ) { Text(s.commonCancel) }
+                } else if (canEdit) {
+                    TextButton(onClick = { isEditingPreview = true }) { Text(s.commonEdit) }
+                }
             },
         )
+    }
+
+    imagePreviewEntry?.let { targetImage ->
+        FullScreenOverlay {
+            PlatformDarkSystemBarsEffect(darkBackground = true)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+            ) {
+                when {
+                    isLoadingImagePreview -> CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                    imagePreviewError != null -> Text(
+                        text = imagePreviewError.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    )
+                    imagePreviewBytes != null -> AsyncImage(
+                        model = imagePreviewBytes,
+                        contentDescription = targetImage.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(vertical = 56.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IconButton(onClick = { closeImagePreview() }) {
+                        Icon(
+                            imageVector = DsmgrIcons.Close,
+                            contentDescription = s.commonClose,
+                            tint = Color.White,
+                        )
+                    }
+                    Text(
+                        text = targetImage.name,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = {
+                            val entry = targetImage
+                            closeImagePreview()
+                            errorText = null
+                            statusCopyText = null
+                            statusMessage = s.filesDownloading(entry.name)
+                            scope.launch {
+                                val task = transferRepository.downloadFile(entry.path, entry.name)
+                                if (task.status == TransferStatus.COMPLETED) {
+                                    statusMessage = s.filesDownloadedTo(task.localPath.orEmpty())
+                                } else {
+                                    statusMessage = null
+                                    errorText = s.filesDownloadFailed(task.errorMessage.orEmpty())
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = DsmgrIcons.Download,
+                            contentDescription = s.filesMenuDownload,
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     renamingEntry?.let { target ->
@@ -729,7 +1094,19 @@ fun FilesScreen(
             title = { Text(target.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${s.filesInspectPath}: ${target.path}", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text("${s.filesInspectPath}: ${target.path}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        DsmgrCopyIconButton(
+                            textToCopy = target.path,
+                            contentDescription = s.commonCopy,
+                        )
+                    }
                     Text(
                         "${s.filesInspectType}: ${if (target.isDirectory) s.filesTypeFolder else s.filesTypeFile}",
                         style = MaterialTheme.typography.bodySmall,
@@ -981,6 +1358,11 @@ private fun parentPathOf(path: String?): String? {
     if (path.isNullOrBlank()) return null
     val idx = path.lastIndexOf('/')
     return if (idx <= 0) null else path.substring(0, idx)
+}
+
+private fun isImagePreviewable(fileName: String): Boolean {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp")
 }
 
 private fun formatFileSize(bytes: Long): String {

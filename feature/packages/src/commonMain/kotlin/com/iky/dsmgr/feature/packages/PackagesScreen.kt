@@ -44,6 +44,7 @@ import com.iky.dsmgr.core.model.InstalledPackage
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -75,21 +76,29 @@ fun PackagesScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var busyPackageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var stoppingPackage by remember { mutableStateOf<InstalledPackage?>(null) }
+    var upgradingPackage by remember { mutableStateOf<InstalledPackage?>(null) }
+    var reloadSeq by remember { mutableStateOf(0) }
 
     suspend fun reload() {
+        val seq = ++reloadSeq
         isLoading = true
         try {
             when (val result = packageRepository.listInstalled()) {
-                is DsmResult.Success -> {
+                is DsmResult.Success -> if (seq == reloadSeq) {
                     packages = result.data
                     errorText = null
                 }
-                is DsmResult.Failure -> errorText = s.pkgLoadFailed(s.errorMessage(result.error))
+                is DsmResult.Failure -> if (seq == reloadSeq) {
+                    errorText = s.pkgLoadFailed(s.errorMessage(result.error))
+                }
             }
         } finally {
-            isLoading = false
+            if (seq == reloadSeq) {
+                isLoading = false
+            }
         }
     }
 
@@ -106,6 +115,28 @@ fun PackagesScreen(
                 when (res) {
                     is DsmResult.Success -> reload()
                     is DsmResult.Failure -> errorText = s.pkgOpFailed(s.errorMessage(res.error))
+                }
+            } finally {
+                busyPackageIds = busyPackageIds - pkg.id
+            }
+        }
+    }
+
+    fun executeUpgrade(pkg: InstalledPackage) {
+        if (pkg.id in busyPackageIds) return
+        scope.launch {
+            busyPackageIds = busyPackageIds + pkg.id
+            try {
+                when (val res = packageRepository.upgrade(pkg.id, pkg.upgradeUrl)) {
+                    is DsmResult.Success -> {
+                        errorText = null
+                        statusText = s.pkgUpgradeTriggered(pkg.name)
+                        reload()
+                    }
+                    is DsmResult.Failure -> {
+                        statusText = null
+                        errorText = s.pkgOpFailed(s.errorMessage(res.error))
+                    }
                 }
             } finally {
                 busyPackageIds = busyPackageIds - pkg.id
@@ -196,6 +227,12 @@ fun PackagesScreen(
                     isError = true,
                     onDismiss = { errorText = null },
                 )
+            } else if (statusText != null) {
+                DsmgrBanner(
+                    text = statusText.orEmpty(),
+                    isError = false,
+                    onDismiss = { statusText = null },
+                )
             }
 
             HorizontalPager(
@@ -218,7 +255,11 @@ fun PackagesScreen(
                         matchFilter && matchQuery
                     }
                 }
-                Box(modifier = Modifier.fillMaxSize()) {
+                DsmgrPullToRefreshBox(
+                    isRefreshing = isLoading && packages.isNotEmpty() && pagerState.currentPage == page,
+                    onRefresh = { scope.launch { reload() } },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     when {
                         isLoading && packages.isEmpty() -> {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -251,6 +292,11 @@ fun PackagesScreen(
                                             executeToggle(pkg)
                                         }
                                     },
+                                    onUpgrade = if (pkg.availableUpdateVersion != null) {
+                                        { upgradingPackage = pkg }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -281,6 +327,27 @@ fun PackagesScreen(
             },
         )
     }
+
+    upgradingPackage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { upgradingPackage = null },
+            title = { Text(s.pkgUpgradeAction) },
+            text = { Text("${target.name} (${target.version} → ${target.availableUpdateVersion.orEmpty()})") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        upgradingPackage = null
+                        executeUpgrade(target)
+                    },
+                ) {
+                    Text(s.pkgUpgradeAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { upgradingPackage = null }) { Text(s.commonCancel) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -289,6 +356,7 @@ private fun PackageCard(
     s: DsmgrStrings,
     isBusy: Boolean,
     onToggle: () -> Unit,
+    onUpgrade: (() -> Unit)? = null,
 ) {
     DsmgrCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -336,6 +404,19 @@ private fun PackageCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (pkg.availableUpdateVersion != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = s.pkgUpdateAvailable(pkg.availableUpdateVersion!!),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 if (pkg.description.isNotBlank()) {
                     Text(
                         text = pkg.description,
@@ -349,11 +430,24 @@ private fun PackageCard(
             if (isBusy) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
             } else {
-                IconButton(onClick = onToggle) {
-                    Icon(
-                        imageVector = if (pkg.isRunning) DsmgrIcons.Stop else DsmgrIcons.Play,
-                        contentDescription = if (pkg.isRunning) s.pkgStop else s.pkgStart,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (onUpgrade != null) {
+                        TextButton(
+                            onClick = onUpgrade,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(s.pkgUpgradeAction, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    IconButton(onClick = onToggle) {
+                        Icon(
+                            imageVector = if (pkg.isRunning) DsmgrIcons.Stop else DsmgrIcons.Play,
+                            contentDescription = if (pkg.isRunning) s.pkgStop else s.pkgStart,
+                        )
+                    }
                 }
             }
         }

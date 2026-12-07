@@ -54,6 +54,7 @@ import com.iky.dsmgr.core.model.SharedFolderInfo
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -98,6 +99,7 @@ fun ControlPanelScreen(
     var sshPortText by remember { mutableStateOf("22") }
     var telnetEnabled by remember { mutableStateOf(false) }
     var sshLoaded by remember { mutableStateOf(false) }
+    var sshDirty by remember { mutableStateOf(false) }
 
     suspend fun loadTab(tab: ControlPanelTab) {
         val seq = (tabRequestSeqByTab[tab] ?: 0) + 1
@@ -145,6 +147,7 @@ fun ControlPanelScreen(
                         sshPortText = res.data.port.toString()
                         telnetEnabled = res.data.enableTelnet
                         sshLoaded = true
+                        sshDirty = false
                         errorText = null
                     }
                     is DsmResult.Failure -> if (seq == tabRequestSeqByTab[tab]) {
@@ -168,6 +171,7 @@ fun ControlPanelScreen(
 
     LaunchedEffect(selectedTab) {
         statusMessage = null
+        if (selectedTab == ControlPanelTab.SSH && sshLoaded && sshDirty) return@LaunchedEffect
         loadTab(selectedTab)
     }
 
@@ -254,8 +258,22 @@ fun ControlPanelScreen(
                 beyondViewportPageCount = 1,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) { page ->
-                Box(modifier = Modifier.fillMaxSize()) {
-                when (ControlPanelTab.entries[page]) {
+                val pageTab = ControlPanelTab.entries[page]
+                val hasPageData = when (pageTab) {
+                    ControlPanelTab.TASKS -> tasks.isNotEmpty()
+                    ControlPanelTab.SHARES -> shares.isNotEmpty()
+                    ControlPanelTab.USERS -> users.isNotEmpty()
+                    ControlPanelTab.SSH -> sshLoaded
+                }
+                DsmgrPullToRefreshBox(
+                    isRefreshing = isLoading && loadingTab == pageTab && hasPageData && pagerState.currentPage == page,
+                    onRefresh = {
+                        if (pageTab == ControlPanelTab.SSH && isSavingSsh) return@DsmgrPullToRefreshBox
+                        scope.launch { loadTab(pageTab) }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                when (pageTab) {
                     ControlPanelTab.TASKS -> {
                         when {
                             (loadingTab == ControlPanelTab.TASKS || ControlPanelTab.TASKS !in loadedTabs) && tasks.isEmpty() -> {
@@ -509,13 +527,19 @@ fun ControlPanelScreen(
                                         Switch(
                                             checked = sshEnabled,
                                             enabled = sshLoaded && !isSavingSsh,
-                                            onCheckedChange = { sshEnabled = it },
+                                            onCheckedChange = {
+                                                sshEnabled = it
+                                                sshDirty = true
+                                            },
                                         )
                                     }
 
                                     OutlinedTextField(
                                         value = sshPortText,
-                                        onValueChange = { sshPortText = it.filter(Char::isDigit).take(5) },
+                                        onValueChange = {
+                                            sshPortText = it.filter(Char::isDigit).take(5)
+                                            sshDirty = true
+                                        },
                                         label = { Text(s.cpSshPort) },
                                         singleLine = true,
                                         enabled = sshLoaded && !isSavingSsh,
@@ -540,6 +564,7 @@ fun ControlPanelScreen(
                                                     when (val res = repository.setSshSettings(sshEnabled, port, telnetEnabled)) {
                                                         is DsmResult.Success -> {
                                                             errorText = null
+                                                            sshDirty = false
                                                             statusMessage = s.cpSshSaved
                                                         }
                                                         is DsmResult.Failure -> {

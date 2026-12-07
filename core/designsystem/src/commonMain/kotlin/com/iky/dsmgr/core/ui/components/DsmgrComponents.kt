@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,20 +31,28 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
+import kotlinx.coroutines.delay
 
 /**
  * Signature two-layer soft-tonal page container:
@@ -510,6 +521,69 @@ fun DsmgrSearchField(
 }
 
 /**
+ * Unified pull-to-refresh wrapper for scrollable pages.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DsmgrPullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        modifier = modifier,
+        content = content,
+    )
+}
+
+/**
+ * Compact one-click copy icon button with brief checkmark feedback.
+ */
+@Composable
+fun DsmgrCopyIconButton(
+    textToCopy: String,
+    contentDescription: String? = null,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier: Modifier = Modifier,
+) {
+    val clipboardManager = LocalClipboardManager.current
+    var copied by remember(textToCopy) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500L)
+            copied = false
+        }
+    }
+    IconButton(
+        onClick = {
+            if (textToCopy.isNotEmpty()) {
+                clipboardManager.setText(AnnotatedString(textToCopy))
+                copied = true
+            }
+        },
+        modifier = modifier.size(32.dp),
+    ) {
+        if (copied) {
+            Text(
+                text = "✓",
+                style = MaterialTheme.typography.labelMedium,
+                color = dsmgrColors.statusSuccess,
+            )
+        } else {
+            Icon(
+                imageVector = DsmgrIcons.Copy,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
  * Unified dismissible status or error banner.
  */
 @Composable
@@ -517,6 +591,7 @@ fun DsmgrBanner(
     text: String,
     isError: Boolean = false,
     onDismiss: (() -> Unit)? = null,
+    copyText: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val bg = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainer
@@ -531,12 +606,19 @@ fun DsmgrBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = text,
-                color = fg,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = text,
+                    color = fg,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (!copyText.isNullOrBlank()) {
+                DsmgrCopyIconButton(
+                    textToCopy = copyText,
+                    tint = fg,
+                )
+            }
             if (onDismiss != null) {
                 IconButton(
                     onClick = onDismiss,

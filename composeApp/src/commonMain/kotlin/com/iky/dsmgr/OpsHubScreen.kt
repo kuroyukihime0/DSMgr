@@ -72,7 +72,7 @@ internal fun OpsHubScreen(
                 DsmgrBentoTile(
                     icon = DsmgrIcons.Container,
                     title = s.tabDocker,
-                    caption = "Container",
+                    caption = s.opsBentoDocker,
                     dotColor = palette.statusInfo,
                     iconTint = Color(0xFF0284C7),
                     iconBg = Color(0xFF0284C7).copy(alpha = 0.12f),
@@ -82,7 +82,7 @@ internal fun OpsHubScreen(
                 DsmgrBentoTile(
                     icon = DsmgrIcons.Download,
                     title = s.tabDownloads,
-                    caption = "BT / HTTP",
+                    caption = s.opsBentoDownloads,
                     dotColor = palette.statusSuccess,
                     iconTint = Color(0xFF16A34A),
                     iconBg = Color(0xFF16A34A).copy(alpha = 0.12f),
@@ -92,7 +92,7 @@ internal fun OpsHubScreen(
                 DsmgrBentoTile(
                     icon = DsmgrIcons.Storage,
                     title = s.tabStorage,
-                    caption = "RAID / Disk",
+                    caption = s.opsBentoStorage,
                     dotColor = palette.statusWarning,
                     iconTint = Color(0xFFD97706),
                     iconBg = Color(0xFFD97706).copy(alpha = 0.12f),

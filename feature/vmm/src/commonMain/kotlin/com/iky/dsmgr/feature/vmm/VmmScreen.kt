@@ -40,6 +40,7 @@ import com.iky.dsmgr.core.model.VmmGuest
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
@@ -144,7 +145,11 @@ fun VmmScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            DsmgrPullToRefreshBox(
+                isRefreshing = isLoading,
+                onRefresh = { scope.launch { reload() } },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
                 when {
                     isLoading && guests.isEmpty() -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))

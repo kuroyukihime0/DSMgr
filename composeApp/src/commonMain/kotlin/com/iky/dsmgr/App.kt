@@ -60,6 +60,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -224,7 +231,7 @@ private fun ThemedRoot(
         LocalFullScreenOverlay provides fullScreenOverlayState,
     ) {
         DsmgrTheme(darkTheme = darkTheme) {
-            if (fullScreenOverlayState.content == null) {
+            if (fullScreenOverlayState.content == null && themeMode != AppThemeMode.SYSTEM) {
                 PlatformDarkSystemBarsEffect(darkBackground = darkTheme)
             }
             Box(modifier = Modifier.fillMaxSize()) {
@@ -461,7 +468,18 @@ private fun AdaptiveMainShell(sessionKey: String) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.sheetCanvas),
+                .background(palette.sheetCanvas)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        keyEvent.key == Key.K &&
+                        (keyEvent.isMetaPressed || keyEvent.isCtrlPressed)
+                    ) {
+                        showAgentOverlay = !showAgentOverlay
+                        true
+                    } else {
+                        false
+                    }
+                },
         ) {
         val useRail = maxWidth >= 680.dp
 
@@ -839,6 +857,7 @@ private fun TabContent(
                 onSelectTab(target)
             },
             onOpenAiAssistant = { onOpenAgent(null) },
+            onAskAi = { prompt -> onOpenAgent(prompt) },
         )
         MainTab.Files -> FilesScreen(
             isPageActive = isPageActive,
@@ -862,11 +881,15 @@ private fun TabContent(
             },
         )
         MainTab.Downloads -> DownloadStationScreen()
-        MainTab.Storage -> StorageScreen()
+        MainTab.Storage -> StorageScreen(
+            onAskAi = { prompt -> onOpenAgent(prompt) },
+        )
         MainTab.Packages -> PackagesScreen()
         MainTab.Vmm -> VmmScreen()
-        MainTab.Logs -> LogsScreen()
+        MainTab.Logs -> LogsScreen(
+            onAskAi = { prompt -> onOpenAgent(prompt) },
+        )
         MainTab.ControlPanel -> ControlPanelScreen()
-        MainTab.Settings -> SettingsScreen()
+        MainTab.Settings -> SettingsScreen(isPageActive = isPageActive)
     }
 }

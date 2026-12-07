@@ -514,4 +514,72 @@ object StringsDe : DsmgrStrings {
     override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
         "Bitte analysiere die aktuellen Logs von Container $name auf Fehler und schlage Lösungen vor:\n```\n$snippet\n```"
     }
+
+    override val commonCopy = "Kopieren"
+    override val commonCopied = "Kopiert"
+    override val commonEdit = "Bearbeiten"
+    override val commonSave = "Speichern"
+    override val commonAskAi = "KI fragen"
+    override val commonRetry = "Wiederholen"
+    override val commonClearAll = "Alle löschen"
+    override val commonSelect = "Auswählen"
+    override val commonSelectAll = "Alle"
+    override val commonSelectedCount: (Int) -> String = { "$it ausgewählt" }
+
+    override val opsBentoDocker = "Container"
+    override val opsBentoDownloads = "BT / HTTP"
+    override val opsBentoStorage = "RAID / Laufwerke"
+    override val settingsSslStrict = "Strenge CA-Prüfung"
+    override val settingsSslTofu = "Bei Erstverbindung vertrauen"
+    override val settingsSslTrustAll = "Selbstsignierte zulassen"
+    override val settingsLogoutConfirmBody: (String) -> String = { "Von $it abmelden?" }
+
+    override val dashNotificationsTitle = "DSM-Benachrichtigungen"
+    override val dashNotificationsEmpty = "Keine Systembenachrichtigungen"
+    override val dashNotificationsClearConfirm = "Alle DSM-Benachrichtigungen löschen?"
+    override val dashProcessLoadFailed: (String) -> String = { "Prozesse konnten nicht geladen werden: $it" }
+    override val dashAskAiProcessPrompt: (String, Int, String) -> String = { cmd, cpu, mem ->
+        "Mein NAS-Prozess `$cmd` nutzt CPU $cpu% und RAM $mem. Was macht er und wie behebe ich hohe Auslastung?"
+    }
+    override val dashAskAiNotifyPrompt: (String) -> String = { msg ->
+        "Bitte erkläre diese Synology DSM-Benachrichtigung und empfiehl Maßnahmen:\n$msg"
+    }
+
+    override val filesTotalItems: (Int) -> String = { "$it Einträge" }
+    override val filesDeleteShareConfirm: (String) -> String = { "Freigabelink für \"$it\" löschen?" }
+    override val filesUploadFile = "Datei hochladen"
+    override val filesSortName = "Name"
+    override val filesSortSize = "Größe"
+    override val filesSortTime = "Geändert"
+    override val filesTextSaved = "Datei gespeichert"
+    override val filesImagePreviewTitle: (String) -> String = { "Vorschau: $it" }
+    override val filesImageTooLarge = "Bild ist größer als 15 MB. Bitte zum Anzeigen herunterladen."
+
+    override val photosSearchPlaceholder = "Nach Dateiname filtern…"
+    override val photosPlayVideo = "Video abspielen"
+    override val photosVideoDownloading = "Video wird gepuffert…"
+    override val photosVideoPlayFailed: (String) -> String = { "Videowiedergabe fehlgeschlagen: $it" }
+    override val photosBatchDownload = "Herunterladen"
+    override val photosBatchDelete = "Löschen"
+    override val photosBatchDeleteConfirm: (Int) -> String = { "$it ausgewählte Elemente dauerhaft löschen?" }
+    override val photosBatchDownloaded: (Int, Int) -> String = { ok, total -> "$ok / $total heruntergeladen" }
+    override val photosBatchDeleted: (Int) -> String = { "$it Elemente gelöscht" }
+
+    override val storageSsdCaches: (Int) -> String = { "SSD-Caches ($it)" }
+    override val storageSsdCacheMode: (String) -> String = { "Modus: $it" }
+    override val storageDiskLifeRemaining: (Int) -> String = { "Lebensdauer $it%" }
+    override val storageDiskBadSectors: (Int) -> String = { "$it defekte Sektoren" }
+    override val storageDiskPowerOnHours: (Int) -> String = { "$it Std." }
+    override val storageAskAiPrompt: (String) -> String = { detail ->
+        "Bitte diagnostiziere diese Synology Storage Manager-Meldung und gib sichere Empfehlungen:\n$detail"
+    }
+
+    override val pkgUpdateAvailable: (String) -> String = { "Update: $it" }
+    override val pkgUpgradeAction = "Aktualisieren"
+    override val pkgUpgrading = "Aktualisiere…"
+    override val pkgUpgradeTriggered: (String) -> String = { "Paket-Update gestartet: $it" }
+
+    override val logsAskAiPrompt: (String, String) -> String = { level, msg ->
+        "Bitte erkläre die Ursache dieses Synology [$level]-Logs und Lösungsschritte:\n$msg"
+    }
 }

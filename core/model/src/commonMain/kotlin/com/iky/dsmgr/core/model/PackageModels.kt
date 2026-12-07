@@ -10,4 +10,6 @@ data class InstalledPackage(
     val status: String,
     val isRunning: Boolean,
     val description: String = "",
+    val availableUpdateVersion: String? = null,
+    val upgradeUrl: String? = null,
 )

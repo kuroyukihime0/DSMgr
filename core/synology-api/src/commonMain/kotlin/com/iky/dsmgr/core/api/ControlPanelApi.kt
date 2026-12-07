@@ -1,6 +1,7 @@
 package com.iky.dsmgr.core.api
 
 import com.iky.dsmgr.core.model.DsmError
+import com.iky.dsmgr.core.model.DsmNotification
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
@@ -10,7 +11,12 @@ import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 @Serializable
 private data class TaskItemDto(
@@ -313,6 +319,68 @@ class ControlPanelApi(
                     "enable_ssh" to enabled.toString(),
                     "ssh_port" to port.toString(),
                 ),
+            )
+            decodeUnit(endpoint.apiName, raw)
+        }
+    }
+
+    suspend fun listNotifications(): DsmResult<List<DsmNotification>> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DsmNotify)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DsmNotify.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "notify",
+                extraParams = mapOf("action" to "load"),
+            )
+            val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+            if (!envelope.success || envelope.data == null) {
+                return@safeCall DsmResult.Failure(SynoErrorMapper.map(endpoint.apiName, envelope.error))
+            }
+            val root = envelope.data as? JsonObject
+            val arr = (root?.get("items") as? JsonArray)
+                ?: (root?.get("notifications") as? JsonArray)
+                ?: (envelope.data as? JsonArray)
+                ?: JsonArray(emptyList())
+            val items = arr.mapIndexedNotNull { idx, el ->
+                val obj = el as? JsonObject ?: return@mapIndexedNotNull null
+                val title = (obj["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val msgList = (obj["msg"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    ?.joinToString("\n")
+                val message = msgList?.takeIf { it.isNotBlank() }
+                    ?: (obj["msg"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["message"] as? JsonPrimitive)?.contentOrNull
+                    ?: title
+                if (title.isBlank() && message.isBlank()) return@mapIndexedNotNull null
+                val timeSec = (obj["time"] as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() } ?: 0L
+                val level = (obj["level"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["type"] as? JsonPrimitive)?.contentOrNull
+                    ?: "info"
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: "${timeSec}_${idx}_${message.hashCode()}"
+                DsmNotification(
+                    id = id,
+                    title = title.ifBlank { "DSM" },
+                    message = message,
+                    timeEpochSec = timeSec,
+                    level = level,
+                )
+            }.sortedByDescending { it.timeEpochSec }
+            DsmResult.Success(items)
+        }
+    }
+
+    suspend fun clearNotifications(): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DsmNotify)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DsmNotify.apiName))
+
+        return safeCall(endpoint.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "notify",
+                extraParams = mapOf("action" to "clear"),
             )
             decodeUnit(endpoint.apiName, raw)
         }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,7 +62,9 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
@@ -140,6 +143,7 @@ fun DockerScreen(
     var editingYaml by remember { mutableStateOf("") }
     var isLoadingYaml by remember { mutableStateOf(false) }
     var yamlLoadError by remember { mutableStateOf<String?>(null) }
+    var yamlSaveError by remember { mutableStateOf<String?>(null) }
     var isSavingYaml by remember { mutableStateOf(false) }
     var yamlLoadSeq by remember { mutableStateOf(0) }
 
@@ -437,7 +441,16 @@ fun DockerScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { page ->
             val pageTab = DockerTab.entries[page]
-            Box(modifier = Modifier.fillMaxSize()) {
+            val hasPageData = when (pageTab) {
+                DockerTab.CONTAINERS -> containers.isNotEmpty()
+                DockerTab.PROJECTS -> projects.isNotEmpty()
+                DockerTab.IMAGES -> images.isNotEmpty()
+            }
+            DsmgrPullToRefreshBox(
+                isRefreshing = isLoading && loadingTab == pageTab && hasPageData && pagerState.currentPage == page,
+                onRefresh = { scope.launch { reload(pageTab) } },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             when (pageTab) {
                 DockerTab.CONTAINERS -> {
                     Column(
@@ -574,6 +587,7 @@ fun DockerScreen(
                                             editingProject = project
                                             editingYaml = project.content
                                             yamlLoadError = null
+                                            yamlSaveError = null
                                             isSavingYaml = false
                                             isLoadingYaml = true
                                             scope.launch {
@@ -662,7 +676,9 @@ fun DockerScreen(
                                             }
                                             if (busyKey in busyKeys) {
                                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                            } else if (firstTag != null) {
+                                            } else if (firstTag != null || image.id.isNotBlank()) {
+                                                val deleteRepo = image.repository.takeIf { it.isNotBlank() && it != "<none>" } ?: image.id
+                                                val deleteTag = firstTag ?: ""
                                                 IconButton(
                                                     onClick = {
                                                         pendingConfirm = PendingConfirm(
@@ -671,7 +687,7 @@ fun DockerScreen(
                                                             confirmLabel = s.dockerActionDelete,
                                                         ) {
                                                             runBusyAction(busyKey, s.dockerActionDelete) {
-                                                                containerRepository.deleteImage(image.repository, firstTag)
+                                                                containerRepository.deleteImage(deleteRepo, deleteTag)
                                                             }
                                                         }
                                                     },
@@ -698,28 +714,58 @@ fun DockerScreen(
 
     // Logs dialog
     logTarget?.let { target ->
+        val logsScrollState = rememberScrollState()
+        LaunchedEffect(logs, isLoadingLogs) {
+            if (!isLoadingLogs && logs.isNotEmpty()) {
+                logsScrollState.scrollTo(logsScrollState.maxValue)
+            }
+        }
+        val fullLogsText = remember(logs) {
+            logs.joinToString("\n") { "${it.timestamp} ${it.message}".trim() }
+        }
         AlertDialog(
             onDismissRequest = { logTarget = null },
-            title = { Text(s.dockerLogsTitle(target)) },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = s.dockerLogsTitle(target),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (fullLogsText.isNotBlank() && !isLoadingLogs) {
+                        DsmgrCopyIconButton(
+                            textToCopy = fullLogsText,
+                            contentDescription = s.commonCopy,
+                        )
+                    }
+                }
+            },
             text = {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 120.dp, max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(logsScrollState),
                 ) {
                     if (isLoadingLogs) {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     } else if (logs.isEmpty()) {
                         Text(s.dockerNoLogs, style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            logs.forEach { entry ->
-                                Text(
-                                    text = "${entry.timestamp} ${entry.message}".trim(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                logs.forEach { entry ->
+                                    Text(
+                                        text = "${entry.timestamp} ${entry.message}".trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
                             }
                         }
                     }
@@ -758,7 +804,26 @@ fun DockerScreen(
     detailTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { detailTarget = null },
-            title = { Text(s.dockerDetailTitle(target)) },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = s.dockerDetailTitle(target),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (detailText.isNotBlank() && !isLoadingDetail) {
+                        DsmgrCopyIconButton(
+                            textToCopy = detailText,
+                            contentDescription = s.commonCopy,
+                        )
+                    }
+                }
+            },
             text = {
                 Box(
                     modifier = Modifier
@@ -769,11 +834,13 @@ fun DockerScreen(
                     if (isLoadingDetail) {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     } else {
-                        Text(
-                            text = detailText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
                     }
                 }
             },
@@ -795,7 +862,7 @@ fun DockerScreen(
             title = { Text("${s.dockerProjectEditYaml} · ${project.name}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    yamlLoadError?.let { err ->
+                    (yamlLoadError ?: yamlSaveError)?.let { err ->
                         Text(
                             text = err,
                             style = MaterialTheme.typography.bodySmall,
@@ -809,7 +876,10 @@ fun DockerScreen(
                     } else {
                         OutlinedTextField(
                             value = editingYaml,
-                            onValueChange = { editingYaml = it },
+                            onValueChange = {
+                                editingYaml = it
+                                if (yamlSaveError != null) yamlSaveError = null
+                            },
                             enabled = !isSavingYaml && yamlLoadError == null,
                             label = { Text(s.dockerProjectYamlLabel) },
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
@@ -825,6 +895,7 @@ fun DockerScreen(
                     enabled = !isLoadingYaml && !isSavingYaml && yamlLoadError == null && editingYaml.isNotBlank(),
                     onClick = {
                         val content = editingYaml
+                        yamlSaveError = null
                         scope.launch {
                             isSavingYaml = true
                             try {
@@ -834,7 +905,7 @@ fun DockerScreen(
                                         reload(DockerTab.PROJECTS)
                                     }
                                     is DsmResult.Failure -> {
-                                        yamlLoadError = s.dockerActionFailed(
+                                        yamlSaveError = s.dockerActionFailed(
                                             s.dockerProjectEditYaml,
                                             project.name,
                                             s.errorMessage(res.error),

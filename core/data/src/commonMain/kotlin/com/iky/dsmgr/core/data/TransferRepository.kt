@@ -19,6 +19,8 @@ interface TransferRepository {
     val tasks: StateFlow<List<TransferTask>>
     suspend fun downloadFile(remotePath: String, fileName: String): TransferTask
     suspend fun uploadTextFile(destFolderPath: String, fileName: String, content: String): TransferTask
+    suspend fun uploadFile(destFolderPath: String, fileName: String, bytes: ByteArray): TransferTask =
+        uploadTextFile(destFolderPath, fileName, bytes.decodeToString())
     fun clearCompleted()
 }
 
@@ -116,14 +118,24 @@ class DefaultTransferRepository(
         destFolderPath: String,
         fileName: String,
         content: String,
+    ): TransferTask = uploadFile(
+        destFolderPath = destFolderPath,
+        fileName = fileName,
+        bytes = content.encodeToByteArray(),
+    )
+
+    override suspend fun uploadFile(
+        destFolderPath: String,
+        fileName: String,
+        bytes: ByteArray,
     ): TransferTask {
         val startEpoch = sessionEpoch.value
         val taskId = nextTaskId("ul")
-        val bytes = content.encodeToByteArray()
+        val normalizedDir = destFolderPath.trimEnd('/').ifEmpty { "" }
         val initial = TransferTask(
             id = taskId,
             fileName = fileName,
-            remotePath = "$destFolderPath/$fileName",
+            remotePath = "$normalizedDir/$fileName",
             direction = TransferDirection.UPLOAD,
             status = TransferStatus.RUNNING,
             sizeBytes = bytes.size.toLong(),
@@ -156,14 +168,14 @@ class DefaultTransferRepository(
                     }
                 }
             } catch (t: Throwable) {
-                if (t is kotlin.coroutines.cancellation.CancellationException) {
-                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "Cancelled"), startEpoch)
+                if (t is CancellationException) {
+                    finishTask(initial.copy(status = TransferStatus.FAILED, errorMessage = "已取消"), startEpoch)
                     throw t
                 }
                 finishTask(
                     initial.copy(
                         status = TransferStatus.FAILED,
-                        errorMessage = t.message ?: "Upload failed",
+                        errorMessage = t.message ?: "上传文件失败",
                     ),
                     startEpoch,
                 )

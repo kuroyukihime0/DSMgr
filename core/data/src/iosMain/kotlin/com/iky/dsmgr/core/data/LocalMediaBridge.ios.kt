@@ -1,0 +1,259 @@
+package com.iky.dsmgr.core.data
+
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.AVFoundation.AVPlayer
+import platform.AVFoundation.play
+import platform.AVKit.AVPlayerViewController
+import platform.Foundation.NSCachesDirectory
+import platform.Foundation.NSData
+import platform.Foundation.NSFileHandle
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSize
+import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
+import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSURL
+import platform.Foundation.NSUserDomainMask
+import platform.Foundation.create
+import platform.Foundation.dataWithContentsOfURL
+import platform.Foundation.fileHandleForWritingAtPath
+import platform.UIKit.UIApplication
+import platform.UIKit.UIDocumentPickerDelegateProtocol
+import platform.UIKit.UIDocumentPickerViewController
+import platform.UIKit.UISceneActivationStateForegroundActive
+import platform.UIKit.UIViewController
+import platform.UIKit.UIWindow
+import platform.UIKit.UIWindowScene
+import platform.UniformTypeIdentifiers.UTTypeItem
+import platform.darwin.DISPATCH_QUEUE_PRIORITY_DEFAULT
+import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_global_queue
+import platform.darwin.dispatch_get_main_queue
+import platform.posix.memcpy
+import kotlin.coroutines.resume
+
+private val mediaPickerLock = NSLock()
+private val activeImportDelegates = mutableSetOf<IosImportPickerDelegate>()
+
+internal fun iosMediaPreviewCacheDirectory(): String {
+    val caches = NSSearchPathForDirectoriesInDomains(
+        NSCachesDirectory,
+        NSUserDomainMask,
+        true,
+    ).firstOrNull()?.toString()?.trimEnd('/')
+    return if (!caches.isNullOrBlank()) {
+        "$caches/media_preview"
+    } else {
+        "${NSTemporaryDirectory().trimEnd('/')}/media_preview"
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private class IosImportPickerDelegate(
+    private val onResult: (PickedLocalFile?) -> Unit,
+) : NSObject(), UIDocumentPickerDelegateProtocol {
+    private var completed = false
+
+    fun finish(file: PickedLocalFile?) {
+        mediaPickerLock.lock()
+        val alreadyDone = completed
+        if (!alreadyDone) {
+            completed = true
+            activeImportDelegates.remove(this)
+        }
+        mediaPickerLock.unlock()
+        if (!alreadyDone) {
+            onResult(file)
+        }
+    }
+
+    override fun documentPicker(
+        controller: UIDocumentPickerViewController,
+        didPickDocumentsAtURLs: List<*>,
+    ) {
+        val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL
+        if (url == null) {
+            finish(null)
+            return
+        }
+        // Perform size check and file read off the main thread inside autoreleasepool to avoid UI freeze / OOM
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.toLong(), 0u)) {
+            val picked = autoreleasepool {
+                val accessed = url.startAccessingSecurityScopedResource()
+                val path = url.path
+                try {
+                    val fm = NSFileManager.defaultManager
+                    if (path != null) {
+                        val attrs = fm.attributesOfItemAtPath(path, error = null)
+                        val fileSize = (attrs?.get(NSFileSize) as? NSNumber)?.longLongValue
+                        if (fileSize != null && fileSize > MAX_PICKED_UPLOAD_BYTES) {
+                            return@autoreleasepool null
+                        }
+                    }
+                    val data = NSData.dataWithContentsOfURL(url)
+                    if (data == null || data.length.toLong() > MAX_PICKED_UPLOAD_BYTES) {
+                        null
+                    } else {
+                        val len = data.length.toInt()
+                        val bytes = ByteArray(len)
+                        if (len > 0) {
+                            bytes.usePinned { pinned ->
+                                memcpy(pinned.addressOf(0), data.bytes, data.length)
+                            }
+                        }
+                        val fileName = sanitizeDownloadFileName(url.lastPathComponent ?: "upload.bin")
+                        PickedLocalFile(name = fileName, bytes = bytes)
+                    }
+                } finally {
+                    if (accessed) url.stopAccessingSecurityScopedResource()
+                    // Clean up the Inbox/temp copy created by asCopy = true
+                    if (path != null) {
+                        runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
+                    }
+                }
+            }
+            finish(picked)
+        }
+    }
+
+    override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+        finish(null)
+    }
+}
+
+actual suspend fun pickLocalFileForUpload(): PickedLocalFile? = suspendCancellableCoroutine { cont ->
+    var presentedPicker: UIDocumentPickerViewController? = null
+    var activeDelegate: IosImportPickerDelegate? = null
+
+    cont.invokeOnCancellation {
+        activeDelegate?.finish(null)
+        dispatch_async(dispatch_get_main_queue()) {
+            presentedPicker?.dismissViewControllerAnimated(false, completion = null)
+        }
+    }
+
+    dispatch_async(dispatch_get_main_queue()) {
+        if (!cont.isActive) return@dispatch_async
+        val topController = findMediaTopViewController()
+        if (topController == null || topController.presentedViewController != null || topController.isBeingDismissed()) {
+            if (cont.isActive) cont.resume(null)
+            return@dispatch_async
+        }
+        val picker = UIDocumentPickerViewController(
+            forOpeningContentTypes = listOf(UTTypeItem),
+            asCopy = true,
+        )
+        val delegate = IosImportPickerDelegate { picked ->
+            if (cont.isActive) cont.resume(picked)
+        }
+        presentedPicker = picker
+        activeDelegate = delegate
+        mediaPickerLock.lock()
+        try {
+            activeImportDelegates.add(delegate)
+        } finally {
+            mediaPickerLock.unlock()
+        }
+        picker.delegate = delegate
+        picker.allowsMultipleSelection = false
+        topController.presentViewController(picker, animated = true) {
+            if (topController.presentedViewController !== picker) {
+                delegate.finish(null)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual suspend fun openLocalMediaWithSystemPlayer(filePath: String, mimeType: String): Boolean =
+    suspendCancellableCoroutine { cont ->
+        if (!NSFileManager.defaultManager.fileExistsAtPath(filePath)) {
+            if (cont.isActive) cont.resume(false)
+            return@suspendCancellableCoroutine
+        }
+        dispatch_async(dispatch_get_main_queue()) {
+            if (!cont.isActive) return@dispatch_async
+            val topController = findMediaTopViewController()
+            if (topController == null || topController.presentedViewController != null || topController.isBeingDismissed()) {
+                if (cont.isActive) cont.resume(false)
+                return@dispatch_async
+            }
+            val url = NSURL.fileURLWithPath(filePath)
+            val player = AVPlayer.playerWithURL(url)
+            val playerController = AVPlayerViewController().apply {
+                this.player = player
+            }
+            topController.presentViewController(playerController, animated = true) {
+                player.play()
+                if (cont.isActive) cont.resume(true)
+            }
+        }
+    }
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun openMediaPreviewCacheSink(fileName: String): DownloadedFileSink {
+    val dir = iosMediaPreviewCacheDirectory()
+    val fileManager = NSFileManager.defaultManager
+    fileManager.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = null, error = null)
+    val safeName = sanitizeDownloadFileName(fileName)
+    val targetPath = "$dir/$safeName"
+    val partPath = "$dir/$safeName.${currentEpochMillis()}.part"
+    if (fileManager.fileExistsAtPath(partPath)) {
+        fileManager.removeItemAtPath(partPath, error = null)
+    }
+    if (!fileManager.createFileAtPath(partPath, contents = null, attributes = null)) {
+        error("Failed to create cache file: $partPath")
+    }
+    val handle = NSFileHandle.fileHandleForWritingAtPath(partPath)
+        ?: error("Failed to open cache file for writing: $partPath")
+
+    return object : DownloadedFileSink {
+        override fun write(bytes: ByteArray, length: Int) {
+            if (length <= 0) return
+            autoreleasepool {
+                val data = bytes.usePinned { pinned ->
+                    NSData.create(bytes = pinned.addressOf(0), length = length.toULong())
+                }
+                if (!handle.writeData(data, error = null)) {
+                    error("Failed to write cached media chunk")
+                }
+            }
+        }
+
+        override fun commit(): String {
+            handle.closeAndReturnError(null)
+            if (fileManager.fileExistsAtPath(targetPath)) {
+                fileManager.removeItemAtPath(targetPath, error = null)
+            }
+            if (!fileManager.moveItemAtPath(partPath, toPath = targetPath, error = null)) {
+                error("Failed to finalize cached media file: $targetPath")
+            }
+            return targetPath
+        }
+
+        override fun abort() {
+            handle.closeAndReturnError(null)
+            runCatching { fileManager.removeItemAtPath(partPath, error = null) }
+        }
+    }
+}
+
+private fun findMediaTopViewController(): UIViewController? {
+    val windowScenes = UIApplication.sharedApplication.connectedScenes
+        .filterIsInstance<UIWindowScene>()
+    val activeScenes = windowScenes.filter { it.activationState == UISceneActivationStateForegroundActive }
+    val candidates = (activeScenes.ifEmpty { windowScenes })
+        .flatMap { it.windows.filterIsInstance<UIWindow>() }
+    val window = candidates.firstOrNull { it.isKeyWindow() } ?: candidates.firstOrNull()
+    var current = window?.rootViewController
+    while (current?.presentedViewController != null) {
+        current = current.presentedViewController
+    }
+    return current
+}
