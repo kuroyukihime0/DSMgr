@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.SystemLogEntry
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
@@ -111,17 +112,14 @@ fun LogsScreen(
     )
     val chipRowState = rememberLazyListState()
     val displayFilter = LogLevelFilter.entries.getOrElse(pagerState.currentPage) { filter }
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            val target = LogLevelFilter.entries.getOrNull(page) ?: return@collect
+    BindPagerTabSync(
+        pagerState = pagerState,
+        selectedPage = filter.ordinal,
+        onPageSelected = { page ->
+            val target = LogLevelFilter.entries.getOrNull(page) ?: return@BindPagerTabSync
             if (filterName != target.name) filterName = target.name
-        }
-    }
-    LaunchedEffect(filter) {
-        if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-            pagerState.animateScrollToPage(filter.ordinal)
-        }
-    }
+        },
+    )
     LaunchedEffect(displayFilter) {
         chipRowState.animateScrollToItem(displayFilter.ordinal)
     }

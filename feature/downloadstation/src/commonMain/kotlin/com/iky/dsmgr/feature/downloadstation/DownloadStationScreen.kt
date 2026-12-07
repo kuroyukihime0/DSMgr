@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +47,7 @@ import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
@@ -207,17 +207,14 @@ fun DownloadStationScreen(
             )
             val chipRowState = rememberLazyListState()
             val displayFilter = DownloadFilter.entries.getOrElse(pagerState.currentPage) { filter }
-            LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
-                    val target = DownloadFilter.entries.getOrNull(page) ?: return@collect
+            BindPagerTabSync(
+                pagerState = pagerState,
+                selectedPage = filter.ordinal,
+                onPageSelected = { page ->
+                    val target = DownloadFilter.entries.getOrNull(page) ?: return@BindPagerTabSync
                     if (filterName != target.name) filterName = target.name
-                }
-            }
-            LaunchedEffect(filter) {
-                if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                    pagerState.animateScrollToPage(filter.ordinal)
-                }
-            }
+                },
+            )
             LaunchedEffect(displayFilter) {
                 chipRowState.animateScrollToItem(displayFilter.ordinal)
             }

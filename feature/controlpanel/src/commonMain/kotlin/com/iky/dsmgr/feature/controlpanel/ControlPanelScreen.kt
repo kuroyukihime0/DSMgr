@@ -51,6 +51,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
 import com.iky.dsmgr.core.model.SharedFolderInfo
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
@@ -219,17 +220,14 @@ fun ControlPanelScreen(
                 initialPage = selectedTab.ordinal,
                 pageCount = { ControlPanelTab.entries.size },
             )
-            LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
-                    val tab = ControlPanelTab.entries.getOrNull(page) ?: return@collect
+            BindPagerTabSync(
+                pagerState = pagerState,
+                selectedPage = selectedTab.ordinal,
+                onPageSelected = { page ->
+                    val tab = ControlPanelTab.entries.getOrNull(page) ?: return@BindPagerTabSync
                     if (selectedTabName != tab.name) selectedTabName = tab.name
-                }
-            }
-            LaunchedEffect(selectedTab) {
-                if (pagerState.currentPage != selectedTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                    pagerState.animateScrollToPage(selectedTab.ordinal)
-                }
-            }
+                },
+            )
 
             DsmgrSegmentedControl(
                 options = ControlPanelTab.entries,

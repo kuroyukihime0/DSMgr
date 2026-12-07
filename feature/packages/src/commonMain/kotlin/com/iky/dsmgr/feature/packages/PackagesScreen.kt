@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.InstalledPackage
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
@@ -200,17 +201,14 @@ fun PackagesScreen(
                 initialPage = filter.ordinal,
                 pageCount = { PackageFilter.entries.size },
             )
-            LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage }.collect { page ->
-                    val target = PackageFilter.entries.getOrNull(page) ?: return@collect
+            BindPagerTabSync(
+                pagerState = pagerState,
+                selectedPage = filter.ordinal,
+                onPageSelected = { page ->
+                    val target = PackageFilter.entries.getOrNull(page) ?: return@BindPagerTabSync
                     if (filterName != target.name) filterName = target.name
-                }
-            }
-            LaunchedEffect(filter) {
-                if (pagerState.currentPage != filter.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                    pagerState.animateScrollToPage(filter.ordinal)
-                }
-            }
+                },
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val displayFilter = PackageFilter.entries.getOrElse(pagerState.currentPage) { filter }

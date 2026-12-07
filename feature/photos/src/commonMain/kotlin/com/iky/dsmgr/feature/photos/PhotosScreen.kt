@@ -1,6 +1,8 @@
 package com.iky.dsmgr.feature.photos
 
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,7 +65,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -89,6 +95,7 @@ import com.iky.dsmgr.core.model.PhotoItem
 import com.iky.dsmgr.core.model.PhotoSpace
 import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import com.iky.dsmgr.core.model.PhotoTimelineMonth
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
@@ -160,11 +167,24 @@ fun PhotosScreen(
     var timelineMonths by remember { mutableStateOf<List<PhotoTimelineMonth>>(emptyList()) }
     var activeTimelineEndTime by remember { mutableStateOf<Long?>(null) }
     var activeTimelineLabel by remember { mutableStateOf<String?>(null) }
-    var gridDensityLevel by rememberSaveable { mutableStateOf(1) } // 0=large(156dp), 1=default(104dp), 2=dense(68dp)
+    // 5 smooth grid density levels: 0=2cols(176dp), 1=3cols(112dp), 2=4cols(86dp), 3=5cols(68dp), 4=6cols(56dp)
+    var gridDensityLevel by rememberSaveable { mutableStateOf(1) }
+    var isPinchingGrid by remember { mutableStateOf(false) }
+    var pinchLiveScale by remember { mutableStateOf(1f) }
+    val animatedPinchScale by animateFloatAsState(
+        targetValue = if (isPinchingGrid) pinchLiveScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "photo_grid_pinch_scale",
+    )
     val gridMinTileSize = when (gridDensityLevel) {
-        0 -> 156.dp
-        2 -> 68.dp
-        else -> 104.dp
+        0 -> 176.dp
+        1 -> 112.dp
+        2 -> 86.dp
+        3 -> 68.dp
+        else -> 56.dp
     }
     var folders by remember { mutableStateOf<List<PhotoFolder>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PhotoAlbum>>(emptyList()) }
@@ -917,17 +937,14 @@ fun PhotosScreen(
                 initialPage = activeTab.ordinal,
                 pageCount = { PhotosTab.entries.size },
             )
-            LaunchedEffect(photosPagerState) {
-                snapshotFlow { photosPagerState.settledPage }.collect { page ->
-                    val tab = PhotosTab.entries.getOrNull(page) ?: return@collect
+            BindPagerTabSync(
+                pagerState = photosPagerState,
+                selectedPage = activeTab.ordinal,
+                onPageSelected = { page ->
+                    val tab = PhotosTab.entries.getOrNull(page) ?: return@BindPagerTabSync
                     if (tab != currentActiveTab) currentSwitchTab(tab)
-                }
-            }
-            LaunchedEffect(activeTab) {
-                if (photosPagerState.currentPage != activeTab.ordinal || photosPagerState.currentPageOffsetFraction != 0f) {
-                    photosPagerState.animateScrollToPage(activeTab.ordinal)
-                }
-            }
+                },
+            )
 
             val displayTab = PhotosTab.entries.getOrElse(photosPagerState.currentPage) { activeTab }
 
@@ -1238,6 +1255,8 @@ fun PhotosScreen(
                         cacheNamespace = cacheNamespace,
                         imageLoader = imageLoader,
                         bottomDockPadding = bottomDockPadding,
+                        gridMinTileSize = gridMinTileSize,
+                        gridSpacing = if (gridDensityLevel >= 3) 2.dp else 4.dp,
                         s = s,
                     )
                 } else {
@@ -1528,37 +1547,56 @@ fun PhotosScreen(
                             } else if (!isCompact || isServerSearchActive || selectedAlbum != null || selectedCategory != null) {
                                 PhotoTotalCountStrip(label = countLabel)
                             }
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                                 LazyVerticalGrid(
                                     state = allPhotosGridState,
                                     columns = GridCells.Adaptive(minSize = gridMinTileSize),
                                     contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                    horizontalArrangement = Arrangement.spacedBy(if (gridDensityLevel == 2) 2.dp else 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(if (gridDensityLevel == 2) 2.dp else 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(if (gridDensityLevel >= 3) 2.dp else 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (gridDensityLevel >= 3) 2.dp else 4.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .pointerInput(Unit) {
                                             awaitEachGesture {
-                                                var cumulativeZoom = 1f
-                                                var stepped = false
-                                                awaitFirstDown(requireUnconsumed = false)
-                                                do {
-                                                    val event = awaitPointerEvent()
-                                                    if (event.changes.count { it.pressed } >= 2) {
-                                                        val zoom = event.calculateZoom()
-                                                        if (zoom != 1f) {
-                                                            cumulativeZoom *= zoom
-                                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                                            if (!stepped && cumulativeZoom > 1.25f) {
-                                                                gridDensityLevel = (gridDensityLevel - 1).coerceIn(0, 2)
-                                                                stepped = true
-                                                            } else if (!stepped && cumulativeZoom < 0.8f) {
-                                                                gridDensityLevel = (gridDensityLevel + 1).coerceIn(0, 2)
-                                                                stepped = true
+                                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                var gesturePinched = false
+                                                try {
+                                                    do {
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        val pressedCount = event.changes.count { it.pressed }
+                                                        if (pressedCount >= 2) {
+                                                            val zoom = event.calculateZoom()
+                                                            gesturePinched = true
+                                                            isPinchingGrid = true
+                                                            event.changes.forEach { it.consume() }
+                                                            if (zoom != 1f) {
+                                                                var nextScale = (pinchLiveScale * zoom).coerceIn(0.65f, 1.55f)
+                                                                while (nextScale >= 1.22f && gridDensityLevel > 0) {
+                                                                    gridDensityLevel--
+                                                                    nextScale /= 1.22f
+                                                                }
+                                                                while (nextScale <= 0.82f && gridDensityLevel < 4) {
+                                                                    gridDensityLevel++
+                                                                    nextScale /= 0.82f
+                                                                }
+                                                                pinchLiveScale = nextScale
                                                             }
+                                                        } else if (gesturePinched) {
+                                                            // Consume remaining release events so lifting the last finger never clicks a tile
+                                                            event.changes.forEach { it.consume() }
                                                         }
-                                                    }
-                                                } while (event.changes.any { it.pressed })
+                                                    } while (event.changes.any { it.pressed })
+                                                } finally {
+                                                    isPinchingGrid = false
+                                                    pinchLiveScale = 1f
+                                                }
+                                            }
+                                        }
+                                        .graphicsLayer {
+                                            if (animatedPinchScale != 1f) {
+                                                scaleX = animatedPinchScale
+                                                scaleY = animatedPinchScale
+                                                transformOrigin = TransformOrigin(0.5f, 0.25f)
                                             }
                                         },
                                 ) {
@@ -1572,6 +1610,7 @@ fun PhotosScreen(
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier
+                                                    .animateItem()
                                                     .fillMaxWidth()
                                                     .padding(top = 8.dp, bottom = 4.dp, start = 4.dp),
                                             )
@@ -1579,21 +1618,23 @@ fun PhotosScreen(
                                         items(groupItems, key = { "${it.space}_${it.id}" }) { photo ->
                                             val itemKey = "${photo.space}_${photo.id}"
                                             val isSelected = itemKey in selectedKeys
-                                            PhotoGridTile(
-                                                item = photo,
-                                                cacheNamespace = cacheNamespace,
-                                                imageLoader = imageLoader,
-                                                selectionMode = selectionMode,
-                                                isSelected = isSelected,
-                                                onClick = {
-                                                    if (selectionMode) {
-                                                        selectedKeys = if (isSelected) selectedKeys - itemKey else selectedKeys + itemKey
-                                                    } else {
-                                                        val idx = orderedViewerItems.indexOfFirst { it.id == photo.id && it.space == photo.space }
-                                                        if (idx >= 0) viewingItemIndex = idx
-                                                    }
-                                                },
-                                            )
+                                            Box(modifier = Modifier.animateItem()) {
+                                                PhotoGridTile(
+                                                    item = photo,
+                                                    cacheNamespace = cacheNamespace,
+                                                    imageLoader = imageLoader,
+                                                    selectionMode = selectionMode,
+                                                    isSelected = isSelected,
+                                                    onClick = {
+                                                        if (selectionMode) {
+                                                            selectedKeys = if (isSelected) selectedKeys - itemKey else selectedKeys + itemKey
+                                                        } else {
+                                                            val idx = orderedViewerItems.indexOfFirst { it.id == photo.id && it.space == photo.space }
+                                                            if (idx >= 0) viewingItemIndex = idx
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                     if (isLoadingMore) {
@@ -2702,6 +2743,8 @@ private fun PhotosTabPeekPlaceholder(
     cacheNamespace: String,
     imageLoader: ImageLoader,
     bottomDockPadding: Dp,
+    gridMinTileSize: Dp,
+    gridSpacing: Dp,
     s: DsmgrStrings,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2818,10 +2861,10 @@ private fun PhotosTabPeekPlaceholder(
                                 PhotoTotalCountStrip(label = s.photosTotalItems(countVal))
                             }
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 104.dp),
+                                columns = GridCells.Adaptive(minSize = gridMinTileSize),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                                verticalArrangement = Arrangement.spacedBy(gridSpacing),
                                 userScrollEnabled = false,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             ) {

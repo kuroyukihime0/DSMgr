@@ -60,6 +60,7 @@ import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
@@ -415,17 +416,14 @@ fun DockerScreen(
             initialPage = activeTab.ordinal,
             pageCount = { DockerTab.entries.size },
         )
-        LaunchedEffect(pagerState) {
-            snapshotFlow { pagerState.settledPage }.collect { page ->
-                val tab = DockerTab.entries.getOrNull(page) ?: return@collect
+        BindPagerTabSync(
+            pagerState = pagerState,
+            selectedPage = activeTab.ordinal,
+            onPageSelected = { page ->
+                val tab = DockerTab.entries.getOrNull(page) ?: return@BindPagerTabSync
                 if (activeTabName != tab.name) activeTabName = tab.name
-            }
-        }
-        LaunchedEffect(activeTab) {
-            if (pagerState.currentPage != activeTab.ordinal || pagerState.currentPageOffsetFraction != 0f) {
-                pagerState.animateScrollToPage(activeTab.ordinal)
-            }
-        }
+            },
+        )
 
         DsmgrSegmentedControl(
             options = DockerTab.entries,
