@@ -341,6 +341,16 @@ object CoreApiSpecs {
         override val minSupportedVersion = 1
         override val maxSupportedVersion = 4
     }
+    val PhotosTimeline = object : SynoApiSpec {
+        override val apiName = "SYNO.Foto.Browse.Timeline"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 5
+    }
+    val PhotosTeamTimeline = object : SynoApiSpec {
+        override val apiName = "SYNO.FotoTeam.Browse.Timeline"
+        override val minSupportedVersion = 1
+        override val maxSupportedVersion = 5
+    }
 }
 
 class ApiRegistry(
