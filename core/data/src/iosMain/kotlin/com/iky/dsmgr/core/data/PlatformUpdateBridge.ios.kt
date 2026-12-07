@@ -248,14 +248,13 @@ private suspend fun presentIosDocumentExporter(filePath: String, tempDirPath: St
         var activeDelegate: IosExportPickerDelegate? = null
 
         cont.invokeOnCancellation {
-            val pickerToDismiss: UIDocumentPickerViewController?
-            val delegateToClean: IosExportPickerDelegate?
-            withExportLock {
+            val (pickerToDismiss, delegateToClean) = withExportLock {
                 cancelled = true
-                pickerToDismiss = presentedPicker
-                delegateToClean = activeDelegate
+                val p = presentedPicker
+                val d = activeDelegate
                 presentedPicker = null
                 activeDelegate = null
+                p to d
             }
             if (pickerToDismiss != null) {
                 dispatch_async(dispatch_get_main_queue()) {
