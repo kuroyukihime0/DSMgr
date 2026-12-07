@@ -30,7 +30,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +81,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
+import com.iky.dsmgr.core.ui.components.DsmgrSearchToggleButton
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
@@ -608,13 +608,13 @@ fun FilesScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = s.filesSearchPlaceholder,
-                modifier = Modifier.weight(1f).onFocusChanged { isSearchFocused = it.isFocused },
+                modifier = Modifier.weight(1f).onFocusChanged { isSearchFocused = it.hasFocus },
             )
             if (currentPath != null) {
-                FilterChip(
+                DsmgrSearchToggleButton(
+                    label = s.filesRecursiveSearch,
                     selected = recursiveSearchEnabled,
                     onClick = { recursiveSearchEnabled = !recursiveSearchEnabled },
-                    label = { Text(s.filesRecursiveSearch, maxLines = 1) },
                 )
             }
         }

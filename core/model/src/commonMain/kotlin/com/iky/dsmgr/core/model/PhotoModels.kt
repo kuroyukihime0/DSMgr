@@ -68,6 +68,17 @@ data class PhotoPage<T>(
 )
 
 @Serializable
+data class PhotoTimelineMonth(
+    val year: Int,
+    val month: Int,
+    val itemCount: Int,
+    val cumulativeOffset: Int = 0,
+) {
+    val label: String
+        get() = "${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}"
+}
+
+@Serializable
 data class PhotoCategoryItem(
     val id: Long,
     val name: String,
