@@ -189,10 +189,11 @@ fun PhotosScreen(
         }
         val seq = ++serverSearchSeq
         val searchSpace = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
-        delay(450L)
-        if (seq != serverSearchSeq) return@LaunchedEffect
+        serverSearchResults = null
         isSearchingServer = true
         try {
+            delay(450L)
+            if (seq != serverSearchSeq) return@LaunchedEffect
             when (val res = photosRepository.searchItems(q, space = searchSpace)) {
                 is DsmResult.Success -> if (seq == serverSearchSeq) {
                     serverSearchResults = res.data.distinctBy { "${it.space}_${it.id}" }
@@ -214,7 +215,7 @@ fun PhotosScreen(
         val q = searchQuery.trim()
         when {
             q.isEmpty() -> items
-            serverSearchEnabled && serverSearchResults != null -> serverSearchResults.orEmpty()
+            serverSearchEnabled -> serverSearchResults.orEmpty()
             else -> items.filter { it.filename.contains(q, ignoreCase = true) }
         }
     }
@@ -1249,7 +1250,17 @@ fun PhotosScreen(
                     }
 
                     activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.FOLDERS -> {
-                        if (folders.isEmpty() && items.isEmpty()) {
+                        val isServerSearchInFolders = serverSearchEnabled && searchQuery.isNotBlank()
+                        if (isServerSearchInFolders && isSearchingServer) {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        } else if (isServerSearchInFolders && displayedItems.isEmpty()) {
+                            Text(
+                                text = s.filesNoMatch,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        } else if (!isServerSearchInFolders && folders.isEmpty() && items.isEmpty()) {
                             Text(
                                 text = if (currentFolder == null) s.photosFoldersEmpty else s.photosEmpty,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -1257,27 +1268,30 @@ fun PhotosScreen(
                                 modifier = Modifier.align(Alignment.Center),
                             )
                         } else {
-                            val isServerSearchInFolders = serverSearchEnabled && searchQuery.isNotBlank()
                             AutoLoadMoreEffect(
                                 gridState = foldersGridState,
                                 enabled = !isServerSearchInFolders && hasMore && !isLoading && !isLoadingMore && !loadMoreFailed,
                                 onLoadMore = { scope.launch { loadMore() } },
                             )
-                            val folderCount = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
-                            val knownFolderItemsTotal = totalItemCount?.takeIf { it >= items.size }
-                            val itemCount = knownFolderItemsTotal ?: items.size
-                            val summaryLabel = buildList {
-                                if (folderCount > 0) add(s.photosTotalFolders(folderCount))
-                                if (itemCount > 0) {
-                                    add(
-                                        formatCountWithPlus(
-                                            base = s.photosTotalItems(itemCount),
-                                            count = itemCount,
-                                            showPlus = knownFolderItemsTotal == null && hasMore,
-                                        ),
-                                    )
-                                }
-                            }.joinToString("  ·  ")
+                            val summaryLabel = if (isServerSearchInFolders) {
+                                s.photosTotalItems(displayedItems.size)
+                            } else {
+                                val folderCount = totalFolderCount?.takeIf { it >= folders.size } ?: folders.size
+                                val knownFolderItemsTotal = totalItemCount?.takeIf { it >= items.size }
+                                val itemCount = knownFolderItemsTotal ?: items.size
+                                buildList {
+                                    if (folderCount > 0) add(s.photosTotalFolders(folderCount))
+                                    if (itemCount > 0) {
+                                        add(
+                                            formatCountWithPlus(
+                                                base = s.photosTotalItems(itemCount),
+                                                count = itemCount,
+                                                showPlus = knownFolderItemsTotal == null && hasMore,
+                                            ),
+                                        )
+                                    }
+                                }.joinToString("  ·  ")
+                            }
                             Column(modifier = Modifier.fillMaxSize()) {
                                 if (summaryLabel.isNotBlank()) {
                                     PhotoTotalCountStrip(label = summaryLabel)
@@ -1290,14 +1304,16 @@ fun PhotosScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                 ) {
-                                    items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
-                                        FolderCard(
-                                            folder = folder,
-                                            cacheNamespace = cacheNamespace,
-                                            photosRepository = photosRepository,
-                                            imageLoader = imageLoader,
-                                            onClick = { openFolder(folder) },
-                                        )
+                                    if (!isServerSearchInFolders) {
+                                        items(folders, key = { "folder_${it.space}_${it.id}" }) { folder ->
+                                            FolderCard(
+                                                folder = folder,
+                                                cacheNamespace = cacheNamespace,
+                                                photosRepository = photosRepository,
+                                                imageLoader = imageLoader,
+                                                onClick = { openFolder(folder) },
+                                            )
+                                        }
                                     }
                                     items(displayedItems, key = { "item_${it.space}_${it.id}" }) { photo ->
                                         val itemKey = "${photo.space}_${photo.id}"
@@ -1328,9 +1344,13 @@ fun PhotosScreen(
                         }
                     }
 
+                    serverSearchEnabled && searchQuery.isNotBlank() && isSearchingServer -> {
+                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
                     items.isEmpty() || displayedItems.isEmpty() -> {
                         Text(
-                            text = if (searchQuery.isNotBlank() && items.isNotEmpty()) s.filesNoMatch else s.photosEmpty,
+                            text = if (searchQuery.isNotBlank() && (items.isNotEmpty() || serverSearchEnabled)) s.filesNoMatch else s.photosEmpty,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center),
@@ -1356,7 +1376,7 @@ fun PhotosScreen(
                             )
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (!isCompact) {
+                            if (!isCompact || isServerSearchActive || selectedAlbum != null || selectedCategory != null) {
                                 PhotoTotalCountStrip(label = countLabel)
                             }
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1449,7 +1469,7 @@ fun PhotosScreen(
                                                     color = if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
                                                 ) {
                                                     Text(
-                                                        text = label.take(7),
+                                                        text = if (label == s.photosUnknownDate) "—" else label.take(7),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = if (isActive) {
                                                             MaterialTheme.colorScheme.onPrimary
@@ -1763,9 +1783,10 @@ fun PhotosScreen(
                                 }
                                 if (deletedKeys.isNotEmpty()) {
                                     val updated = items.filterNot { "${it.space}_${it.id}" in deletedKeys }
+                                    val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
                                     items = updated
                                     serverSearchResults = serverSearchResults?.filterNot { "${it.space}_${it.id}" in deletedKeys }
-                                    nextOffset = (nextOffset - deletedKeys.size).coerceAtLeast(0)
+                                    nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                     totalItemCount = totalItemCount?.let { (it - deletedKeys.size).coerceAtLeast(0) }
                                     selectedCategory?.let { activeCat ->
                                         val updatedCount = (activeCat.itemCount - deletedKeys.size).coerceAtLeast(0)
@@ -1911,12 +1932,13 @@ fun PhotosScreen(
                                 val updated = items.filterNot {
                                     it.id == targetItem.id && it.space == targetItem.space
                                 }
+                                val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
                                 items = updated
                                 val updatedServerSearch = serverSearchResults?.filterNot {
                                     it.id == targetItem.id && it.space == targetItem.space
                                 }
                                 serverSearchResults = updatedServerSearch
-                                nextOffset = (nextOffset - 1).coerceAtLeast(0)
+                                nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                 totalItemCount = totalItemCount?.let { (it - 1).coerceAtLeast(0) }
                                 selectedCategory?.let { activeCat ->
                                     val updatedCount = (activeCat.itemCount - 1).coerceAtLeast(0)
@@ -2589,8 +2611,11 @@ private fun PhotosTabPeekPlaceholder(
                     if (cachedItems != null && cachedItems.isNotEmpty()) {
                         val previewItems = remember(cachedItems) { cachedItems.distinctBy { it.id }.take(40) }
                         val countVal = cachedTotal?.takeIf { it >= cachedItems.size } ?: cachedItems.size
+                        val isCompactPeek = LocalIsCompactScreen.current
                         Column(modifier = Modifier.fillMaxSize()) {
-                            PhotoTotalCountStrip(label = s.photosTotalItems(countVal))
+                            if (!isCompactPeek) {
+                                PhotoTotalCountStrip(label = s.photosTotalItems(countVal))
+                            }
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 104.dp),
                                 contentPadding = PaddingValues(bottom = bottomDockPadding),

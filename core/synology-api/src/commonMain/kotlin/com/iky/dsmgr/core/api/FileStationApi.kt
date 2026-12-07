@@ -500,7 +500,7 @@ class FileStationApi(
                 endpoint = endpoint,
                 method = "start",
                 extraParams = mapOf(
-                    "folder_path" to folderPath,
+                    "folder_path" to encodeStringList(listOf(folderPath)),
                     "pattern" to "*$cleanPattern*",
                     "recursive" to "true",
                 ),

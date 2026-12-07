@@ -1138,7 +1138,7 @@ class PhotosApi(
             for (endpoint in candidates) {
                 val params = buildMap {
                     put("name", name.trim())
-                    put("item", itemIds.joinToString(prefix = "[", postfix = "]"))
+                    put("item", itemIds.joinToString(separator = ",", prefix = "[", postfix = "]"))
                 }
                 val raw = client.postAuthenticatedForm(
                     endpoint = endpoint,
@@ -1187,7 +1187,7 @@ class PhotosApi(
                     method = "add_item",
                     extraParams = mapOf(
                         "id" to albumId.toString(),
-                        "item" to itemIds.joinToString(prefix = "[", postfix = "]"),
+                        "item" to itemIds.joinToString(separator = ",", prefix = "[", postfix = "]"),
                     ),
                 )
                 val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
@@ -1259,6 +1259,11 @@ class PhotosApi(
         val resolved = client.registry.resolve(spec)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(spec.apiName))
 
+        val candidates = listOf(resolved.version, 2, 1)
+            .filter { it <= resolved.version }
+            .distinct()
+            .map { resolved.copy(version = it) }
+
         return safeCall(spec.apiName) {
             val fields = buildMap {
                 put("name", fileName)
@@ -1268,34 +1273,40 @@ class PhotosApi(
                     put("target_folder_id", folderId.toString())
                 }
             }
-            val method = if (folderId != null && folderId > 0L) "upload_to_folder" else "upload"
-            val raw = client.uploadAuthenticatedMultipart(
-                endpoint = resolved,
-                method = method,
-                fields = fields,
-                fileName = fileName,
-                fileBytes = bytes,
-            )
-            val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
-            if (envelope.success) {
-                DsmResult.Success(Unit)
-            } else if (envelope.error?.code == 103 && method == "upload_to_folder") {
-                val fallbackRaw = client.uploadAuthenticatedMultipart(
-                    endpoint = resolved,
-                    method = "upload",
+            val primaryMethod = if (folderId != null && folderId > 0L) "upload_to_folder" else "upload"
+            var lastError: DsmError? = null
+            for (endpoint in candidates) {
+                val raw = client.uploadAuthenticatedMultipart(
+                    endpoint = endpoint,
+                    method = primaryMethod,
                     fields = fields,
                     fileName = fileName,
                     fileBytes = bytes,
                 )
-                val fallbackEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), fallbackRaw)
-                if (fallbackEnv.success) {
-                    DsmResult.Success(Unit)
-                } else {
-                    DsmResult.Failure(SynoErrorMapper.map(resolved.apiName, fallbackEnv.error))
+                val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+                if (envelope.success) {
+                    return@safeCall DsmResult.Success(Unit)
                 }
-            } else {
-                DsmResult.Failure(SynoErrorMapper.map(resolved.apiName, envelope.error))
+                if (envelope.error?.code == 103 && primaryMethod == "upload_to_folder") {
+                    val fallbackRaw = client.uploadAuthenticatedMultipart(
+                        endpoint = endpoint,
+                        method = "upload",
+                        fields = fields,
+                        fileName = fileName,
+                        fileBytes = bytes,
+                    )
+                    val fallbackEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), fallbackRaw)
+                    if (fallbackEnv.success) {
+                        return@safeCall DsmResult.Success(Unit)
+                    }
+                    lastError = SynoErrorMapper.map(endpoint.apiName, fallbackEnv.error)
+                    if (fallbackEnv.error?.code != 104) break
+                    continue
+                }
+                lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
+                if (envelope.error?.code != 104) break
             }
+            DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
         }
     }
 

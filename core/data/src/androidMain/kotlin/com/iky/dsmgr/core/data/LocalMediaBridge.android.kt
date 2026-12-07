@@ -88,19 +88,37 @@ object AndroidFilePickerBridge {
     }
 }
 
-private suspend fun readAndroidUriAsPickedFile(uri: Uri): PickedLocalFile? {
+private suspend fun readAndroidUriAsPickedFile(
+    uri: Uri,
+    maxBytes: Long = MAX_PICKED_UPLOAD_BYTES,
+): PickedLocalFile? {
+    if (maxBytes <= 0L) return null
     val context = AndroidSecurityContext.requireContext()
     return withContext(Dispatchers.IO) {
         runCatching {
             var displayName = "upload.bin"
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            var reportedSize = -1L
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        val candidate = cursor.getString(idx)
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        val candidate = cursor.getString(nameIdx)
                         if (!candidate.isNullOrBlank()) displayName = candidate
                     }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        reportedSize = cursor.getLong(sizeIdx)
+                    }
                 }
+            }
+            if (reportedSize > maxBytes) {
+                return@runCatching null
             }
             val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream()
@@ -110,8 +128,8 @@ private suspend fun readAndroidUriAsPickedFile(uri: Uri): PickedLocalFile? {
                     val read = input.read(buf)
                     if (read < 0) break
                     total += read
-                    if (total > MAX_PICKED_UPLOAD_BYTES) {
-                        error("File exceeds ${MAX_PICKED_UPLOAD_BYTES / (1024 * 1024)} MB limit")
+                    if (total > maxBytes) {
+                        error("File exceeds $maxBytes byte limit")
                     }
                     out.write(buf, 0, read)
                 }
@@ -133,8 +151,12 @@ actual suspend fun pickLocalFilesForUpload(): List<PickedLocalFile> {
     val results = mutableListOf<PickedLocalFile>()
     var cumulativeBytes = 0L
     for (uri in uris) {
-        val picked = readAndroidUriAsPickedFile(uri) ?: continue
-        if (cumulativeBytes + picked.bytes.size.toLong() > MAX_BATCH_PICKED_UPLOAD_BYTES) break
+        val remaining = MAX_BATCH_PICKED_UPLOAD_BYTES - cumulativeBytes
+        if (remaining <= 0L) break
+        val picked = readAndroidUriAsPickedFile(
+            uri = uri,
+            maxBytes = minOf(MAX_PICKED_UPLOAD_BYTES, remaining),
+        ) ?: continue
         cumulativeBytes += picked.bytes.size.toLong()
         results.add(picked)
     }

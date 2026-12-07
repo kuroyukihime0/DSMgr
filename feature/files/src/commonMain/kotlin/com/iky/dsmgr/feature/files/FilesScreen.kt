@@ -314,10 +314,11 @@ fun FilesScreen(
             return@LaunchedEffect
         }
         val seq = ++recursiveSearchSeq
-        delay(450L)
-        if (seq != recursiveSearchSeq) return@LaunchedEffect
+        recursiveResults = null
         isSearchingRecursive = true
         try {
+            delay(450L)
+            if (seq != recursiveSearchSeq) return@LaunchedEffect
             when (val res = fileStationRepository.searchRecursive(path, q)) {
                 is DsmResult.Success -> if (seq == recursiveSearchSeq) {
                     recursiveResults = res.data
@@ -336,7 +337,7 @@ fun FilesScreen(
     }
 
     val uniqueEntries = remember(entries, recursiveResults, recursiveSearchEnabled, searchQuery) {
-        val base = if (recursiveSearchEnabled && searchQuery.isNotBlank() && recursiveResults != null) {
+        val base = if (recursiveSearchEnabled && searchQuery.isNotBlank()) {
             recursiveResults.orEmpty()
         } else {
             entries
@@ -344,9 +345,9 @@ fun FilesScreen(
         base.distinctBy { it.path }
     }
 
-    val filteredEntries = remember(uniqueEntries, searchQuery, recursiveSearchEnabled, recursiveResults, sortBy, sortDirection) {
+    val filteredEntries = remember(uniqueEntries, searchQuery, recursiveSearchEnabled, sortBy, sortDirection) {
         val q = searchQuery.trim()
-        val matched = if (q.isEmpty() || (recursiveSearchEnabled && recursiveResults != null)) {
+        val matched = if (q.isEmpty() || recursiveSearchEnabled) {
             uniqueEntries
         } else {
             uniqueEntries.filter { it.name.contains(q, ignoreCase = true) }
@@ -678,6 +679,10 @@ fun FilesScreen(
         ) {
             when {
                 (isLoading || !hasBeenActive) && entries.isEmpty() -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+
+                recursiveSearchEnabled && searchQuery.isNotBlank() && isSearchingRecursive -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
@@ -1262,7 +1267,18 @@ fun FilesScreen(
                 scope.launch {
                     when (val result = fileStationRepository.rename(target.path, newName)) {
                         is DsmResult.Success -> {
-                            recursiveResults = recursiveResults?.filterNot { it.path == target.path }
+                            val oldPrefix = "${target.path.trimEnd('/')}/"
+                            val parentPrefix = parentPathOf(target.path)?.trimEnd('/').orEmpty()
+                            val newPath = "$parentPrefix/$newName"
+                            recursiveResults = recursiveResults?.mapNotNull { item ->
+                                when {
+                                    item.path == target.path -> item.copy(name = newName, path = newPath)
+                                    item.path.startsWith(oldPrefix) -> item.copy(
+                                        path = "$newPath/${item.path.removePrefix(oldPrefix)}",
+                                    )
+                                    else -> item
+                                }
+                            }
                             fileStationRepository.invalidateDirectory(parent)
                             if (currentPath == parent) reload(parent)
                         }
@@ -1289,7 +1305,10 @@ fun FilesScreen(
                         scope.launch {
                             when (val result = fileStationRepository.delete(target.path)) {
                                 is DsmResult.Success -> {
-                                    recursiveResults = recursiveResults?.filterNot { it.path == target.path }
+                                    val prefix = "${target.path.trimEnd('/')}/"
+                                    recursiveResults = recursiveResults?.filterNot {
+                                        it.path == target.path || it.path.startsWith(prefix)
+                                    }
                                     fileStationRepository.invalidateDirectory(parent)
                                     if (currentPath == parent) reload(parent)
                                 }
@@ -1342,7 +1361,10 @@ fun FilesScreen(
                         when (res) {
                             is DsmResult.Success -> {
                                 if (actionType == "move") {
-                                    recursiveResults = recursiveResults?.filterNot { it.path == targetEntry.path }
+                                    val prefix = "${targetEntry.path.trimEnd('/')}/"
+                                    recursiveResults = recursiveResults?.filterNot {
+                                        it.path == targetEntry.path || it.path.startsWith(prefix)
+                                    }
                                 }
                                 statusMessage = s.actionSucceeded(actionTitle, targetEntry.name)
                                 if (currentPath == originPath || currentPath == destPath) {

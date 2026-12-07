@@ -613,6 +613,6 @@ object StringsZhHans : DsmgrStrings {
     override val photosUploading: (Int, Int) -> String = { done, total -> "正在上传照片 ($done/$total)…" }
     override val photosUploadedSummary: (Int, Int) -> String = { ok, total -> "已上传 $ok / $total 张照片" }
     override val photosServerSearchToggle = "全库搜索"
-    override val photosServerSearchHint = "搜索人物、地点、标签或文件名（回车）"
+    override val photosServerSearchHint = "搜索人物、地点、标签或文件名"
     override val photosUnknownDate = "未知日期"
 }
