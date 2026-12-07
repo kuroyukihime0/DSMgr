@@ -1335,7 +1335,6 @@ class PhotosApi(
                     method = "get",
                     extraParams = mapOf(
                         "timeline_group_unit" to "month",
-                        "group_unit" to "month",
                     ),
                 )
                 val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
@@ -1389,7 +1388,7 @@ class PhotosApi(
                 }
                 lastError = SynoErrorMapper.map(endpoint.apiName, envelope.error)
                 val code = envelope.error?.code
-                if (code != 103 && code != 104) break
+                if (code != 103 && code != 104 && code != 120) break
             }
             DsmResult.Failure(lastError ?: DsmError.ApiUnsupported(spec.apiName))
         }

@@ -573,7 +573,15 @@ internal object DsmNotificationParser {
     )
 
     fun format(rawTitle: String, rawMessage: String): Pair<String, String> {
-        val cleanKey = rawTitle.trim().substringAfterLast(':')
+        val trimmedTitle = rawTitle.trim()
+        val colonSuffix = trimmedTitle.substringAfterLast(':')
+        val cleanKey = if (!trimmedTitle.contains(' ') && colonSuffix.isNotEmpty()) {
+            colonSuffix
+        } else if (knownTemplates.containsKey(colonSuffix)) {
+            colonSuffix
+        } else {
+            trimmedTitle
+        }
         val parsedParams = parseParamMap(rawMessage)
         val template = knownTemplates[cleanKey]
             ?: knownTemplates.entries.firstOrNull { (k, _) -> k.equals(cleanKey, ignoreCase = true) }?.value
@@ -595,23 +603,33 @@ internal object DsmNotificationParser {
     }
 
     private fun parseParamMap(raw: String): Map<String, String>? {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
-        val jsonObj = runCatching {
-            DsmJson.parseToJsonElement(trimmed) as? JsonObject
-        }.getOrNull() ?: return null
-
-        val result = LinkedHashMap<String, String>()
-        for ((k, v) in jsonObj) {
-            val normalizedKey = k.trim().removePrefix("%").removeSuffix("%").trim()
-            if (normalizedKey.isEmpty()) continue
-            if (internalParamPrefixes.any { normalizedKey.startsWith(it, ignoreCase = true) }) continue
-            val value = (v as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            if (value.isNotEmpty()) {
-                result[normalizedKey] = value
+        val lines = raw.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val merged = LinkedHashMap<String, String>()
+        var parsedAny = false
+        for (line in lines) {
+            if (!line.startsWith("{") || !line.endsWith("}")) continue
+            val jsonObj = runCatching {
+                DsmJson.parseToJsonElement(line) as? JsonObject
+            }.getOrNull() ?: continue
+            parsedAny = true
+            for ((k, v) in jsonObj) {
+                val normalizedKey = k.trim().removePrefix("%").removeSuffix("%").trim().uppercase()
+                if (normalizedKey.isEmpty()) continue
+                if (internalParamPrefixes.any { normalizedKey.startsWith(it, ignoreCase = true) }) continue
+                val value = when (v) {
+                    is JsonPrimitive -> v.contentOrNull?.trim().orEmpty()
+                    is JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                        .filter { it.isNotEmpty() }
+                        .joinToString(", ")
+                    else -> ""
+                }
+                if (value.isNotEmpty()) {
+                    merged[normalizedKey] = value
+                }
             }
         }
-        return result
+        return if (parsedAny) merged else null
     }
 
     private fun appendTimeMeta(base: String, params: Map<String, String>): String {

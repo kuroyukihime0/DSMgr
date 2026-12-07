@@ -46,5 +46,9 @@ class ControlPanelNotificationParserTest {
         val (title, message) = DsmNotificationParser.format("存储空间健康报告", "所有硬盘状态正常。")
         assertEquals("存储空间健康报告", title)
         assertEquals("所有硬盘状态正常。", message)
+
+        val (colonTitle, colonMsg) = DsmNotificationParser.format("Backup: Daily Job", "Completed successfully.")
+        assertEquals("Backup: Daily Job", colonTitle)
+        assertEquals("Completed successfully.", colonMsg)
     }
 }

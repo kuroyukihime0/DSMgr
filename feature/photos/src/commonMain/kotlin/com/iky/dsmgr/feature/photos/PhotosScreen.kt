@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -95,6 +94,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import org.koin.compose.koinInject
 
 private enum class PhotosTab {
@@ -534,6 +534,14 @@ fun PhotosScreen(
                             nextOffset = page.items.size
                             hasMore = computeHasMore(deduped.size, page.items.size, PAGE_SIZE, resolvedTotal)
                             errorText = null
+                            if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.ALL) {
+                                scope.launch {
+                                    when (val tl = photosRepository.listTimelineMonths(space, forceRefresh = !clearExisting)) {
+                                        is DsmResult.Success -> if (seq == reloadSeq) timelineMonths = tl.data
+                                        is DsmResult.Failure -> Unit
+                                    }
+                                }
+                            }
                         }
                         is DsmResult.Failure -> if (seq == reloadSeq) {
                             errorText = mapError(res.error)
@@ -620,7 +628,7 @@ fun PhotosScreen(
                     val resolvedTotal = page.totalCount ?: totalItemCount
                     if (page.totalCount != null) totalItemCount = page.totalCount
                     nextOffset += page.items.size
-                    hasMore = appended.isNotEmpty() && computeHasMore(merged.size, page.items.size, PAGE_SIZE, resolvedTotal)
+                    hasMore = appended.isNotEmpty() && computeHasMore(nextOffset, page.items.size, PAGE_SIZE, resolvedTotal)
                 }
                 is DsmResult.Failure -> if (seq == reloadSeq) {
                     loadMoreFailed = true
@@ -1508,7 +1516,12 @@ fun PhotosScreen(
                                     } else {
                                         val step = (timelineMonths.size - 1).toFloat() / 11f
                                         (0..11).map { i ->
-                                            timelineMonths[(i * step).toInt().coerceIn(0, timelineMonths.lastIndex)]
+                                            val idx = if (i == 11) {
+                                                timelineMonths.lastIndex
+                                            } else {
+                                                (i * step).roundToInt().coerceIn(0, timelineMonths.lastIndex)
+                                            }
+                                            timelineMonths[idx]
                                         }.distinctBy { it.label }
                                     }
                                 }
@@ -1520,7 +1533,12 @@ fun PhotosScreen(
                                     } else {
                                         val step = (timelineGroups.size - 1).toFloat() / 11f
                                         (0..11).map { i ->
-                                            timelineGroups[(i * step).toInt().coerceIn(0, timelineGroups.lastIndex)]
+                                            val idx = if (i == 11) {
+                                                timelineGroups.lastIndex
+                                            } else {
+                                                (i * step).roundToInt().coerceIn(0, timelineGroups.lastIndex)
+                                            }
+                                            timelineGroups[idx]
                                         }.distinctBy { it.first }
                                     }
                                 }
@@ -1528,22 +1546,30 @@ fun PhotosScreen(
                                     val loadedMonthStartIdx = remember(timelineGroups) {
                                         timelineGroups.associate { it.first to it.second }
                                     }
-                                    val visibleMonthLabel by remember(timelineGroups) {
+                                    val activeScrubberLabel by remember(
+                                        timelineGroups,
+                                        fullScrubberMonths,
+                                        displayScrubberGroups,
+                                        s.photosUnknownDate,
+                                    ) {
                                         derivedStateOf {
                                             val firstVisible = allPhotosGridState.firstVisibleItemIndex
-                                            timelineGroups.lastOrNull { it.second <= firstVisible }?.first
-                                                ?: timelineGroups.firstOrNull()?.first
-                                                ?: ""
-                                        }
-                                    }
-                                    val activeScrubberLabel = remember(visibleMonthLabel, fullScrubberMonths, displayScrubberGroups) {
-                                        if (fullScrubberMonths.isNotEmpty()) {
-                                            fullScrubberMonths.firstOrNull { it.label == visibleMonthLabel }?.label
-                                                ?: fullScrubberMonths.firstOrNull { it.label <= visibleMonthLabel }?.label
-                                                ?: fullScrubberMonths.first().label
-                                        } else {
-                                            displayScrubberGroups.firstOrNull { it.first == visibleMonthLabel }?.first
-                                                ?: displayScrubberGroups.first().first
+                                            if (fullScrubberMonths.isNotEmpty()) {
+                                                val visibleMonth = timelineGroups.lastOrNull { it.second <= firstVisible }?.first
+                                                    ?: timelineGroups.firstOrNull()?.first
+                                                    ?: ""
+                                                when {
+                                                    visibleMonth.isEmpty() -> fullScrubberMonths.first().label
+                                                    visibleMonth == s.photosUnknownDate -> fullScrubberMonths.last().label
+                                                    visibleMonth > fullScrubberMonths.first().label -> fullScrubberMonths.first().label
+                                                    else -> fullScrubberMonths.firstOrNull { it.label == visibleMonth }?.label
+                                                        ?: fullScrubberMonths.firstOrNull { it.label <= visibleMonth }?.label
+                                                        ?: fullScrubberMonths.last().label
+                                                }
+                                            } else {
+                                                displayScrubberGroups.lastOrNull { it.second <= firstVisible }?.first
+                                                    ?: displayScrubberGroups.first().first
+                                            }
                                         }
                                     }
                                     Surface(
@@ -1919,6 +1945,15 @@ fun PhotosScreen(
                                     serverSearchResults = serverSearchResults?.filterNot { "${it.space}_${it.id}" in deletedKeys }
                                     nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                     totalItemCount = totalItemCount?.let { (it - deletedKeys.size).coerceAtLeast(0) }
+                                    if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.ALL) {
+                                        val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+                                        scope.launch {
+                                            when (val tl = photosRepository.listTimelineMonths(space, forceRefresh = true)) {
+                                                is DsmResult.Success -> timelineMonths = tl.data
+                                                is DsmResult.Failure -> Unit
+                                            }
+                                        }
+                                    }
                                     selectedCategory?.let { activeCat ->
                                         val updatedCount = (activeCat.itemCount - deletedKeys.size).coerceAtLeast(0)
                                         val updatedMemberIds = activeCat.memberItemIds.filterNot { it in deletedIds }
@@ -2071,6 +2106,15 @@ fun PhotosScreen(
                                 serverSearchResults = updatedServerSearch
                                 nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
                                 totalItemCount = totalItemCount?.let { (it - 1).coerceAtLeast(0) }
+                                if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.ALL) {
+                                    val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+                                    scope.launch {
+                                        when (val tl = photosRepository.listTimelineMonths(space, forceRefresh = true)) {
+                                            is DsmResult.Success -> timelineMonths = tl.data
+                                            is DsmResult.Failure -> Unit
+                                        }
+                                    }
+                                }
                                 selectedCategory?.let { activeCat ->
                                     val updatedCount = (activeCat.itemCount - 1).coerceAtLeast(0)
                                     val updatedMemberIds = activeCat.memberItemIds.filterNot { it == targetItem.id }

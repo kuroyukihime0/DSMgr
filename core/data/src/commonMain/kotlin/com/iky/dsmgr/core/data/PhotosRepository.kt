@@ -182,6 +182,7 @@ interface PhotosRepository {
 
     suspend fun listTimelineMonths(
         space: PhotoSpace = PhotoSpace.PERSONAL,
+        forceRefresh: Boolean = false,
     ): DsmResult<List<PhotoTimelineMonth>> = DsmResult.Success(emptyList())
 }
 
@@ -652,6 +653,7 @@ class DefaultPhotosRepository(
                 prev.filterValues { cover -> cover == null || cover.unitId != item.unitId }
             }
             albumsCache.value = emptyMap()
+            timelineMonthsCache.update { prev -> prev.filterKeys { !it.endsWith("_${item.space.name}") } }
         }
         return res
     }
@@ -707,10 +709,11 @@ class DefaultPhotosRepository(
 
     override suspend fun listTimelineMonths(
         space: PhotoSpace,
+        forceRefresh: Boolean,
     ): DsmResult<List<PhotoTimelineMonth>> {
         val ns = currentSessionNamespace()
         val key = ns?.let { "${it}_${space.name}" }
-        if (key != null) {
+        if (!forceRefresh && key != null) {
             timelineMonthsCache.value[key]?.let { return DsmResult.Success(it) }
         }
         val res = authRepository.withActiveClient { PhotosApi(it).listTimelineMonths(space) }
