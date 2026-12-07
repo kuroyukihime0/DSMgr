@@ -134,6 +134,11 @@ interface PhotosRepository {
 
     suspend fun downloadOriginal(item: PhotoItem): DsmResult<String>
 
+    suspend fun downloadVideoToCache(
+        item: PhotoItem,
+        onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): DsmResult<String> = downloadOriginal(item)
+
     suspend fun getItemDetail(item: PhotoItem): DsmResult<PhotoDetailInfo> = DsmResult.Success(
         PhotoDetailInfo(
             id = item.id,
@@ -486,6 +491,56 @@ class DefaultPhotosRepository(
                         chunks.clear()
                         res
                     }
+                }
+            }
+        }
+    }
+
+    override suspend fun downloadVideoToCache(
+        item: PhotoItem,
+        onProgress: (loadedBytes: Long, totalBytes: Long) -> Unit,
+    ): DsmResult<String> {
+        return authRepository.withActiveClient { client ->
+            withContext(ioDispatcher) {
+                var sink: DownloadedFileSink? = null
+                val expectedTotal = item.fileSizeBytes.coerceAtLeast(0L)
+                var loaded = 0L
+                var lastReported = 0L
+                val cacheName = "photo_${item.space.name.lowercase()}_${item.id}_${item.filename}"
+                try {
+                    val res = PhotosApi(client).downloadOriginalStream(
+                        space = item.space,
+                        unitId = item.unitId,
+                        onChunk = { buffer, length ->
+                            if (length > 0) {
+                                val target = sink ?: openMediaPreviewCacheSink(cacheName).also { sink = it }
+                                target.write(buffer, length)
+                                loaded += length
+                                val step = if (expectedTotal > 0L) (expectedTotal / 50L).coerceAtLeast(131_072L) else 262_144L
+                                if (loaded - lastReported >= step) {
+                                    lastReported = loaded
+                                    onProgress(loaded, expectedTotal)
+                                }
+                            }
+                        },
+                    )
+                    when (res) {
+                        is DsmResult.Success -> {
+                            val target = sink ?: openMediaPreviewCacheSink(cacheName).also { sink = it }
+                            val cachedPath = target.commit()
+                            sink = null
+                            onProgress(loaded, if (expectedTotal > 0L) expectedTotal else loaded)
+                            DsmResult.Success(cachedPath)
+                        }
+                        is DsmResult.Failure -> {
+                            sink?.abort()
+                            res
+                        }
+                    }
+                } catch (t: Throwable) {
+                    sink?.abort()
+                    if (t is CancellationException) throw t
+                    DsmResult.Failure(DsmError.Network(t.message ?: "Failed to cache video", t))
                 }
             }
         }

@@ -57,6 +57,7 @@ import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.NasProfile
+import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.model.UpdateCheckResult
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
@@ -78,6 +79,7 @@ private enum class PowerAction {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    isPageActive: Boolean = true,
     modifier: Modifier = Modifier,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
@@ -111,8 +113,11 @@ fun SettingsScreen(
     var isClearingCache by remember { mutableStateOf(false) }
     var showCacheClearedFeedback by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        cacheSizeBytes = AppCacheManager.calculateCacheSizeBytes()
+    LaunchedEffect(isPageActive) {
+        if (isPageActive && !isClearingCache) {
+            showCacheClearedFeedback = false
+            cacheSizeBytes = AppCacheManager.calculateCacheSizeBytes()
+        }
     }
 
     fun switchToProfile(profile: NasProfile, otpCode: String? = null) {
@@ -211,8 +216,13 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                                val sslLabel = when (active.profile.sslPolicy) {
+                                    SslPolicy.STRICT_CA -> s.settingsSslStrict
+                                    SslPolicy.TOFU_PINNING -> s.settingsSslTofu
+                                    SslPolicy.TRUST_ALL -> s.settingsSslTrustAll
+                                }
                                 Text(
-                                    text = s.settingsAccountSsl(active.profile.username, active.profile.sslPolicy.name),
+                                    text = s.settingsAccountSsl(active.profile.username, sslLabel),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -692,7 +702,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showLogoutConfirm = false },
             title = { Text(s.settingsLogout) },
-            text = { Text(session?.serverName.orEmpty()) },
+            text = { Text(s.settingsLogoutConfirmBody(session?.serverName.orEmpty())) },
             confirmButton = {
                 TextButton(
                     onClick = {

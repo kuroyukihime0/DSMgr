@@ -2,6 +2,7 @@ package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.ControlPanelApi
 import com.iky.dsmgr.core.model.DsmError
+import com.iky.dsmgr.core.model.DsmNotification
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.ScheduledTask
@@ -16,6 +17,8 @@ interface ControlPanelRepository {
     suspend fun listUsers(): DsmResult<List<DsmUserInfo>>
     suspend fun getSshSettings(): DsmResult<SshSettings>
     suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean = false): DsmResult<Unit>
+    suspend fun listNotifications(): DsmResult<List<DsmNotification>> = DsmResult.Success(emptyList())
+    suspend fun clearNotifications(): DsmResult<Unit> = DsmResult.Success(Unit)
 }
 
 class DefaultControlPanelRepository(
@@ -41,4 +44,10 @@ class DefaultControlPanelRepository(
 
     override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean): DsmResult<Unit> =
         authRepository.withActiveClient { ControlPanelApi(it).setSshSettings(enabled, port, enableTelnet) }
+
+    override suspend fun listNotifications(): DsmResult<List<DsmNotification>> =
+        authRepository.withActiveClient { ControlPanelApi(it).listNotifications() }
+
+    override suspend fun clearNotifications(): DsmResult<Unit> =
+        authRepository.withActiveClient { ControlPanelApi(it).clearNotifications() }
 }

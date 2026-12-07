@@ -514,4 +514,75 @@ object StringsZhHant : DsmgrStrings {
     override val dockerAskAiLogsPrompt: (String, String) -> String = { name, snippet ->
         "請幫我分析容器 $name 的近期日誌是否有異常或錯誤，並給予排查與修復建議：\n```\n$snippet\n```"
     }
+
+    override val commonCopy = "複製"
+    override val commonCopied = "已複製"
+    override val commonEdit = "編輯"
+    override val commonSave = "儲存"
+    override val commonAskAi = "問 AI"
+    override val commonRetry = "重試"
+    override val commonClearAll = "全部清除"
+    override val commonSelect = "選取"
+    override val commonSelectAll = "全選"
+    override val commonSelectedCount: (Int) -> String = { "已選 $it 項" }
+
+    override val opsBentoDocker = "容器"
+    override val opsBentoDownloads = "BT / HTTP"
+    override val opsBentoStorage = "RAID / 硬碟"
+    override val settingsSslStrict = "嚴格 CA 驗證憑證"
+    override val settingsSslTofu = "首次信任憑證固定"
+    override val settingsSslTrustAll = "信任自簽憑證"
+    override val settingsLogoutConfirmBody: (String) -> String = { "確定要登出目前 NAS（$it）的連線工作階段嗎？" }
+
+    override val dashNotificationsTitle = "DSM 通知中心"
+    override val dashNotificationsEmpty = "暫無系統通知"
+    override val dashNotificationsClearConfirm = "確定要清除所有 DSM 系統通知嗎？"
+    override val dashProcessLoadFailed: (String) -> String = { "處理程序清單載入失敗：$it" }
+    override val dashAskAiProcessPrompt: (String, Int, String) -> String = { cmd, cpu, mem ->
+        "我的 NAS 處理程序 `$cmd` 目前佔用 CPU $cpu%、記憶體 $mem，請幫我分析其用途及負載偏高的常見原因與排查建議。"
+    }
+    override val dashAskAiNotifyPrompt: (String) -> String = { msg ->
+        "請幫我解釋這條群暉 DSM 系統通知的含義，並給予是否需要處理及排查步驟：\n$msg"
+    }
+
+    override val filesTotalItems: (Int) -> String = { "共 $it 項" }
+    override val filesDeleteShareConfirm: (String) -> String = { "確定刪除「$it」的共用連結嗎？刪除後原連結將立即失效。" }
+    override val filesUploadFile = "上傳檔案"
+    override val filesSortName = "名稱"
+    override val filesSortSize = "大小"
+    override val filesSortTime = "修改時間"
+    override val filesTextSaved = "檔案已儲存"
+    override val filesImagePreviewTitle: (String) -> String = { "圖片預覽：$it" }
+    override val filesImageTooLarge = "圖片大於 15 MB，請下載後檢視"
+
+    override val photosSearchPlaceholder = "依檔名篩選相片或影片…"
+    override val photosPlayVideo = "播放影片"
+    override val photosVideoDownloading = "正在緩衝影片…"
+    override val photosVideoPlayFailed: (String) -> String = { "影片播放失敗：$it" }
+    override val photosBatchDownload = "批次下載"
+    override val photosBatchDelete = "批次刪除"
+    override val photosBatchDeleteConfirm: (Int) -> String = { "確定永久刪除選取的 $it 個項目嗎？此操作無法復原。" }
+    override val photosBatchDownloaded: (Int, Int) -> String = { ok, total -> "已下載 $ok / $total 項" }
+    override val photosBatchDeleted: (Int) -> String = { "已刪除 $it 項" }
+
+    override val storageSsdCaches: (Int) -> String = { "SSD 快取 ($it)" }
+    override val storageSsdCacheMode: (String) -> String = { "模式：$it" }
+    override val storageDiskLifeRemaining: (Int) -> String = { "剩餘壽命 $it%" }
+    override val storageDiskBadSectors: (Int) -> String = { "壞軌 $it" }
+    override val storageDiskPowerOnHours: (Int) -> String = { "通電 $it 小時" }
+    override val storageAskAiPrompt: (String) -> String = { detail ->
+        "請幫我診斷群暉儲存空間管理員的以下異常狀態並提供安全處理建議：\n$detail"
+    }
+
+    override val pkgUpdateAvailable: (String) -> String = { "可更新至 $it" }
+    override val pkgUpgradeAction = "更新"
+    override val pkgUpgrading = "正在更新…"
+    override val pkgUpgradeTriggered: (String) -> String = { "已開始更新套件：$it" }
+
+    override val logsAskAiPrompt: (String, String) -> String = { level, msg ->
+        "請幫我分析這條群暉 [$level] 系統日誌的原因及排查建議：\n$msg"
+    }
+
+    override val commonShareOrOpen = "開啟 / 分享"
+    override val actionSucceeded: (String, String) -> String = { action, target -> "已完成「$action」：$target" }
 }

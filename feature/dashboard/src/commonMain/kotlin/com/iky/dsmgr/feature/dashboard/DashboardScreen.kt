@@ -7,18 +7,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,7 +31,9 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,9 +57,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
+import com.iky.dsmgr.core.data.ControlPanelRepository
 import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.model.ConnectedUser
 import com.iky.dsmgr.core.model.DashboardSnapshot
+import com.iky.dsmgr.core.model.DsmNotification
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.ProcessInfo
 import com.iky.dsmgr.core.model.StorageVolumeInfo
@@ -63,15 +71,20 @@ import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrGradientProgressBar
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSectionLabel
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
 import com.iky.dsmgr.core.ui.components.DsmgrShimmerBlock
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.RealtimeLineChart
+import com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds
 import com.iky.dsmgr.core.ui.components.rememberDsmgrShimmerBrush
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
+import com.iky.dsmgr.core.ui.theme.LocalIsCompactScreen
 import com.iky.dsmgr.core.ui.theme.LocalPollingPaused
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import androidx.lifecycle.Lifecycle
@@ -105,8 +118,10 @@ fun DashboardScreen(
     modifier: Modifier = Modifier,
     onOpenQuickTool: ((DashboardQuickTool) -> Unit)? = null,
     onOpenAiAssistant: (() -> Unit)? = null,
+    onAskAi: ((String) -> Unit)? = null,
     authRepository: AuthRepository = koinInject(),
     dashboardRepository: DashboardRepository = koinInject(),
+    controlPanelRepository: ControlPanelRepository = koinInject(),
 ) {
     val s = strings
     val session by authRepository.activeSession.collectAsState()
@@ -139,6 +154,34 @@ fun DashboardScreen(
     var inFlightCount by remember(currentProfileId) { mutableStateOf(0) }
     var loadSeq by remember(currentProfileId) { mutableStateOf(0) }
     var errorText by remember(currentProfileId) { mutableStateOf<String?>(null) }
+    var processErrorText by remember(currentProfileId) { mutableStateOf<String?>(null) }
+    var notifications by remember(currentProfileId) { mutableStateOf<List<DsmNotification>>(emptyList()) }
+    var notificationsError by remember(currentProfileId) { mutableStateOf<String?>(null) }
+    var notifyRequestSeq by remember(currentProfileId) { mutableStateOf(0) }
+    var showNotificationsSheet by remember(currentProfileId) { mutableStateOf(false) }
+    var isLoadingNotifications by remember(currentProfileId) { mutableStateOf(false) }
+    var isClearingNotifications by remember(currentProfileId) { mutableStateOf(false) }
+    var showClearNotificationsConfirm by remember(currentProfileId) { mutableStateOf(false) }
+
+    suspend fun loadNotifications() {
+        val seq = ++notifyRequestSeq
+        isLoadingNotifications = true
+        try {
+            when (val res = controlPanelRepository.listNotifications()) {
+                is DsmResult.Success -> if (seq == notifyRequestSeq) {
+                    notifications = res.data
+                    notificationsError = null
+                }
+                is DsmResult.Failure -> if (seq == notifyRequestSeq) {
+                    notificationsError = s.errorMessage(res.error)
+                }
+            }
+        } finally {
+            if (seq == notifyRequestSeq) {
+                isLoadingNotifications = false
+            }
+        }
+    }
 
     suspend fun loadDashboard(
         fullRefresh: Boolean,
@@ -200,11 +243,22 @@ fun DashboardScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isPollingPaused = LocalPollingPaused.current
+    val isCompactScreen = LocalIsCompactScreen.current
     val currentHasFullSnapshot by rememberUpdatedState(hasFullSnapshot)
+
+    OnGlobalRefresh(enabled = session != null && !isPollingPaused) {
+        scope.launch { loadNotifications() }
+        loadDashboard(
+            fullRefresh = true,
+            includeProcesses = selectedTab == DashboardTab.MONITOR,
+            showSpinner = true,
+        )
+    }
 
     // Initial full load
     LaunchedEffect(currentProfileId, session != null) {
         if (session == null) return@LaunchedEffect
+        launch { loadNotifications() }
         if (!currentHasFullSnapshot && inFlightCount == 0) {
             loadDashboard(
                 fullRefresh = true,
@@ -214,12 +268,24 @@ fun DashboardScreen(
         }
     }
 
-    // Independent process list fetch when visiting MONITOR tab (never skipped by 2s metrics poll)
-    LaunchedEffect(currentProfileId, selectedTab, session != null) {
-        if (session == null || selectedTab != DashboardTab.MONITOR || processes.isNotEmpty()) return@LaunchedEffect
-        when (val procResult = dashboardRepository.listProcesses()) {
-            is DsmResult.Success -> localProcesses = procResult.data
-            is DsmResult.Failure -> Unit
+    // Independent process list fetch + 4s foreground refresh when viewing MONITOR tab
+    LaunchedEffect(lifecycleOwner, currentProfileId, selectedTab, isPollingPaused, session != null) {
+        if (session == null || selectedTab != DashboardTab.MONITOR || isPollingPaused) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive && session != null) {
+                when (val procResult = dashboardRepository.listProcesses()) {
+                    is DsmResult.Success -> {
+                        localProcesses = procResult.data
+                        processErrorText = null
+                    }
+                    is DsmResult.Failure -> {
+                        if (processes.isEmpty()) {
+                            processErrorText = s.errorMessage(procResult.error)
+                        }
+                    }
+                }
+                delay(4_000L)
+            }
         }
     }
 
@@ -252,6 +318,43 @@ fun DashboardScreen(
         subtitle = session?.serverName ?: s.dashPollingSubtitle,
         modifier = modifier,
         actions = {
+            // DSM Notification Center bell with unread badge
+            Box {
+                Surface(
+                    onClick = {
+                        showNotificationsSheet = true
+                        scope.launch { loadNotifications() }
+                    },
+                    shape = CircleShape,
+                    color = palette.headerButtonBg,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = DsmgrIcons.Notifications,
+                            contentDescription = s.dashNotificationsTitle,
+                            tint = palette.headerTitle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (notifications.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 2.dp, end = 2.dp),
+                    ) {
+                        Text(
+                            text = if (notifications.size > 99) "99+" else notifications.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.dp),
+                        )
+                    }
+                }
+            }
             if (onOpenAiAssistant != null) {
                 Surface(
                     onClick = onOpenAiAssistant,
@@ -272,6 +375,7 @@ fun DashboardScreen(
             Surface(
                 onClick = {
                     scope.launch {
+                        launch { loadNotifications() }
                         loadDashboard(
                             fullRefresh = true,
                             includeProcesses = selectedTab == DashboardTab.MONITOR,
@@ -303,6 +407,20 @@ fun DashboardScreen(
             }
         },
     ) {
+        DsmgrPullToRefreshBox(
+            isRefreshing = isManualRefreshing && snapshot != null,
+            onRefresh = {
+                scope.launch {
+                    launch { loadNotifications() }
+                    loadDashboard(
+                        fullRefresh = true,
+                        includeProcesses = selectedTab == DashboardTab.MONITOR,
+                        showSpinner = true,
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -319,7 +437,7 @@ fun DashboardScreen(
                 },
             )
 
-            if (errorText != null) {
+            if (errorText != null && snapshot != null) {
                 DsmgrBanner(
                     text = errorText.orEmpty(),
                     isError = true,
@@ -411,8 +529,8 @@ fun DashboardScreen(
                         }
                     }
 
-                    // Quick Ops Tools horizontal strip — direct 1-tap access without hiding in "More"
-                    if (onOpenQuickTool != null) {
+                    // Quick Ops Tools horizontal strip — compact screens only (desktop already has NavigationRail)
+                    if (onOpenQuickTool != null && isCompactScreen) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DsmgrSectionLabel(s.opsQuickLaunch)
                             Row(
@@ -663,9 +781,13 @@ fun DashboardScreen(
                         Text(s.dashTaskManagerTitle, style = MaterialTheme.typography.titleMedium)
                         if (processes.isEmpty()) {
                             Text(
-                                s.dashLoadingProcesses,
+                                text = processErrorText?.let { s.dashProcessLoadFailed(it) } ?: s.dashLoadingProcesses,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (processErrorText != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         } else {
                             processes.take(15).forEachIndexed { index, proc ->
@@ -683,10 +805,31 @@ fun DashboardScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    Text(
-                                        text = "CPU ${proc.cpuPercent}% · ${formatBytes(proc.memoryKb * 1024L)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        val memLabel = formatBytes(proc.memoryKb * 1024L)
+                                        Text(
+                                            text = "CPU ${proc.cpuPercent}% · $memLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        if (onAskAi != null && proc.cpuPercent >= 20.0) {
+                                            IconButton(
+                                                onClick = {
+                                                    onAskAi(s.dashAskAiProcessPrompt(proc.command, proc.cpuPercent.toInt(), memLabel))
+                                                },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = DsmgrIcons.Bolt,
+                                                    contentDescription = s.commonAskAi,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -696,6 +839,164 @@ fun DashboardScreen(
             }
             Spacer(modifier = Modifier.height(bottomDockPadding))
         }
+        }
+    }
+
+    if (showNotificationsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showNotificationsSheet = false },
+            containerColor = palette.sheetCanvas,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = s.dashNotificationsTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (notifications.isNotEmpty()) {
+                        TextButton(
+                            enabled = !isClearingNotifications,
+                            onClick = { showClearNotificationsConfirm = true },
+                        ) {
+                            Text(s.commonClearAll, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+                if (notificationsError != null) {
+                    DsmgrBanner(
+                        text = notificationsError.orEmpty(),
+                        isError = true,
+                        onDismiss = { notificationsError = null },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    when {
+                        isLoadingNotifications && notifications.isEmpty() -> {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
+                        notifications.isEmpty() -> {
+                            Text(
+                                text = s.dashNotificationsEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        else -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                notifications.forEach { notify ->
+                                    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = notify.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                                )
+                                                if (notify.timeEpochSec > 0L) {
+                                                    Text(
+                                                        text = formatLocalEpochSeconds(notify.timeEpochSec),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            SelectionContainer {
+                                                Text(
+                                                    text = notify.message,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
+                                            if (onAskAi != null) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.End,
+                                                ) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            showNotificationsSheet = false
+                                                            onAskAi(s.dashAskAiNotifyPrompt("${notify.title}: ${notify.message}"))
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                    ) {
+                                                        Icon(DsmgrIcons.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                        Text(s.commonAskAi, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 4.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearNotificationsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearNotificationsConfirm = false },
+            title = { Text(s.commonClearAll) },
+            text = { Text(s.dashNotificationsClearConfirm) },
+            confirmButton = {
+                TextButton(
+                    enabled = !isClearingNotifications,
+                    onClick = {
+                        showClearNotificationsConfirm = false
+                        scope.launch {
+                            isClearingNotifications = true
+                            try {
+                                when (val res = controlPanelRepository.clearNotifications()) {
+                                    is DsmResult.Success -> {
+                                        notifications = emptyList()
+                                        notificationsError = null
+                                    }
+                                    is DsmResult.Failure -> {
+                                        notificationsError = s.errorMessage(res.error)
+                                    }
+                                }
+                            } finally {
+                                isClearingNotifications = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(s.commonConfirm, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearNotificationsConfirm = false }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 }
 

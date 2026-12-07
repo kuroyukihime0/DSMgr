@@ -64,4 +64,5 @@ data class TransferTask(
     val sizeBytes: Long = 0L,
     val localPath: String? = null,
     val errorMessage: String? = null,
+    val error: DsmError? = null,
 )

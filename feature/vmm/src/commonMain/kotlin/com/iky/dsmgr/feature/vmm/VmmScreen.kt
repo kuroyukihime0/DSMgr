@@ -40,9 +40,12 @@ import com.iky.dsmgr.core.model.VmmGuest
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
+import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
+import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
+import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -60,6 +63,7 @@ fun VmmScreen(
     var guests by remember { mutableStateOf<List<VmmGuest>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var busyGuestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var forceOffTarget by remember { mutableStateOf<VmmGuest?>(null) }
     var shutdownTarget by remember { mutableStateOf<VmmGuest?>(null) }
@@ -90,13 +94,24 @@ fun VmmScreen(
             busyGuestIds = busyGuestIds + guest.id
             try {
                 when (val res = action()) {
-                    is DsmResult.Success -> reload()
-                    is DsmResult.Failure -> errorText = s.vmmActionFailed(label, guest.name, s.errorMessage(res.error))
+                    is DsmResult.Success -> {
+                        errorText = null
+                        statusText = s.actionSucceeded(label, guest.name)
+                        reload()
+                    }
+                    is DsmResult.Failure -> {
+                        statusText = null
+                        errorText = s.vmmActionFailed(label, guest.name, s.errorMessage(res.error))
+                    }
                 }
             } finally {
                 busyGuestIds = busyGuestIds - guest.id
             }
         }
+    }
+
+    OnGlobalRefresh {
+        reload()
     }
 
     LaunchedEffect(Unit) {
@@ -142,9 +157,19 @@ fun VmmScreen(
                     isError = true,
                     onDismiss = { errorText = null },
                 )
+            } else if (statusText != null) {
+                DsmgrBanner(
+                    text = statusText.orEmpty(),
+                    isError = false,
+                    onDismiss = { statusText = null },
+                )
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            DsmgrPullToRefreshBox(
+                isRefreshing = isLoading,
+                onRefresh = { scope.launch { reload() } },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
                 when {
                     isLoading && guests.isEmpty() -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))

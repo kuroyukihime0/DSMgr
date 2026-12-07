@@ -84,6 +84,7 @@ internal actual fun platformCalculateCacheBytes(): Long {
         total += iosDirectorySizeBytes(fallback, skipJournalMeta = true)
     }
     total += iosDirectorySizeBytes(iosUpdatesCacheDirectory(), skipJournalMeta = false)
+    total += iosDirectorySizeBytes(iosMediaPreviewCacheDirectory(), skipJournalMeta = false)
     return total
 }
 
@@ -95,6 +96,7 @@ internal actual fun platformClearCacheDirectories(clearPhotosDirDirectly: Boolea
     iosFallbackPhotosCacheDirectory()?.let { fallback ->
         iosDeleteDirectoryContents(fallback)
     }
+    iosDeleteDirectoryContents(iosMediaPreviewCacheDirectory())
     iosDeleteDirectoryContents(
         dirPath = iosUpdatesCacheDirectory(),
         protectedPaths = protectedIosExportDirPaths(),

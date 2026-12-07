@@ -35,3 +35,12 @@ data class SshSettings(
     val port: Int = 22,
     val enableTelnet: Boolean = false,
 )
+
+@Serializable
+data class DsmNotification(
+    val id: String,
+    val title: String,
+    val message: String,
+    val timeEpochSec: Long = 0L,
+    val level: String = "info",
+)

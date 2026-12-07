@@ -23,9 +23,14 @@ private fun directorySizeBytes(dir: File, skipJournalMeta: Boolean): Long {
 }
 
 internal actual fun platformCalculateCacheBytes(): Long =
-    directorySizeBytes(desktopPhotosCacheDir(), skipJournalMeta = true)
+    directorySizeBytes(desktopPhotosCacheDir(), skipJournalMeta = true) +
+        directorySizeBytes(desktopMediaPreviewCacheDir(), skipJournalMeta = false)
 
 internal actual fun platformClearCacheDirectories(clearPhotosDirDirectly: Boolean) {
+    val mediaDir = desktopMediaPreviewCacheDir()
+    if (mediaDir.exists() && mediaDir.isDirectory) {
+        mediaDir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+    }
     if (!clearPhotosDirDirectly) return
     val dir = desktopPhotosCacheDir()
     if (!dir.exists() || !dir.isDirectory) return
