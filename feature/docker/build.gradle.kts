@@ -28,6 +28,9 @@ kotlin {
             implementation(projects.core.data)
             implementation(libs.koin.compose)
         }
+        commonTest.dependencies {
+            implementation(libs.kotlin.test)
+        }
     }
 }
 

@@ -954,6 +954,7 @@ private fun TabContent(
         )
         MainTab.HostShell -> HostShellScreen(
             onOpenPackages = { onSelectTab(MainTab.Packages) },
+            onAskAi = { prompt -> onOpenAgent(prompt) },
             backHandler = { enabled, onBack ->
                 PlatformBackHandler(enabled = enabled && isPageActive, onBack = onBack)
             },

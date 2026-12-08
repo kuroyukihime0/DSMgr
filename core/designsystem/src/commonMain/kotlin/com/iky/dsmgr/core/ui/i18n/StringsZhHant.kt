@@ -664,4 +664,40 @@ object StringsZhHant : DsmgrStrings {
     override val hostShellOpenPackages = "前往套件中心"
     override val hostShellManagedBadge = "DSMgr 託管"
     override val hostShellTerminalSubtitle = "NAS 主機 · DSM 工作階段驗證"
+    override val terminalAiTakeover = "AI 接管"
+    override val terminalAiDialogTitle = "轉交 AI 維運助手"
+    override val terminalAiTargetHost = "目標環境：NAS 主機（Host Shell）"
+    override val terminalAiTargetContainer: (String) -> String = { "目標環境：Docker 容器「$it」" }
+    override val terminalAiQuestionLabel = "需要 AI 幫你做什麼？"
+    override val terminalAiQuestionPlaceholder = "例如：分析錯誤原因並提供修復命令（留空則自動分析）"
+    override val terminalAiDefaultQuestion = "請幫我分析終端最近的命令與輸出，解釋原因並給出排查或修復建議。"
+    override val terminalAiSubmit = "交給 AI 處理"
+    override val terminalAiHostPrompt: (String, String) -> String = { q, out ->
+        buildString {
+            appendLine("我目前正在操作 **NAS 主機終端（Host Shell）**（如需繼續執行主機命令，請使用 `exec_host_shell` 工具）。")
+            appendLine()
+            appendLine("我的問題/需求：$q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("以下是終端最近的命令與輸出紀錄：")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
+    override val terminalAiContainerPrompt: (String, String, String) -> String = { name, q, out ->
+        buildString {
+            appendLine("我目前正在操作 Docker 容器 **`$name`** 的終端（如需繼續在該容器內執行命令，請使用 `exec_container_shell` 工具並指定 `container_name = \"$name\"`）。")
+            appendLine()
+            appendLine("我的問題/需求：$q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("以下是終端最近的命令與輸出紀錄：")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
 }

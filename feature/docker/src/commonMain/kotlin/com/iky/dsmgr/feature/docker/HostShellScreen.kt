@@ -83,6 +83,7 @@ import org.koin.compose.koinInject
 fun HostShellScreen(
     modifier: Modifier = Modifier,
     onOpenPackages: (() -> Unit)? = null,
+    onAskAi: ((String) -> Unit)? = null,
     backHandler: (@Composable (enabled: Boolean, onBack: () -> Unit) -> Unit)? = null,
     hostShellManager: HostShellManager = koinInject(),
     containerRepository: ContainerRepository = koinInject(),
@@ -139,7 +140,7 @@ fun HostShellScreen(
         }
     }
 
-    fun dismissTerminal() {
+    fun dismissTerminal(skipAutoStop: Boolean = false) {
         if (terminalContainerName == null) return
         val hadLease = holdsSessionLease
         terminalContainerName = null
@@ -149,7 +150,7 @@ fun HostShellScreen(
             try {
                 if (hadLease) {
                     val released = withContext(NonCancellable) {
-                        hostShellManager.releaseSessionLease(autoStop = latestAutoStop)
+                        hostShellManager.releaseSessionLease(autoStop = !skipAutoStop && latestAutoStop)
                     }
                     when (released) {
                         is DsmResult.Success -> if (released.data) {
@@ -492,6 +493,13 @@ fun HostShellScreen(
                 s = s,
                 displayTitle = s.hostShellTitle,
                 displaySubtitle = s.hostShellTerminalSubtitle,
+                isHostShell = true,
+                onAskAi = onAskAi?.let { ask ->
+                    { prompt ->
+                        dismissTerminal(skipAutoStop = true)
+                        ask(prompt)
+                    }
+                },
                 onDismiss = { dismissTerminal() },
             )
         }

@@ -664,4 +664,40 @@ object StringsDe : DsmgrStrings {
     override val hostShellOpenPackages = "Paket-Zentrum öffnen"
     override val hostShellManagedBadge = "DSMgr"
     override val hostShellTerminalSubtitle = "NAS-Host · DSM-Sitzung"
+    override val terminalAiTakeover = "KI"
+    override val terminalAiDialogTitle = "An KI-Assistent übergeben"
+    override val terminalAiTargetHost = "Ziel: NAS-Host (Host-Shell)"
+    override val terminalAiTargetContainer: (String) -> String = { "Ziel: Docker-Container \"$it\"" }
+    override val terminalAiQuestionLabel = "Wobei soll die KI helfen?"
+    override val terminalAiQuestionPlaceholder = "z. B. Fehler analysieren und Lösung vorschlagen (leer = Auto-Analyse)"
+    override val terminalAiDefaultQuestion = "Bitte analysiere die letzten Terminal-Befehle und Ausgaben und schlage Lösungen vor."
+    override val terminalAiSubmit = "An KI senden"
+    override val terminalAiHostPrompt: (String, String) -> String = { q, out ->
+        buildString {
+            appendLine("Ich arbeite aktuell in der **NAS-Host-Shell** (verwende `exec_host_shell` für weitere Host-Befehle).")
+            appendLine()
+            appendLine("Anfrage: $q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("Letzte Terminal-Ausgaben:")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
+    override val terminalAiContainerPrompt: (String, String, String) -> String = { name, q, out ->
+        buildString {
+            appendLine("Ich arbeite aktuell im Docker-Container **`$name`** (verwende `exec_container_shell` mit `container_name = \"$name\"`).")
+            appendLine()
+            appendLine("Anfrage: $q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("Letzte Terminal-Ausgaben:")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
 }

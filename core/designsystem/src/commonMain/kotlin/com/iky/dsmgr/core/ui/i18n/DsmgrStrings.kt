@@ -674,6 +674,16 @@ interface DsmgrStrings {
     val hostShellOpenPackages: String
     val hostShellManagedBadge: String
     val hostShellTerminalSubtitle: String
+    val terminalAiTakeover: String
+    val terminalAiDialogTitle: String
+    val terminalAiTargetHost: String
+    val terminalAiTargetContainer: (String) -> String
+    val terminalAiQuestionLabel: String
+    val terminalAiQuestionPlaceholder: String
+    val terminalAiDefaultQuestion: String
+    val terminalAiSubmit: String
+    val terminalAiHostPrompt: (question: String, recentOutput: String) -> String
+    val terminalAiContainerPrompt: (container: String, question: String, recentOutput: String) -> String
 
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
