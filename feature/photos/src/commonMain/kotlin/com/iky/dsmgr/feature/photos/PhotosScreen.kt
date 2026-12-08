@@ -301,8 +301,22 @@ fun PhotosScreen(
         activeTimelineLabel = null
     }
 
-    val allPhotosGridState = rememberLazyGridState()
-    val foldersGridState = rememberLazyGridState()
+    // Dedicated LazyGridState per PhotosTab so a LazyGridState is never transferred
+    // between live sibling pages of HorizontalPager during tab swipes.
+    val personalAllGridState = rememberLazyGridState()
+    val sharedAllGridState = rememberLazyGridState()
+    val albumAllGridState = rememberLazyGridState()
+    val personalFoldersGridState = rememberLazyGridState()
+    val sharedFoldersGridState = rememberLazyGridState()
+    val allPhotosGridState = when (activeTab) {
+        PhotosTab.PERSONAL -> personalAllGridState
+        PhotosTab.SHARED -> sharedAllGridState
+        PhotosTab.ALBUMS -> albumAllGridState
+    }
+    val foldersGridState = when (activeTab) {
+        PhotosTab.SHARED -> sharedFoldersGridState
+        else -> personalFoldersGridState
+    }
     val albumsGridState = rememberLazyGridState()
     val categoriesGridState = rememberLazyGridState()
     val folderScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
@@ -901,7 +915,7 @@ fun PhotosScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             fun switchTab(tab: PhotosTab) {
-                if (tab != activeTab) {
+                if (activeTabName != tab.name) {
                     activeTabName = tab.name
                     if (tab != PhotosTab.ALBUMS) {
                         selectedAlbum = null
@@ -918,7 +932,6 @@ fun PhotosScreen(
                 }
             }
 
-            val currentActiveTab by rememberUpdatedState(activeTab)
             val currentSwitchTab by rememberUpdatedState(::switchTab)
 
             val photosPagerState = rememberPagerState(
@@ -930,7 +943,7 @@ fun PhotosScreen(
                 selectedPage = activeTab.ordinal,
                 onPageSelected = { page ->
                     val tab = PhotosTab.entries.getOrNull(page) ?: return@BindPagerTabSync
-                    if (tab != currentActiveTab) currentSwitchTab(tab)
+                    currentSwitchTab(tab)
                 },
             )
 
@@ -1646,7 +1659,7 @@ fun PhotosScreen(
                                     val loadedMonthStartIdx = remember(timelineGroups) {
                                         timelineGroups.associate { it.first to it.second }
                                     }
-                                    val currentFraction by remember(timelineGroups, scrubberLabels, useFullTimelineScrubber) {
+                                    val currentFraction by remember(allPhotosGridState, timelineGroups, scrubberLabels, useFullTimelineScrubber) {
                                         derivedStateOf {
                                             val firstVisible = allPhotosGridState.firstVisibleItemIndex
                                             val visibleMonth = timelineGroups.lastOrNull { it.second <= firstVisible }?.first

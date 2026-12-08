@@ -4,6 +4,17 @@
 
 ---
 
+## [v1.7.2] - 2026-12-08
+
+### 问题修复
+- **彻底修复相册滑动切换个人空间 / 共享空间后无法点击照片与无法滚动列表**：
+  - 将 `PhotosScreen` 的 `allPhotosGridState` 与 `foldersGridState` 拆分为各 Tab 独立实例，彻底消除 `HorizontalPager` 滑动切换时同一 `LazyGridState` 在相邻活跃页面间迁移导致的滚动与点击异常；
+  - `PhotosScreen.switchTab` 改为基于实时 `MutableState`（`activeTabName`）判重，消除快速往返滑动在重组前丢失切回回调的问题。
+- **全站 `HorizontalPager` 滑动同步可靠性加固（`BindPagerTabSync`）**：
+  - 通过原子快照（`PagerSyncSnapshot`）同步监听 `currentPage`、`settledPage`、`isScrollInProgress` 与 `programmaticTargetPage`，滑动中实时响应、静止后强制按 `settledPage` 兜底对齐，防止相册卡在不可交互的 `PhotosTabPeekPlaceholder`，并同步加固首页根 Tab、控制面板、Docker、下载中心、日志中心与套件中心共 7 个滑动分页页面。
+
+---
+
 ## [v1.7.1] - 2026-12-08
 
 ### 终端引擎升级与 AI 运维协同

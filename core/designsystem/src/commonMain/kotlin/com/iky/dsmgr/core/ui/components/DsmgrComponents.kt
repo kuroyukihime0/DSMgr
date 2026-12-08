@@ -817,12 +817,21 @@ fun DsmgrEmptyState(
     }
 }
 
+private data class PagerSyncSnapshot(
+    val currentPage: Int,
+    val settledPage: Int,
+    val isScrolling: Boolean,
+    val programmaticTarget: Int?,
+)
+
 /**
  * Bidirectional sync between a [PagerState] and a selected tab index:
  * - Syncs immediately on `currentPage` during user swipes (no `settledPage` lag);
  * - Ignores intermediate pages during multi-tab programmatic animations (`0 -> 2`);
  * - Re-syncs state if a user's finger interrupts an in-flight programmatic animation;
- * - Settles half-offset cancellations without fighting active user drags.
+ * - Reconciles `settledPage` whenever the pager comes to rest (`!isScrollInProgress`) so
+ *   rapid back-and-forth swipes or pre-recomposition oscillations can never leave the
+ *   selected tab permanently out of sync with the visible page.
  */
 @Composable
 fun BindPagerTabSync(
@@ -835,11 +844,38 @@ fun BindPagerTabSync(
     var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }.collect { page ->
-            val target = programmaticTargetPage
-            if (target != null && page != target) return@collect
-            if (page != latestSelectedPage) {
-                latestOnPageSelected(page)
+        var lastDispatchedPage = latestSelectedPage
+        snapshotFlow {
+            PagerSyncSnapshot(
+                currentPage = pagerState.currentPage,
+                settledPage = pagerState.settledPage,
+                isScrolling = pagerState.isScrollInProgress,
+                programmaticTarget = programmaticTargetPage,
+            )
+        }.collect { snap ->
+            val target = snap.programmaticTarget
+            if (target != null) {
+                if (snap.currentPage == target) {
+                    lastDispatchedPage = snap.currentPage
+                    if (snap.currentPage != latestSelectedPage) {
+                        latestOnPageSelected(snap.currentPage)
+                    }
+                }
+                return@collect
+            }
+            if (snap.isScrolling) {
+                // During active drag/fling, dispatch every currentPage change even if
+                // latestSelectedPage hasn't recomposed yet (prevents 0 -> 1 -> 0 drop).
+                if (snap.currentPage != lastDispatchedPage || snap.currentPage != latestSelectedPage) {
+                    lastDispatchedPage = snap.currentPage
+                    latestOnPageSelected(snap.currentPage)
+                }
+            } else {
+                // At rest, always reconcile against settledPage so pager & tab can never stay desynced.
+                if (snap.settledPage != latestSelectedPage || snap.settledPage != lastDispatchedPage) {
+                    lastDispatchedPage = snap.settledPage
+                    latestOnPageSelected(snap.settledPage)
+                }
             }
         }
     }
