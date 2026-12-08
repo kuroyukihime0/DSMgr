@@ -76,6 +76,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
 import com.iky.dsmgr.core.data.PhotoCoverRef
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
@@ -2318,6 +2321,7 @@ private fun PhotoGridTile(
     cacheNamespace: String,
     imageLoader: ImageLoader,
     gridColumns: Int = 3,
+    preferHighRes: Boolean = true,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onClick: () -> Unit,
@@ -2329,14 +2333,39 @@ private fun PhotoGridTile(
         else -> 12.dp
     }
     val tileShape = RoundedCornerShape(cornerRadius)
-    val request = remember(cacheNamespace, item.space, item.unitId, item.cacheKey) {
-        PhotoThumbnailRequest(
+    val platformContext = LocalPlatformContext.current
+    val thumbnailSize = when {
+        !preferHighRes -> "sm"
+        gridColumns <= 1 -> "xl"
+        gridColumns == 2 -> "m"
+        else -> "sm"
+    }
+    val request = remember(platformContext, imageLoader, cacheNamespace, item.space, item.unitId, item.cacheKey, thumbnailSize) {
+        val primary = PhotoThumbnailRequest(
             namespace = cacheNamespace,
             space = item.space,
             unitId = item.unitId,
             cacheKey = item.cacheKey,
-            size = "sm",
+            size = thumbnailSize,
         )
+        val fallbackCandidates = when (thumbnailSize) {
+            "xl" -> listOf("m", "sm")
+            "m" -> listOf("xl", "sm")
+            else -> listOf("m", "xl")
+        }
+        val placeholderKey = fallbackCandidates.firstNotNullOfOrNull { candidateSize ->
+            val key = primary.copy(size = candidateSize).stableKey
+            if (imageLoader.memoryCache?.get(MemoryCache.Key(key)) != null) key else null
+        }
+        if (placeholderKey == null) {
+            primary
+        } else {
+            ImageRequest.Builder(platformContext)
+                .data(primary)
+                .memoryCacheKey(primary.stableKey)
+                .placeholderMemoryCacheKey(placeholderKey)
+                .build()
+        }
     }
 
     Box(
@@ -2868,6 +2897,7 @@ private fun PhotosTabPeekPlaceholder(
                                         cacheNamespace = cacheNamespace,
                                         imageLoader = imageLoader,
                                         gridColumns = safeCols,
+                                        preferHighRes = false,
                                         onClick = {},
                                     )
                                 }
