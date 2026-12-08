@@ -16,6 +16,7 @@ import coil3.request.Options
 import coil3.request.crossfade
 import com.iky.dsmgr.core.data.AppCacheManager
 import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.PhotoSpace
 import kotlinx.coroutines.CancellationException
@@ -47,23 +48,23 @@ private class SynologyPhotoFetcher(
 
     override suspend fun fetch(): FetchResult {
         val cache = diskCache.value
-        val diskKey = data.stableKey
-
-        if (options.diskCachePolicy.readEnabled && cache != null) {
-            val snapshot = cache.openSnapshot(diskKey)
-            if (snapshot != null) {
-                return SourceFetchResult(
-                    source = ImageSource(
-                        file = snapshot.data,
-                        fileSystem = cache.fileSystem,
-                        diskCacheKey = diskKey,
-                        closeable = snapshot,
-                    ),
-                    mimeType = null,
-                    dataSource = DataSource.DISK,
-                )
-            }
+        fun openDiskSnapshot(size: String): SourceFetchResult? {
+            if (!options.diskCachePolicy.readEnabled || cache == null) return null
+            val key = data.copy(size = size).stableKey
+            val snapshot = cache.openSnapshot(key) ?: return null
+            return SourceFetchResult(
+                source = ImageSource(
+                    file = snapshot.data,
+                    fileSystem = cache.fileSystem,
+                    diskCacheKey = key,
+                    closeable = snapshot,
+                ),
+                mimeType = null,
+                dataSource = DataSource.DISK,
+            )
         }
+
+        openDiskSnapshot(data.size)?.let { return it }
 
         val primary = photosRepository.fetchTypedThumbnailBytes(
             space = data.space,
@@ -72,18 +73,41 @@ private class SynologyPhotoFetcher(
             size = data.size,
             thumbnailType = data.thumbnailType,
         )
-        val resolved = if (primary is DsmResult.Success && primary.data.isNotEmpty()) {
-            primary
-        } else if (data.size == "xl") {
-            photosRepository.fetchTypedThumbnailBytes(
-                space = data.space,
-                unitId = data.unitId,
-                cacheKey = data.cacheKey,
-                size = "m",
-                thumbnailType = data.thumbnailType,
-            )
-        } else {
-            primary
+
+        var resolved: DsmResult<ByteArray> = primary
+        var resolvedSize: String = data.size
+
+        val shouldFallback = when (primary) {
+            is DsmResult.Success -> primary.data.isEmpty()
+            is DsmResult.Failure -> primary.error !is DsmError.Network && primary.error !is DsmError.SessionExpired
+        }
+        if (shouldFallback) {
+            val fallbackSizes = when (data.size) {
+                "xl" -> listOf("m", "sm")
+                "m" -> listOf("sm")
+                else -> emptyList()
+            }
+            for (fallbackSize in fallbackSizes) {
+                openDiskSnapshot(fallbackSize)?.let { return it }
+                val candidate = photosRepository.fetchTypedThumbnailBytes(
+                    space = data.space,
+                    unitId = data.unitId,
+                    cacheKey = data.cacheKey,
+                    size = fallbackSize,
+                    thumbnailType = data.thumbnailType,
+                )
+                if (candidate is DsmResult.Success && candidate.data.isNotEmpty()) {
+                    resolved = candidate
+                    resolvedSize = fallbackSize
+                    break
+                }
+                if (candidate is DsmResult.Failure &&
+                    (candidate.error is DsmError.Network || candidate.error is DsmError.SessionExpired)
+                ) {
+                    resolved = candidate
+                    break
+                }
+            }
         }
 
         val bytes = when (resolved) {
@@ -98,8 +122,9 @@ private class SynologyPhotoFetcher(
             }
         }
 
+        val targetDiskKey = data.copy(size = resolvedSize).stableKey
         if (options.diskCachePolicy.writeEnabled && cache != null) {
-            val editor = cache.openEditor(diskKey)
+            val editor = cache.openEditor(targetDiskKey)
             if (editor != null) {
                 var committed = false
                 try {
@@ -113,7 +138,7 @@ private class SynologyPhotoFetcher(
                             source = ImageSource(
                                 file = snapshot.data,
                                 fileSystem = cache.fileSystem,
-                                diskCacheKey = diskKey,
+                                diskCacheKey = targetDiskKey,
                                 closeable = snapshot,
                             ),
                             mimeType = null,
