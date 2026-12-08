@@ -27,6 +27,13 @@ private data class TaskItemDto(
     val enable: Boolean = false,
     @SerialName("next_trigger_time")
     val nextTriggerTime: String = "",
+    @SerialName("app_name")
+    val appName: String = "",
+    val app: String = "",
+    val action: String = "",
+    val operation: String = "",
+    val cmd: String = "",
+    val extra: JsonElement? = null,
 )
 
 @Serializable
@@ -124,14 +131,16 @@ class ControlPanelApi(
                 )
                 if (envelope.success && envelope.data != null) {
                     return@safeCall DsmResult.Success(
-                        envelope.data.tasks.map {
+                        envelope.data.tasks.map { dto ->
                             ScheduledTask(
-                                id = it.id,
-                                name = it.name,
-                                owner = it.owner,
-                                type = it.type,
-                                enabled = it.enable,
-                                nextTriggerTime = it.nextTriggerTime,
+                                id = dto.id,
+                                name = dto.name,
+                                owner = dto.owner,
+                                type = dto.type,
+                                enabled = dto.enable,
+                                nextTriggerTime = dto.nextTriggerTime,
+                                appName = DsmTaskSchedulerParser.resolveAppName(dto),
+                                action = DsmTaskSchedulerParser.resolveAction(dto),
                             )
                         },
                     )
@@ -688,4 +697,98 @@ internal object DsmNotificationParser {
             .trim()
         return spaced
     }
+}
+
+private object DsmTaskSchedulerParser {
+
+    private val knownAppDisplayNames = mapOf(
+        "SYNO.SDS.Backup.Application" to "Hyper Backup",
+        "SYNO.SDS.Backup.Client.Main" to "Hyper Backup",
+        "SYNO.SDS.HyperBackup.Application" to "Hyper Backup",
+        "SYNO.SDS.StorageManager.Application" to "Storage Manager",
+        "SYNO.SDS.Storage.Application" to "Storage Manager",
+        "SYNO.SDS.TaskScheduler.Application" to "Task Scheduler",
+        "SYNO.SDS.AdminCenter.Application" to "Control Panel",
+        "SYNO.SDS.SnapshotReplication.Application" to "Snapshot Replication",
+        "SYNO.SDS.DisasterRecovery.Application" to "Snapshot Replication",
+        "SYNO.SDS.ActiveBackup.Application" to "Active Backup",
+        "SYNO.SDS.ActiveBackup.Overview" to "Active Backup",
+        "SYNO.SDS.CloudSync.Application" to "Cloud Sync",
+        "SYNO.SDS.SynologyDrive.Application" to "Synology Drive",
+        "SYNO.SDS.AntivirusEssential.Application" to "Antivirus Essential",
+        "SYNO.SDS.SecurityScan.Application" to "Security Advisor",
+        "SYNO.SDS.FileBrowser.Application" to "File Station",
+        "SYNO.SDS.Photos.Application" to "Synology Photos",
+        "SYNO.SDS.Docker.Application" to "Container Manager",
+        "SYNO.SDS.ContainerManager.Application" to "Container Manager",
+        "SYNO.SDS.Virtualization.Application" to "Virtual Machine Manager",
+        "SYNO.SDS.DownloadStation.Application" to "Download Station",
+        "SYNO.SDS.PkgManApp.Instance" to "Package Center",
+        "TaskScheduler" to "Task Scheduler",
+        "Backup" to "Hyper Backup",
+    )
+
+    private val knownTypeActions = mapOf(
+        "script" to "User-defined script",
+        "user-defined script" to "User-defined script",
+        "recycle" to "Empty Recycle Bin",
+        "service" to "Service",
+        "beep" to "Beep Control",
+    )
+
+    fun resolveAppName(dto: TaskItemDto): String {
+        val extraObj = dto.extra as? JsonObject
+        val raw = firstNonBlank(
+            dto.appName,
+            extraObj.stringField("app_name"),
+            dto.app,
+            extraObj.stringField("app"),
+        )
+        if (raw.isEmpty()) return ""
+        knownAppDisplayNames[raw]?.let { return it }
+        knownAppDisplayNames.entries.firstOrNull { (k, _) -> k.equals(raw, ignoreCase = true) }?.let { return it.value }
+        if (raw.startsWith("SYNO.SDS.", ignoreCase = true)) {
+            val core = raw.substringAfter("SYNO.SDS.", "")
+                .removeSuffix(".Application")
+                .removeSuffix(".Instance")
+                .removeSuffix(".Main")
+                .replace('.', ' ')
+                .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+                .trim()
+            if (core.isNotEmpty()) return core
+        }
+        return raw
+    }
+
+    fun resolveAction(dto: TaskItemDto): String {
+        val extraObj = dto.extra as? JsonObject
+        val direct = firstNonBlank(
+            dto.action,
+            dto.operation,
+            extraObj.stringField("action"),
+            extraObj.stringField("operation"),
+            dto.cmd,
+        )
+        if (direct.isNotEmpty()) return direct
+
+        val scriptLine = extraObj.stringField("script")
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#!") }
+            .orEmpty()
+        if (scriptLine.isNotEmpty()) {
+            return if (scriptLine.length > 80) "${scriptLine.take(80)}…" else scriptLine
+        }
+
+        val normalizedType = dto.type.trim().lowercase()
+        return knownTypeActions[normalizedType].orEmpty()
+    }
+
+    private fun JsonObject?.stringField(key: String): String {
+        val el = this?.get(key) as? JsonPrimitive ?: return ""
+        return el.contentOrNull?.trim().orEmpty()
+    }
+
+    private fun firstNonBlank(vararg candidates: String): String =
+        candidates.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 }

@@ -116,4 +116,35 @@ class ControlPanelApiTest {
         assertEquals("SMART Test", tasks.first().name)
         assertEquals(listOf("4", "2"), triedVersions)
     }
+
+    @Test
+    fun parsesTaskAppNameAndActionWithFallbacks() = runTest {
+        val longScript = "echo " + "a".repeat(90)
+        val engine = MockEngine { _ ->
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            respond(
+                """{"success":true,"data":{"tasks":[
+                    {"id":1,"name":"备份docker","owner":"root","type":"weekly","enable":true,"next_trigger_time":"2026-12-09 07:00","app_name":"Hyper Backup","action":"将数据备份到本地卷","extra":[]},
+                    {"id":2,"name":"备份docker","owner":"root","type":"weekly","enable":true,"next_trigger_time":"2026-12-13 05:00","app":"SYNO.SDS.Backup.Application","action":"备份完整性检查","extra":""},
+                    {"id":3,"name":"清理脚本","owner":"root","type":"script","enable":true,"next_trigger_time":"2026-12-10 02:00","app":"SYNO.SDS.TaskScheduler.Application","extra":{"script":"#!/bin/bash\n$longScript"}},
+                    {"id":4,"name":"空字段任务","owner":"root","type":"recycle","enable":false,"next_trigger_time":"","app_name":null,"action":null,"app":"SYNO.SDS.CustomTool.Application","extra":{"operation":"Clean recycle bin"}}
+                ]}}""",
+                HttpStatusCode.OK,
+                headers,
+            )
+        }
+
+        val api = ControlPanelApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val tasks = assertIs<DsmResult.Success<List<ScheduledTask>>>(api.listTasks()).data
+        assertEquals(4, tasks.size)
+        assertEquals("Hyper Backup", tasks[0].appName)
+        assertEquals("将数据备份到本地卷", tasks[0].action)
+        assertEquals("Hyper Backup", tasks[1].appName)
+        assertEquals("备份完整性检查", tasks[1].action)
+        assertEquals("Task Scheduler", tasks[2].appName)
+        assertEquals(81, tasks[2].action.length)
+        assertTrue(tasks[2].action.endsWith("…"))
+        assertEquals("Custom Tool", tasks[3].appName)
+        assertEquals("Clean recycle bin", tasks[3].action)
+    }
 }

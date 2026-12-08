@@ -10,6 +10,8 @@ data class ScheduledTask(
     val type: String = "",
     val enabled: Boolean = false,
     val nextTriggerTime: String = "",
+    val appName: String = "",
+    val action: String = "",
 )
 
 @Serializable

@@ -264,6 +264,7 @@ interface DsmgrStrings {
     val cpEmptyShares: String
     val cpEmptyUsers: String
     val cpTaskMeta: (owner: String, next: String) -> String
+    val cpTaskAction: (String) -> String
     val cpTaskToggled: (enabled: Boolean, name: String) -> String
     val cpTaskRunTriggered: (String) -> String
     val cpTaskRunNow: String

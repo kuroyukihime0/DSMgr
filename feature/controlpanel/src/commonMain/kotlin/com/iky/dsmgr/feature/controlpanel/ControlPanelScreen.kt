@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -310,13 +311,48 @@ fun ControlPanelScreen(
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                        Text(
-                                                            text = task.name,
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
+                                                    Column(
+                                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = task.name,
+                                                                style = MaterialTheme.typography.titleSmall,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false),
+                                                            )
+                                                            if (task.appName.isNotBlank()) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                                    modifier = Modifier.widthIn(max = 132.dp),
+                                                                ) {
+                                                                    Text(
+                                                                        text = task.appName,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                        maxLines = 1,
+                                                                        softWrap = false,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        if (task.action.isNotBlank()) {
+                                                            Text(
+                                                                text = s.cpTaskAction(task.action),
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
                                                         Text(
                                                             s.cpTaskMeta(task.owner, task.nextTriggerTime.ifBlank { "-" }),
                                                             style = MaterialTheme.typography.bodySmall,
@@ -598,10 +634,15 @@ fun ControlPanelScreen(
     }
 
     pendingRunTask?.let { target ->
+        val detailLines = buildList {
+            add("${s.cpTaskRunNow}: ${target.name}")
+            if (target.appName.isNotBlank()) add(target.appName)
+            if (target.action.isNotBlank()) add(s.cpTaskAction(target.action))
+        }.joinToString("\n")
         AlertDialog(
             onDismissRequest = { pendingRunTask = null },
             title = { Text(s.cpTaskRunNow) },
-            text = { Text("${s.cpTaskRunNow}: ${target.name}") },
+            text = { Text(detailLines) },
             confirmButton = {
                 TextButton(
                     onClick = {

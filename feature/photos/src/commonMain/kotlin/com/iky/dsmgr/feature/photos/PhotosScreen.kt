@@ -1701,83 +1701,179 @@ fun PhotosScreen(
                 val selectedItems = remember(displayedItems, selectedKeys) {
                     displayedItems.filter { "${it.space}_${it.id}" in selectedKeys }
                 }
+                val onToggleSelectAll: () -> Unit = {
+                    val allKeys = displayedItems.map { "${it.space}_${it.id}" }.toSet()
+                    val allSelected = allKeys.isNotEmpty() && allKeys.all { it in selectedKeys }
+                    selectedKeys = if (allSelected) selectedKeys - allKeys else selectedKeys + allKeys
+                }
+                val onBatchDownload: () -> Unit = {
+                    val targets = selectedItems.toList()
+                    scope.launch {
+                        isBatchBusy = true
+                        try {
+                            var ok = 0
+                            targets.forEach { target ->
+                                if (photosRepository.downloadOriginal(target) is DsmResult.Success) {
+                                    ok++
+                                }
+                            }
+                            errorText = null
+                            statusSharePath = null
+                            statusText = s.photosBatchDownloaded(ok, targets.size)
+                            selectionMode = false
+                            selectedKeys = emptySet()
+                        } finally {
+                            isBatchBusy = false
+                        }
+                    }
+                }
+                val onOpenAddToAlbum: () -> Unit = {
+                    showAddToAlbumDialog = true
+                    scope.launch {
+                        when (val res = photosRepository.listAlbums()) {
+                            is DsmResult.Success -> albums = res.data.distinctBy { it.id }
+                            is DsmResult.Failure -> Unit
+                        }
+                    }
+                }
+                val compactButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = s.commonSelectedCount(selectedItems.size),
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            enabled = !isBatchBusy && displayedItems.isNotEmpty(),
-                            onClick = {
-                                val allKeys = displayedItems.map { "${it.space}_${it.id}" }.toSet()
-                                val allSelected = allKeys.isNotEmpty() && allKeys.all { it in selectedKeys }
-                                selectedKeys = if (allSelected) selectedKeys - allKeys else selectedKeys + allKeys
-                            },
+                    if (isCompact) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(s.commonSelectAll)
-                        }
-                        TextButton(
-                            enabled = !isBatchBusy && selectedItems.isNotEmpty(),
-                            onClick = {
-                                val targets = selectedItems.toList()
-                                scope.launch {
-                                    isBatchBusy = true
-                                    try {
-                                        var ok = 0
-                                        targets.forEach { target ->
-                                            if (photosRepository.downloadOriginal(target) is DsmResult.Success) {
-                                                ok++
-                                            }
-                                        }
-                                        errorText = null
-                                        statusSharePath = null
-                                        statusText = s.photosBatchDownloaded(ok, targets.size)
-                                        selectionMode = false
-                                        selectedKeys = emptySet()
-                                    } finally {
-                                        isBatchBusy = false
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = s.commonSelectedCount(selectedItems.size),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    enabled = !isBatchBusy && displayedItems.isNotEmpty(),
+                                    contentPadding = compactButtonPadding,
+                                    onClick = onToggleSelectAll,
+                                ) {
+                                    Text(s.commonSelectAll, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                TextButton(
+                                    enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                    contentPadding = compactButtonPadding,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    onClick = onBatchDownload,
+                                ) {
+                                    if (isBatchBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(
+                                            text = s.photosBatchDownload,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
-                            },
-                        ) {
-                            if (isBatchBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(s.photosBatchDownload)
+                                if (activeTab != PhotosTab.SHARED) {
+                                    TextButton(
+                                        enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                        contentPadding = compactButtonPadding,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        onClick = onOpenAddToAlbum,
+                                    ) {
+                                        Text(
+                                            text = s.photosAddToAlbum,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                    contentPadding = compactButtonPadding,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    onClick = { showBatchDeleteConfirm = true },
+                                ) {
+                                    Text(
+                                        text = s.photosBatchDelete,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-                        if (activeTab != PhotosTab.SHARED) {
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = s.commonSelectedCount(selectedItems.size),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                enabled = !isBatchBusy && displayedItems.isNotEmpty(),
+                                onClick = onToggleSelectAll,
+                            ) {
+                                Text(s.commonSelectAll, maxLines = 1, softWrap = false)
+                            }
                             TextButton(
                                 enabled = !isBatchBusy && selectedItems.isNotEmpty(),
-                                onClick = {
-                                    showAddToAlbumDialog = true
-                                    scope.launch {
-                                        when (val res = photosRepository.listAlbums()) {
-                                            is DsmResult.Success -> albums = res.data.distinctBy { it.id }
-                                            is DsmResult.Failure -> Unit
-                                        }
-                                    }
-                                },
+                                onClick = onBatchDownload,
                             ) {
-                                Text(s.photosAddToAlbum)
+                                if (isBatchBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text(s.photosBatchDownload, maxLines = 1, softWrap = false)
+                                }
                             }
-                        }
-                        TextButton(
-                            enabled = !isBatchBusy && selectedItems.isNotEmpty(),
-                            onClick = { showBatchDeleteConfirm = true },
-                        ) {
-                            Text(s.photosBatchDelete, color = MaterialTheme.colorScheme.error)
+                            if (activeTab != PhotosTab.SHARED) {
+                                TextButton(
+                                    enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                    onClick = onOpenAddToAlbum,
+                                ) {
+                                    Text(s.photosAddToAlbum, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            TextButton(
+                                enabled = !isBatchBusy && selectedItems.isNotEmpty(),
+                                onClick = { showBatchDeleteConfirm = true },
+                            ) {
+                                Text(
+                                    text = s.photosBatchDelete,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
