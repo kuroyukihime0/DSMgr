@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.ContainerRepository
+import com.iky.dsmgr.core.data.HostShellSpec
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
@@ -1187,7 +1188,23 @@ private fun ContainerCard(
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (HostShellSpec.isManagedContainerName(container.name)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.accentTeal.copy(alpha = palette.accentBadgeAlpha + 0.02f),
+                            ) {
+                                Text(
+                                    text = s.hostShellManagedBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accentTeal,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = container.image,

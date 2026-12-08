@@ -43,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,6 +76,7 @@ import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -164,6 +164,9 @@ fun ContainerTerminalOverlay(
     containerRepository: ContainerRepository,
     s: DsmgrStrings,
     onDismiss: () -> Unit,
+    displayTitle: String? = null,
+    displaySubtitle: String? = null,
+    initialBootstrapCommand: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     var reconnectGeneration by remember { mutableIntStateOf(0) }
@@ -208,6 +211,21 @@ fun ContainerTerminalOverlay(
         )
     }
     val connState by (activeSession?.state?.collectAsState() ?: fallbackState)
+    var bootstrappedSession by remember { mutableStateOf<ContainerTerminalSession?>(null) }
+
+    LaunchedEffect(activeSession, connState, initialBootstrapCommand) {
+        val session = activeSession
+        val bootstrap = initialBootstrapCommand?.takeIf { it.isNotBlank() }
+        if (session != null &&
+            bootstrap != null &&
+            connState == TerminalConnectionState.Connected &&
+            bootstrappedSession !== session
+        ) {
+            delay(250L)
+            bootstrappedSession = session
+            session.sendInput("$bootstrap\r")
+        }
+    }
 
     val listState = rememberLazyListState()
     val renderedLines = remember(terminalBuffer, bufferVersion) { terminalBuffer.snapshot() }
@@ -295,14 +313,16 @@ fun ContainerTerminalOverlay(
                             .background(dotColor),
                     )
                     Text(
-                        text = containerName,
+                        text = displayTitle?.takeIf { it.isNotBlank() } ?: containerName,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = TerminalDefaultFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val entryLabel = entryCommand?.takeIf { it.isNotBlank() } ?: s.dockerTerminalDefaultEntry
+                val entryLabel = displaySubtitle?.takeIf { it.isNotBlank() }
+                    ?: entryCommand?.takeIf { it.isNotBlank() }
+                    ?: s.dockerTerminalDefaultEntry
                 val statusLabel = when (val st = connState) {
                     TerminalConnectionState.Connecting -> s.dockerTerminalConnecting
                     TerminalConnectionState.Connected -> s.dockerTerminalConnected
