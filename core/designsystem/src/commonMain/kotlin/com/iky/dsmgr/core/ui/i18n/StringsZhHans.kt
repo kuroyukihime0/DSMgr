@@ -664,4 +664,40 @@ object StringsZhHans : DsmgrStrings {
     override val hostShellOpenPackages = "前往套件中心"
     override val hostShellManagedBadge = "DSMgr 托管"
     override val hostShellTerminalSubtitle = "NAS 宿主机 · DSM 会话鉴权"
+    override val terminalAiTakeover = "AI 接管"
+    override val terminalAiDialogTitle = "转交 AI 运维助手"
+    override val terminalAiTargetHost = "目标环境：NAS 宿主机（Host Shell）"
+    override val terminalAiTargetContainer: (String) -> String = { "目标环境：Docker 容器「$it」" }
+    override val terminalAiQuestionLabel = "需要 AI 帮你做什么？"
+    override val terminalAiQuestionPlaceholder = "例如：帮我分析报错原因并给出修复命令（留空则自动分析）"
+    override val terminalAiDefaultQuestion = "请帮我分析终端最近的命令与输出，解释原因并给出排查或修复方案。"
+    override val terminalAiSubmit = "交给 AI 处理"
+    override val terminalAiHostPrompt: (String, String) -> String = { q, out ->
+        buildString {
+            appendLine("我当前正在操作 **NAS 宿主机终端（Host Shell）**（如需继续执行宿主机命令，请使用 `exec_host_shell` 工具）。")
+            appendLine()
+            appendLine("我的问题/需求：$q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("以下是终端最近的命令与输出记录：")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
+    override val terminalAiContainerPrompt: (String, String, String) -> String = { name, q, out ->
+        buildString {
+            appendLine("我当前正在操作 Docker 容器 **`$name`** 的终端（如需继续在该容器内执行命令，请使用 `exec_container_shell` 工具并指定 `container_name = \"$name\"`）。")
+            appendLine()
+            appendLine("我的问题/需求：$q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("以下是终端最近的命令与输出记录：")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
 }

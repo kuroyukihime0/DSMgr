@@ -664,4 +664,40 @@ object StringsEs : DsmgrStrings {
     override val hostShellOpenPackages = "Abrir Centro de paquetes"
     override val hostShellManagedBadge = "DSMgr"
     override val hostShellTerminalSubtitle = "Host NAS · Sesión DSM"
+    override val terminalAiTakeover = "IA"
+    override val terminalAiDialogTitle = "Pasar al asistente IA"
+    override val terminalAiTargetHost = "Destino: Host NAS (Host Shell)"
+    override val terminalAiTargetContainer: (String) -> String = { "Destino: Contenedor Docker \"$it\"" }
+    override val terminalAiQuestionLabel = "¿En qué debe ayudar la IA?"
+    override val terminalAiQuestionPlaceholder = "Ej.: Analizar el error y proponer solución (vacío = análisis automático)"
+    override val terminalAiDefaultQuestion = "Por favor analiza los comandos y salidas recientes del terminal y sugiere cómo diagnosticar o solucionarlo."
+    override val terminalAiSubmit = "Enviar a la IA"
+    override val terminalAiHostPrompt: (String, String) -> String = { q, out ->
+        buildString {
+            appendLine("Estoy trabajando en el **Host Shell del NAS** (usa la herramienta `exec_host_shell` si necesitas ejecutar más comandos en el host).")
+            appendLine()
+            appendLine("Solicitud: $q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("Comandos y salida recientes del terminal:")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
+    override val terminalAiContainerPrompt: (String, String, String) -> String = { name, q, out ->
+        buildString {
+            appendLine("Estoy trabajando en el contenedor Docker **`$name`** (usa la herramienta `exec_container_shell` con `container_name = \"$name\"`).")
+            appendLine()
+            appendLine("Solicitud: $q")
+            if (out.isNotBlank()) {
+                appendLine()
+                appendLine("Comandos y salida recientes del terminal:")
+                appendLine("```")
+                appendLine(out)
+                append("```")
+            }
+        }
+    }
 }

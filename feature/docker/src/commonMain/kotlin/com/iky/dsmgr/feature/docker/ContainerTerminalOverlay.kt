@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,7 +63,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -167,16 +168,25 @@ fun ContainerTerminalOverlay(
     displayTitle: String? = null,
     displaySubtitle: String? = null,
     initialBootstrapCommand: String? = null,
+    isHostShell: Boolean = false,
+    onAskAi: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var reconnectGeneration by remember { mutableIntStateOf(0) }
-    val terminalBuffer = remember(containerName, entryCommand, reconnectGeneration) { TerminalLineBuffer() }
+    val terminalBuffer = remember(containerName, entryCommand, reconnectGeneration) {
+        Vt100TerminalBuffer(
+            defaultFg = TerminalDefaultFg,
+            defaultBg = TerminalCanvasBg,
+        )
+    }
     var bufferVersion by remember(containerName, entryCommand, reconnectGeneration) { mutableIntStateOf(0) }
     var commandInput by remember { mutableStateOf("") }
     var activeSession by remember { mutableStateOf<ContainerTerminalSession?>(null) }
     var isReconnecting by remember { mutableStateOf(false) }
     var autoFollowBottom by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf(true) }
     var openError by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf<String?>(null) }
+    var showAiDialog by remember { mutableStateOf(false) }
+    var aiQuestionInput by remember { mutableStateOf("") }
 
     LaunchedEffect(containerName, entryCommand, reconnectGeneration) {
         openError = null
@@ -229,6 +239,7 @@ fun ContainerTerminalOverlay(
 
     val listState = rememberLazyListState()
     val renderedLines = remember(terminalBuffer, bufferVersion) { terminalBuffer.snapshot() }
+    val isAltScreen = remember(terminalBuffer, bufferVersion) { terminalBuffer.isAlternateScreen }
 
     LaunchedEffect(listState.isScrollInProgress) {
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -241,8 +252,17 @@ fun ContainerTerminalOverlay(
         }
     }
 
-    LaunchedEffect(renderedLines.size, bufferVersion) {
-        if (renderedLines.isNotEmpty() && autoFollowBottom && !listState.isScrollInProgress) {
+    LaunchedEffect(isAltScreen) {
+        if (isAltScreen) {
+            listState.scrollToItem(0)
+        } else if (renderedLines.isNotEmpty()) {
+            autoFollowBottom = true
+            listState.scrollToItem(renderedLines.lastIndex)
+        }
+    }
+
+    LaunchedEffect(renderedLines.size, bufferVersion, isAltScreen) {
+        if (!isAltScreen && renderedLines.isNotEmpty() && autoFollowBottom && !listState.isScrollInProgress) {
             listState.scrollToItem(renderedLines.lastIndex)
         }
     }
@@ -343,6 +363,34 @@ fun ContainerTerminalOverlay(
                 )
             }
 
+            if (onAskAi != null) {
+                Surface(
+                    onClick = { showAiDialog = true },
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF7C3AED).copy(alpha = 0.28f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = DsmgrIcons.Bolt,
+                            contentDescription = s.terminalAiTakeover,
+                            tint = Color(0xFFC4B5FD),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = s.terminalAiTakeover,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFEDE9FE),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+
             Surface(
                 onClick = {
                     terminalBuffer.clear()
@@ -399,8 +447,14 @@ fun ContainerTerminalOverlay(
             val estimatedCols = ((maxWidth.value - 24f) / 7.8f).toInt().coerceIn(36, 160)
             val estimatedRows = ((maxHeight.value - 16f) / 18f).toInt().coerceIn(16, 80)
 
+            LaunchedEffect(terminalBuffer, estimatedRows, estimatedCols) {
+                terminalBuffer.resize(estimatedRows, estimatedCols)
+                bufferVersion++
+            }
+
             LaunchedEffect(activeSession, connState, estimatedRows, estimatedCols) {
                 if (connState == TerminalConnectionState.Connected) {
+                    delay(120L)
                     activeSession?.resize(estimatedRows, estimatedCols)
                 }
             }
@@ -421,6 +475,35 @@ fun ContainerTerminalOverlay(
                         style = MaterialTheme.typography.bodySmall,
                         color = TerminalSubFg,
                     )
+                }
+            } else if (isAltScreen) {
+                val hScrollState = rememberScrollState()
+                val vScrollState = rememberScrollState()
+                LaunchedEffect(isAltScreen, reconnectGeneration) {
+                    hScrollState.scrollTo(0)
+                    vScrollState.scrollTo(0)
+                }
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(vScrollState)
+                            .horizontalScroll(hScrollState)
+                            .widthIn(min = maxWidth)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        renderedLines.forEach { line ->
+                            Text(
+                                text = line.text.ifEmpty { AnnotatedString(" ") },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                softWrap = false,
+                                maxLines = 1,
+                                color = TerminalDefaultFg,
+                            )
+                        }
+                    }
                 }
             } else {
                 SelectionContainer {
@@ -461,6 +544,7 @@ fun ContainerTerminalOverlay(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TerminalKeyChip("Ctrl+C", enabled = canSend) { sendRaw("\u0003") }
+                TerminalKeyChip("q", enabled = canSend) { sendRaw("q") }
                 TerminalKeyChip("Ctrl+D", enabled = canSend) { sendRaw("\u0004") }
                 TerminalKeyChip("Tab", enabled = canSend) { sendRaw("\t") }
                 TerminalKeyChip("Esc", enabled = canSend) { sendRaw("\u001b") }
@@ -542,6 +626,55 @@ fun ContainerTerminalOverlay(
         }
     }
 
+    if (showAiDialog && onAskAi != null) {
+        val targetBadge = if (isHostShell) s.terminalAiTargetHost else s.terminalAiTargetContainer(containerName)
+        AlertDialog(
+            onDismissRequest = { showAiDialog = false },
+            title = { Text(s.terminalAiDialogTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = targetBadge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    OutlinedTextField(
+                        value = aiQuestionInput,
+                        onValueChange = { aiQuestionInput = it },
+                        label = { Text(s.terminalAiQuestionLabel) },
+                        placeholder = { Text(s.terminalAiQuestionPlaceholder) },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val question = aiQuestionInput.trim().ifBlank { s.terminalAiDefaultQuestion }
+                        val recentOutput = terminalBuffer.recentPlainText(maxLines = 60, maxChars = 4000)
+                        val prompt = if (isHostShell) {
+                            s.terminalAiHostPrompt(question, recentOutput)
+                        } else {
+                            s.terminalAiContainerPrompt(containerName, question, recentOutput)
+                        }
+                        showAiDialog = false
+                        aiQuestionInput = ""
+                        onAskAi(prompt)
+                    },
+                ) {
+                    Text(s.terminalAiSubmit)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAiDialog = false }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
+    }
+
     if (connState == TerminalConnectionState.OccupiedByOtherClient) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -584,242 +717,3 @@ private fun TerminalKeyChip(
     }
 }
 
-internal data class RenderedTerminalLine(
-    val id: Long,
-    val text: AnnotatedString,
-)
-
-/**
- * Lightweight ANSI-aware line buffer supporting SGR colors (with 256-color/RGB skipping),
- * CR overwrite, backspace, CSI erase/clear, OSC title stripping, per-line cached rendering,
- * stable line IDs, and bounded scrollback / column width.
- */
-internal class TerminalLineBuffer(
-    private val maxLines: Int = 600,
-    private val maxCols: Int = 1024,
-) {
-    private data class StyledChar(val ch: Char, val fg: Color?, val bold: Boolean)
-
-    private class LineEntry(val id: Long) {
-        val cells = ArrayList<StyledChar>()
-        var cached: AnnotatedString? = null
-
-        fun invalidate() {
-            cached = null
-        }
-
-        fun render(): AnnotatedString {
-            cached?.let { return it }
-            val result = if (cells.isEmpty()) {
-                AnnotatedString("")
-            } else {
-                val builder = AnnotatedString.Builder(cells.size)
-                var i = 0
-                while (i < cells.size) {
-                    val fg = cells[i].fg
-                    val bold = cells[i].bold
-                    val start = i
-                    while (i < cells.size && cells[i].fg == fg && cells[i].bold == bold) {
-                        builder.append(cells[i].ch)
-                        i++
-                    }
-                    if (fg != null || bold) {
-                        builder.addStyle(
-                            style = SpanStyle(
-                                color = fg ?: Color.Unspecified,
-                                fontWeight = if (bold) FontWeight.Bold else null,
-                            ),
-                            start = start,
-                            end = i,
-                        )
-                    }
-                }
-                builder.toAnnotatedString()
-            }
-            cached = result
-            return result
-        }
-    }
-
-    private var nextLineId = 1L
-    private val lines = ArrayList<LineEntry>().apply { add(LineEntry(nextLineId++)) }
-    private var cursorCol = 0
-    private var currentFg: Color? = null
-    private var currentBold = false
-    private val pendingEsc = StringBuilder()
-    private var inEsc = false
-
-    fun clear() {
-        lines.clear()
-        lines.add(LineEntry(nextLineId++))
-        cursorCol = 0
-        pendingEsc.clear()
-        inEsc = false
-    }
-
-    fun append(chunk: String) {
-        for (ch in chunk) {
-            if (inEsc) {
-                pendingEsc.append(ch)
-                if (handleEscapeIfComplete()) {
-                    inEsc = false
-                    pendingEsc.clear()
-                }
-                continue
-            }
-            when (ch) {
-                '\u001b' -> {
-                    inEsc = true
-                    pendingEsc.clear()
-                }
-                '\r' -> {
-                    cursorCol = 0
-                }
-                '\n' -> {
-                    lines.add(LineEntry(nextLineId++))
-                    cursorCol = 0
-                    trimToMaxLines()
-                }
-                '\b', '\u007f' -> {
-                    if (cursorCol > 0) {
-                        cursorCol--
-                    }
-                }
-                '\u0007' -> Unit // BEL
-                '\t' -> {
-                    val spaces = 4 - (cursorCol % 4)
-                    repeat(spaces) { writeChar(' ') }
-                }
-                else -> {
-                    if (ch.code >= 0x20) {
-                        writeChar(ch)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun writeChar(ch: Char) {
-        if (cursorCol >= maxCols) return
-        val entry = lines.last()
-        val cells = entry.cells
-        while (cells.size < cursorCol) {
-            cells.add(StyledChar(' ', null, false))
-        }
-        val cell = StyledChar(ch, currentFg, currentBold)
-        if (cursorCol < cells.size) {
-            cells[cursorCol] = cell
-        } else {
-            cells.add(cell)
-        }
-        entry.invalidate()
-        cursorCol = (cursorCol + 1).coerceAtMost(maxCols)
-    }
-
-    private fun handleEscapeIfComplete(): Boolean {
-        val seq = pendingEsc
-        if (seq.isEmpty()) return false
-        return when (seq[0]) {
-            '[' -> {
-                val last = seq[seq.lastIndex]
-                if (seq.length >= 2 && last.code in 0x40..0x7E) {
-                    applyCsi(seq.substring(1, seq.lastIndex), last)
-                    true
-                } else {
-                    seq.length > 32
-                }
-            }
-            ']' -> {
-                val endsWithBel = seq[seq.lastIndex] == '\u0007'
-                val endsWithSt = seq.length >= 3 && seq[seq.lastIndex - 1] == '\u001b' && seq[seq.lastIndex] == '\\'
-                endsWithBel || endsWithSt || seq.length > 128
-            }
-            '(', ')' -> seq.length >= 2
-            else -> true
-        }
-    }
-
-    private fun applyCsi(params: String, cmd: Char) {
-        when (cmd) {
-            'm' -> {
-                val codes = if (params.isBlank()) listOf(0) else params.split(';').mapNotNull { it.toIntOrNull() }
-                var idx = 0
-                while (idx < codes.size) {
-                    when (val code = codes[idx]) {
-                        0 -> {
-                            currentFg = null
-                            currentBold = false
-                        }
-                        1 -> currentBold = true
-                        22 -> currentBold = false
-                        38, 48 -> {
-                            // Extended 256-color (38;5;n) or 24-bit RGB (38;2;r;g;b): skip argument tokens cleanly
-                            val mode = codes.getOrNull(idx + 1)
-                            idx += when (mode) {
-                                5 -> 2
-                                2 -> 4
-                                else -> 0
-                            }
-                        }
-                        39 -> currentFg = null
-                        30 -> currentFg = Color(0xFF64748B)
-                        31 -> currentFg = Color(0xFFF87171)
-                        32 -> currentFg = Color(0xFF4ADE80)
-                        33 -> currentFg = Color(0xFFFACC15)
-                        34 -> currentFg = Color(0xFF60A5FA)
-                        35 -> currentFg = Color(0xFFC084FC)
-                        36 -> currentFg = Color(0xFF22D3EE)
-                        37 -> currentFg = Color(0xFFE5EDF9)
-                        90 -> currentFg = Color(0xFF94A3B8)
-                        91 -> currentFg = Color(0xFFFCA5A5)
-                        92 -> currentFg = Color(0xFF86EFAC)
-                        93 -> currentFg = Color(0xFFFDE047)
-                        94 -> currentFg = Color(0xFF93C5FD)
-                        95 -> currentFg = Color(0xFFD8B4FE)
-                        96 -> currentFg = Color(0xFF67E8F9)
-                        97 -> currentFg = Color.White
-                    }
-                    idx++
-                }
-            }
-            'J' -> {
-                if (params == "2" || params == "3") {
-                    lines.clear()
-                    lines.add(LineEntry(nextLineId++))
-                    cursorCol = 0
-                }
-            }
-            'K' -> {
-                val entry = lines.last()
-                val cells = entry.cells
-                if (params.isEmpty() || params == "0") {
-                    while (cells.size > cursorCol) {
-                        cells.removeAt(cells.lastIndex)
-                    }
-                    entry.invalidate()
-                } else if (params == "2") {
-                    cells.clear()
-                    cursorCol = 0
-                    entry.invalidate()
-                }
-            }
-            'D' -> {
-                val n = (params.toIntOrNull() ?: 1).coerceIn(1, maxCols)
-                cursorCol = (cursorCol - n).coerceAtLeast(0)
-            }
-            'C' -> {
-                val n = (params.toIntOrNull() ?: 1).coerceIn(1, maxCols)
-                cursorCol = (cursorCol + n).coerceAtMost(maxCols)
-            }
-        }
-    }
-
-    private fun trimToMaxLines() {
-        while (lines.size > maxLines) {
-            lines.removeAt(0)
-        }
-    }
-
-    fun snapshot(): List<RenderedTerminalLine> =
-        lines.map { RenderedTerminalLine(id = it.id, text = it.render()) }
-}

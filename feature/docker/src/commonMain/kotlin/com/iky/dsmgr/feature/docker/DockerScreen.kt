@@ -1137,6 +1137,13 @@ fun DockerScreen(
                 entryCommand = entryCmd,
                 containerRepository = containerRepository,
                 s = s,
+                isHostShell = false,
+                onAskAi = onAskAi?.let { ask ->
+                    { prompt ->
+                        activeTerminal = null
+                        ask(prompt)
+                    }
+                },
                 onDismiss = { activeTerminal = null },
             )
         }
