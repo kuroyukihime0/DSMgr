@@ -152,7 +152,7 @@ fun StorageScreen(
                 if (data.volumes.isEmpty() && data.pools.isEmpty() && data.disks.isEmpty() && data.ssdCaches.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = s.commonUnknown,
+                            text = s.storageEmpty,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

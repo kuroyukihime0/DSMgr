@@ -14,7 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.ui.components.DsmgrBentoTile
@@ -57,8 +56,8 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Bolt,
                         title = s.agentTitle,
                         subtitle = s.agentOpsCardSubtitle,
-                        iconTint = Color(0xFF7C3AED),
-                        iconBg = Color(0xFF7C3AED).copy(alpha = 0.14f),
+                        iconTint = palette.accentViolet,
+                        iconBg = palette.accentViolet.copy(alpha = palette.accentBadgeAlpha + 0.02f),
                         onClick = onOpenAiAssistant,
                     )
                 }
@@ -74,8 +73,8 @@ internal fun OpsHubScreen(
                     title = s.tabDocker,
                     caption = s.opsBentoDocker,
                     dotColor = palette.statusInfo,
-                    iconTint = Color(0xFF0284C7),
-                    iconBg = Color(0xFF0284C7).copy(alpha = 0.12f),
+                    iconTint = MainTab.Docker.accentColor(palette),
+                    iconBg = MainTab.Docker.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                     onClick = { onOpenTool(MainTab.Docker) },
                     modifier = Modifier.weight(1f),
                 )
@@ -84,8 +83,8 @@ internal fun OpsHubScreen(
                     title = s.tabDownloads,
                     caption = s.opsBentoDownloads,
                     dotColor = palette.statusSuccess,
-                    iconTint = Color(0xFF16A34A),
-                    iconBg = Color(0xFF16A34A).copy(alpha = 0.12f),
+                    iconTint = MainTab.Downloads.accentColor(palette),
+                    iconBg = MainTab.Downloads.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                     onClick = { onOpenTool(MainTab.Downloads) },
                     modifier = Modifier.weight(1f),
                 )
@@ -94,8 +93,8 @@ internal fun OpsHubScreen(
                     title = s.tabStorage,
                     caption = s.opsBentoStorage,
                     dotColor = palette.statusWarning,
-                    iconTint = Color(0xFFD97706),
-                    iconBg = Color(0xFFD97706).copy(alpha = 0.12f),
+                    iconTint = MainTab.Storage.accentColor(palette),
+                    iconBg = MainTab.Storage.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                     onClick = { onOpenTool(MainTab.Storage) },
                     modifier = Modifier.weight(1f),
                 )
@@ -109,16 +108,16 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Container,
                         title = s.dockerTitle,
                         subtitle = s.opsToolDockerDesc,
-                        iconTint = Color(0xFF0284C7),
-                        iconBg = Color(0xFF0284C7).copy(alpha = 0.12f),
+                        iconTint = MainTab.Docker.accentColor(palette),
+                        iconBg = MainTab.Docker.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         onClick = { onOpenTool(MainTab.Docker) },
                     )
                     DsmgrListRow(
                         icon = DsmgrIcons.Memory,
                         title = s.vmmTitle,
                         subtitle = s.settingsToolVmmDesc,
-                        iconTint = Color(0xFF7C3AED),
-                        iconBg = Color(0xFF7C3AED).copy(alpha = 0.12f),
+                        iconTint = MainTab.Vmm.accentColor(palette),
+                        iconBg = MainTab.Vmm.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.Vmm) },
                     )
@@ -133,16 +132,16 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Image,
                         title = s.photosTitle,
                         subtitle = s.photosSubtitle,
-                        iconTint = Color(0xFFEC4899),
-                        iconBg = Color(0xFFEC4899).copy(alpha = 0.12f),
+                        iconTint = MainTab.Photos.accentColor(palette),
+                        iconBg = MainTab.Photos.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         onClick = { onOpenTool(MainTab.Photos) },
                     )
                     DsmgrListRow(
                         icon = DsmgrIcons.Storage,
                         title = s.storageTitle,
                         subtitle = s.settingsToolStorageDesc,
-                        iconTint = Color(0xFFD97706),
-                        iconBg = Color(0xFFD97706).copy(alpha = 0.12f),
+                        iconTint = MainTab.Storage.accentColor(palette),
+                        iconBg = MainTab.Storage.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.Storage) },
                     )
@@ -150,8 +149,8 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Download,
                         title = s.dlTitle,
                         subtitle = s.opsToolDownloadsDesc,
-                        iconTint = Color(0xFF16A34A),
-                        iconBg = Color(0xFF16A34A).copy(alpha = 0.12f),
+                        iconTint = MainTab.Downloads.accentColor(palette),
+                        iconBg = MainTab.Downloads.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.Downloads) },
                     )
@@ -166,16 +165,16 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Apps,
                         title = s.pkgTitle,
                         subtitle = s.settingsToolPkgDesc,
-                        iconTint = Color(0xFFDB2777),
-                        iconBg = Color(0xFFDB2777).copy(alpha = 0.12f),
+                        iconTint = MainTab.Packages.accentColor(palette),
+                        iconBg = MainTab.Packages.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         onClick = { onOpenTool(MainTab.Packages) },
                     )
                     DsmgrListRow(
                         icon = DsmgrIcons.Terminal,
                         title = s.logsTitle,
                         subtitle = s.settingsToolLogsDesc,
-                        iconTint = palette.iconBadgeTint,
-                        iconBg = palette.iconBadgeBg,
+                        iconTint = MainTab.Logs.accentColor(palette),
+                        iconBg = MainTab.Logs.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.Logs) },
                     )
@@ -183,8 +182,8 @@ internal fun OpsHubScreen(
                         icon = DsmgrIcons.Tune,
                         title = s.cpTitle,
                         subtitle = s.settingsToolCpDesc,
-                        iconTint = Color(0xFF2563EB),
-                        iconBg = Color(0xFF2563EB).copy(alpha = 0.12f),
+                        iconTint = MainTab.ControlPanel.accentColor(palette),
+                        iconBg = MainTab.ControlPanel.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.ControlPanel) },
                     )

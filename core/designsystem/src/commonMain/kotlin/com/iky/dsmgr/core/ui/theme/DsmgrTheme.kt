@@ -38,6 +38,16 @@ data class DsmgrExtendedColors(
     val progressStart: Color,
     val progressEnd: Color,
     val progressTrack: Color,
+    val accentBlue: Color,
+    val accentSky: Color,
+    val accentGreen: Color,
+    val accentAmber: Color,
+    val accentPink: Color,
+    val accentMagenta: Color,
+    val accentViolet: Color,
+    val accentTeal: Color,
+    val accentSlate: Color,
+    val accentBadgeAlpha: Float,
 )
 
 private val LightExtendedColors = DsmgrExtendedColors(
@@ -58,6 +68,16 @@ private val LightExtendedColors = DsmgrExtendedColors(
     progressStart = Color(0xFF1D4ED8),
     progressEnd = Color(0xFF0EA5E9),
     progressTrack = Color(0xFFE5EEFC),
+    accentBlue = Color(0xFF2563EB),
+    accentSky = Color(0xFF0284C7),
+    accentGreen = Color(0xFF16A34A),
+    accentAmber = Color(0xFFD97706),
+    accentPink = Color(0xFFEC4899),
+    accentMagenta = Color(0xFFDB2777),
+    accentViolet = Color(0xFF7C3AED),
+    accentTeal = Color(0xFF0D9488),
+    accentSlate = Color(0xFF475569),
+    accentBadgeAlpha = 0.12f,
 )
 
 private val DarkExtendedColors = DsmgrExtendedColors(
@@ -78,6 +98,16 @@ private val DarkExtendedColors = DsmgrExtendedColors(
     progressStart = Color(0xFF60A5FA),
     progressEnd = Color(0xFF22D3EE),
     progressTrack = Color(0xFF1E2D4A),
+    accentBlue = Color(0xFF60A5FA),
+    accentSky = Color(0xFF38BDF8),
+    accentGreen = Color(0xFF4ADE80),
+    accentAmber = Color(0xFFFBBF24),
+    accentPink = Color(0xFFF472B6),
+    accentMagenta = Color(0xFFE879F9),
+    accentViolet = Color(0xFFA78BFA),
+    accentTeal = Color(0xFF2DD4BF),
+    accentSlate = Color(0xFF94A3B8),
+    accentBadgeAlpha = 0.18f,
 )
 
 val LocalDsmgrColors = staticCompositionLocalOf { LightExtendedColors }

@@ -2721,15 +2721,16 @@ private fun SystemAlbumCard(
     label: String,
     onClick: () -> Unit,
 ) {
+    val palette = dsmgrColors
     val (icon, tint) = when (kind) {
-        PhotoSystemAlbumKind.RECENTLY_ADDED -> DsmgrIcons.Bolt to Color(0xFF2563EB)
-        PhotoSystemAlbumKind.FAVORITES -> DsmgrIcons.Star to Color(0xFFF59E0B)
-        PhotoSystemAlbumKind.PEOPLE -> DsmgrIcons.People to Color(0xFF6366F1)
-        PhotoSystemAlbumKind.CONCEPTS -> DsmgrIcons.Apps to Color(0xFF0D9488)
-        PhotoSystemAlbumKind.SIMILAR -> DsmgrIcons.Image to Color(0xFF9333EA)
-        PhotoSystemAlbumKind.PLACES -> DsmgrIcons.Dashboard to Color(0xFF059669)
-        PhotoSystemAlbumKind.TAGS -> DsmgrIcons.Tune to Color(0xFFEA580C)
-        PhotoSystemAlbumKind.VIDEOS -> DsmgrIcons.Video to Color(0xFFE11D48)
+        PhotoSystemAlbumKind.RECENTLY_ADDED -> DsmgrIcons.Bolt to palette.accentBlue
+        PhotoSystemAlbumKind.FAVORITES -> DsmgrIcons.Star to palette.accentAmber
+        PhotoSystemAlbumKind.PEOPLE -> DsmgrIcons.People to palette.accentViolet
+        PhotoSystemAlbumKind.CONCEPTS -> DsmgrIcons.Apps to palette.accentTeal
+        PhotoSystemAlbumKind.SIMILAR -> DsmgrIcons.Image to palette.accentMagenta
+        PhotoSystemAlbumKind.PLACES -> DsmgrIcons.Dashboard to palette.accentGreen
+        PhotoSystemAlbumKind.TAGS -> DsmgrIcons.Tune to palette.accentSky
+        PhotoSystemAlbumKind.VIDEOS -> DsmgrIcons.Video to palette.accentPink
     }
     DsmgrCard(
         modifier = Modifier.fillMaxWidth(),
@@ -2746,7 +2747,7 @@ private fun SystemAlbumCard(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(tint.copy(alpha = 0.14f)),
+                    .background(tint.copy(alpha = palette.accentBadgeAlpha + 0.02f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

@@ -44,6 +44,7 @@ import com.iky.dsmgr.core.model.InstalledPackage
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
@@ -278,12 +279,7 @@ fun PackagesScreen(
                         }
 
                         pageFiltered.isEmpty() -> {
-                            Text(
-                                text = s.pkgEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.pkgEmpty)
                         }
 
                         else -> {
@@ -371,94 +367,111 @@ private fun PackageCard(
     onUpgrade: (() -> Unit)? = null,
 ) {
     DsmgrCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f).padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Text(
+                    text = pkg.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (pkg.isRunning) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
                 ) {
                     Text(
-                        text = pkg.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Surface(
-                        shape = CircleShape,
+                        text = if (pkg.isRunning) s.commonRunning else s.commonStopped,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (pkg.isRunning) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                    ) {
-                        Text(
-                            text = if (pkg.isRunning) s.commonRunning else s.commonStopped,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (pkg.isRunning) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = "${s.pkgVersion}: ${pkg.version}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (pkg.availableUpdateVersion != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                    ) {
-                        Text(
-                            text = s.pkgUpdateAvailable(pkg.availableUpdateVersion!!),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                if (pkg.description.isNotBlank()) {
-                    Text(
-                        text = pkg.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
-
-            if (isBusy) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+            if (pkg.description.isNotBlank()) {
+                Text(
+                    text = pkg.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (onUpgrade != null) {
-                        TextButton(
-                            onClick = onUpgrade,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    Text(
+                        text = "${s.pkgVersion}: ${pkg.version}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (pkg.availableUpdateVersion != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
                         ) {
-                            Text(s.pkgUpgradeAction, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = s.pkgUpdateAvailable(pkg.availableUpdateVersion!!),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
                         }
                     }
-                    IconButton(onClick = onToggle) {
-                        Icon(
-                            imageVector = if (pkg.isRunning) DsmgrIcons.Stop else DsmgrIcons.Play,
-                            contentDescription = if (pkg.isRunning) s.pkgStop else s.pkgStart,
-                        )
+                }
+                if (isBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (onUpgrade != null) {
+                            TextButton(
+                                onClick = onUpgrade,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    text = s.pkgUpgradeAction,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        IconButton(onClick = onToggle) {
+                            Icon(
+                                imageVector = if (pkg.isRunning) DsmgrIcons.Stop else DsmgrIcons.Play,
+                                contentDescription = if (pkg.isRunning) s.pkgStop else s.pkgStart,
+                            )
+                        }
                     }
                 }
             }

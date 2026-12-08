@@ -177,4 +177,48 @@ class ContainerManagerApiTest {
         assertEquals("container ready", logs.first().message)
         assertEquals(listOf("SYNO.Docker.Container.Log:get", "SYNO.Docker.Container:get_log"), calls)
     }
+
+    @Test
+    fun parsesCpuAndMemoryFromDirectFieldsAndResourceFallback() = runTest {
+        val regWithResource = ApiRegistry(
+            mapOf(
+                "SYNO.Docker.Container" to ApiDescriptor("SYNO.Docker.Container", "entry.cgi", 1, 1),
+                "SYNO.Docker.Container.Resource" to ApiDescriptor("SYNO.Docker.Container.Resource", "entry.cgi", 1, 1),
+            ),
+        )
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            when (form["api"]) {
+                "SYNO.Docker.Container" -> respond(
+                    """{"success": true, "data": {"containers": [
+                        {"id": "c1", "name": "/plex", "image": "plexinc/pms", "status": "Up 2 days", "cpu": 3.4, "memory": 536870912, "memoryPercent": 6.2},
+                        {"id": "c2", "name": "jellyfin", "image": "jellyfin/jellyfin", "status": "running", "cpu": 0, "memory": 0}
+                    ]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "SYNO.Docker.Container.Resource" -> respond(
+                    """{"success": true, "data": {"containers": [
+                        {"name": "jellyfin", "cpu": {"usage": 12.6}, "memory": {"usage": 1073741824, "percentage": 12.5}}
+                    ]}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> respond("""{"success": false, "error": {"code": 102}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), regWithResource))
+        val containers = assertIs<DsmResult.Success<List<DockerContainer>>>(api.listContainers()).data
+        assertEquals(2, containers.size)
+        val jellyfin = containers.first { it.name == "jellyfin" }
+        val plex = containers.first { it.name == "plex" }
+        assertEquals(3.4, plex.cpuPercent)
+        assertEquals(536870912L, plex.memoryBytes)
+        assertEquals(6.2, plex.memoryPercent)
+        assertEquals(12.6, jellyfin.cpuPercent)
+        assertEquals(1073741824L, jellyfin.memoryBytes)
+        assertEquals(12.5, jellyfin.memoryPercent)
+    }
 }

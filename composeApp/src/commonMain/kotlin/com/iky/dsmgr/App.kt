@@ -91,6 +91,7 @@ import com.iky.dsmgr.core.ui.i18n.resolveStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrBrandMark
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
+import com.iky.dsmgr.core.ui.theme.DsmgrExtendedColors
 import com.iky.dsmgr.core.ui.theme.DsmgrTheme
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
@@ -137,6 +138,21 @@ internal enum class MainTab(val icon: ImageVector) {
     ControlPanel(DsmgrIcons.Tune),
     Photos(DsmgrIcons.Image),
     Settings(DsmgrIcons.Settings);
+
+    fun accentColor(palette: DsmgrExtendedColors): Color = when (this) {
+        Dashboard -> palette.accentBlue
+        Files -> palette.accentSky
+        OpsHub -> palette.accentViolet
+        Docker -> palette.accentSky
+        Downloads -> palette.accentGreen
+        Storage -> palette.accentAmber
+        Packages -> palette.accentMagenta
+        Vmm -> palette.accentViolet
+        Logs -> palette.accentTeal
+        ControlPanel -> palette.accentBlue
+        Photos -> palette.accentPink
+        Settings -> palette.accentSlate
+    }
 
     fun label(s: DsmgrStrings): String = when (this) {
         Dashboard -> s.tabDashboard
@@ -524,10 +540,17 @@ private fun AdaptiveMainShell(sessionKey: String) {
                     ) {
                         DesktopRailTabs.forEach { tab ->
                             val tabLabel = tab.label(s)
+                            val accent = tab.accentColor(palette)
                             NavigationRailItem(
                                 selected = effectiveDesktopTab == tab,
                                 onClick = { selectTab(tab) },
-                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tabLabel,
+                                        tint = accent,
+                                    )
+                                },
                                 label = {
                                     Text(
                                         text = tabLabel,
@@ -540,7 +563,13 @@ private fun AdaptiveMainShell(sessionKey: String) {
                         NavigationRailItem(
                             selected = showAgentOverlay,
                             onClick = { openAgent(null) },
-                            icon = { Icon(DsmgrIcons.Bolt, contentDescription = s.agentShortLabel) },
+                            icon = {
+                                Icon(
+                                    imageVector = DsmgrIcons.Bolt,
+                                    contentDescription = s.agentShortLabel,
+                                    tint = palette.accentViolet,
+                                )
+                            },
                             label = {
                                 Text(
                                     text = s.agentShortLabel,
@@ -676,13 +705,26 @@ private fun AdaptiveMainShell(sessionKey: String) {
                         DsmgrCard(modifier = Modifier.fillMaxWidth()) {
                             OpsToolTabs.forEachIndexed { idx, tool ->
                                 val isCurrent = tool == selectedTab
+                                val accent = tool.accentColor(palette)
                                 DsmgrListRow(
                                     icon = tool.icon,
                                     title = tool.label(s),
                                     subtitle = tool.subtitle(s),
-                                    iconTint = if (isCurrent) MaterialTheme.colorScheme.primary else palette.iconBadgeTint,
-                                    iconBg = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else palette.iconBadgeBg,
+                                    iconTint = accent,
+                                    iconBg = accent.copy(alpha = if (isCurrent) palette.accentBadgeAlpha + 0.10f else palette.accentBadgeAlpha),
                                     showDivider = idx > 0,
+                                    trailing = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                imageVector = DsmgrIcons.CheckCircle,
+                                                contentDescription = null,
+                                                tint = accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     onClick = {
                                         showToolSwitcher = false
                                         selectedTabName = tool.name

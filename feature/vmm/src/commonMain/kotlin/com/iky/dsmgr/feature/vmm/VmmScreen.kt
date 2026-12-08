@@ -39,6 +39,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.VmmGuest
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
@@ -166,7 +167,7 @@ fun VmmScreen(
             }
 
             DsmgrPullToRefreshBox(
-                isRefreshing = isLoading,
+                isRefreshing = isLoading && guests.isNotEmpty(),
                 onRefresh = { scope.launch { reload() } },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) {
@@ -176,12 +177,7 @@ fun VmmScreen(
                     }
 
                     guests.isEmpty() -> {
-                        Text(
-                            text = s.vmmEmpty,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
+                        DsmgrEmptyState(text = s.vmmEmpty)
                     }
 
                     else -> {
@@ -234,6 +230,15 @@ fun VmmScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
+                                        if (guest.description.isNotBlank()) {
+                                            Text(
+                                                text = guest.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),

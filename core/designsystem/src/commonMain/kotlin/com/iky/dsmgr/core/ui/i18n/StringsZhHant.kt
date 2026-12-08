@@ -191,6 +191,7 @@ object StringsZhHant : DsmgrStrings {
     override val dlResume = "繼續"
 
     override val storageTitle = "儲存空間管理員"
+    override val storageEmpty = "暫無儲存空間資訊"
     override val storageSubtitle = "儲存空間、儲存集區與硬碟 S.M.A.R.T. 健康狀態"
     override val storageLoadFailed: (String) -> String = { "載入儲存資訊失敗：$it" }
     override val storageVolumes: (Int) -> String = { "儲存空間 ($it)" }

@@ -15,29 +15,20 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-@Serializable
-private data class DockerContainerDto(
-    val name: String = "",
-    val image: String = "",
-    val status: String = "",
-    val state: String = "",
-    @SerialName("cpu_usage")
-    val cpuUsage: Double = 0.0,
-    @SerialName("memory_usage")
-    val memoryUsage: Long = 0L,
-    @SerialName("memory_percent")
+private data class ContainerStatsSample(
+    val cpuPercent: Double = 0.0,
+    val memoryBytes: Long = 0L,
     val memoryPercent: Double = 0.0,
-)
-
-@Serializable
-private data class DockerListDataDto(
-    val containers: List<DockerContainerDto> = emptyList(),
-)
+) {
+    val hasAnyMetric: Boolean
+        get() = cpuPercent > 0.0 || memoryBytes > 0L || memoryPercent > 0.0
+}
 
 @Serializable
 private data class DockerLogItemDto(
@@ -69,25 +60,66 @@ class ContainerManagerApi(
                 ),
             )
             val envelope = DsmJson.decodeFromString(
-                SynoEnvelope.serializer(DockerListDataDto.serializer()),
+                SynoEnvelope.serializer(JsonElement.serializer()),
                 raw,
             )
             if (envelope.success && envelope.data != null) {
-                val mapped = envelope.data.containers.map { dto ->
-                    val statusText = dto.status.ifBlank { dto.state.ifBlank { "unknown" } }
-                    val running = dto.status.equals("running", ignoreCase = true) ||
-                        dto.status.startsWith("up", ignoreCase = true) ||
-                        dto.state.equals("running", ignoreCase = true) ||
-                        dto.state.startsWith("up", ignoreCase = true)
-                    DockerContainer(
-                        name = dto.name.removePrefix("/"),
-                        image = dto.image,
-                        status = statusText,
-                        isRunning = running,
-                        cpuPercent = dto.cpuUsage,
-                        memoryBytes = dto.memoryUsage,
-                        memoryPercent = dto.memoryPercent,
+                val containersArray = when (val data = envelope.data) {
+                    is JsonObject -> (data["containers"] as? JsonArray) ?: JsonArray(emptyList())
+                    is JsonArray -> data
+                    else -> JsonArray(emptyList())
+                }
+                val parsedEntries = containersArray.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    val rawName = obj.str("name").removePrefix("/")
+                    val id = obj.str("id")
+                    val statusText = obj.str("status").ifBlank { obj.str("state").ifBlank { "unknown" } }
+                    val stateText = obj.str("state")
+                    val running = statusText.equals("running", ignoreCase = true) ||
+                        statusText.equals("up", ignoreCase = true) ||
+                        statusText.startsWith("up ", ignoreCase = true) ||
+                        stateText.equals("running", ignoreCase = true) ||
+                        stateText.equals("up", ignoreCase = true) ||
+                        stateText.startsWith("up ", ignoreCase = true)
+                    val stats = extractContainerStats(obj)
+                    Triple(
+                        id,
+                        DockerContainer(
+                            name = rawName,
+                            image = obj.str("image"),
+                            status = statusText,
+                            isRunning = running,
+                            cpuPercent = stats.cpuPercent,
+                            memoryBytes = stats.memoryBytes,
+                            memoryPercent = stats.memoryPercent,
+                        ),
+                        stats.hasAnyMetric,
                     )
+                }
+
+                val needsResourceFetch = parsedEntries.any { (_, c, hasStats) -> c.isRunning && !hasStats }
+                val resourceStatsByKey = if (needsResourceFetch) {
+                    fetchContainerResourcesBestEffort()
+                } else {
+                    emptyMap()
+                }
+
+                val mapped = parsedEntries.map { (id, container, hasStats) ->
+                    if (!container.isRunning || hasStats || resourceStatsByKey.isEmpty()) {
+                        container
+                    } else {
+                        val extra = resourceStatsByKey[container.name]
+                            ?: id.takeIf { it.isNotBlank() }?.let { resourceStatsByKey[it] }
+                        if (extra != null && extra.hasAnyMetric) {
+                            container.copy(
+                                cpuPercent = extra.cpuPercent,
+                                memoryBytes = extra.memoryBytes,
+                                memoryPercent = extra.memoryPercent,
+                            )
+                        } else {
+                            container
+                        }
+                    }
                 }.sortedWith(compareByDescending<DockerContainer> { it.isRunning }.thenBy { it.name.lowercase() })
                 DsmResult.Success(mapped)
             } else {
@@ -95,6 +127,122 @@ class ContainerManagerApi(
             }
         }
     }
+
+    private suspend fun fetchContainerResourcesBestEffort(): Map<String, ContainerStatsSample> {
+        val resourceEndpoint = client.registry.resolve(CoreApiSpecs.DockerContainerResource)
+            ?: return emptyMap()
+        return try {
+            val raw = client.postAuthenticatedForm(
+                endpoint = resourceEndpoint,
+                method = "get",
+            )
+            val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+            if (!envelope.success || envelope.data == null) return emptyMap()
+            parseResourceStatsMap(envelope.data)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            emptyMap()
+        }
+    }
+
+    private fun parseResourceStatsMap(data: JsonElement): Map<String, ContainerStatsSample> {
+        val result = LinkedHashMap<String, ContainerStatsSample>()
+
+        fun putEntry(obj: JsonObject, fallbackKey: String = "") {
+            val stats = extractContainerStats(obj)
+            if (!stats.hasAnyMetric) return
+            val nameKey = obj.str("name").removePrefix("/")
+            val idKey = obj.str("id")
+            if (nameKey.isNotBlank()) result[nameKey] = stats
+            if (idKey.isNotBlank()) result[idKey] = stats
+            val normalizedFallback = fallbackKey.removePrefix("/")
+            if (normalizedFallback.isNotBlank() && normalizedFallback !in result) {
+                result[normalizedFallback] = stats
+            }
+        }
+
+        when (data) {
+            is JsonArray -> data.forEach { el ->
+                (el as? JsonObject)?.let { putEntry(it) }
+            }
+            is JsonObject -> {
+                val listNode = (data["containers"] as? JsonArray)
+                    ?: (data["resources"] as? JsonArray)
+                    ?: (data["stats"] as? JsonArray)
+                if (listNode != null) {
+                    listNode.forEach { el -> (el as? JsonObject)?.let { putEntry(it) } }
+                } else {
+                    val mapNode = (data["containers"] as? JsonObject)
+                        ?: (data["resources"] as? JsonObject)
+                        ?: (data["stats"] as? JsonObject)
+                        ?: data
+                    mapNode.forEach { (k, v) ->
+                        (v as? JsonObject)?.let { putEntry(it, fallbackKey = k) }
+                    }
+                }
+            }
+            else -> Unit
+        }
+        return result
+    }
+
+    private fun extractContainerStats(obj: JsonObject): ContainerStatsSample {
+        val statObj = (obj["stat"] as? JsonObject)
+            ?: (obj["stats"] as? JsonObject)
+            ?: (obj["resource"] as? JsonObject)
+        val cpuObj = (obj["cpu"] as? JsonObject) ?: (statObj?.get("cpu") as? JsonObject)
+        val memObj = (obj["memory"] as? JsonObject) ?: (statObj?.get("memory") as? JsonObject)
+
+        val cpu = firstPositiveDouble(
+            obj.dbl("cpu_usage"),
+            obj.dbl("cpu"),
+            obj.dbl("cpu_percent"),
+            obj.dbl("cpuPercent"),
+            cpuObj?.dbl("usage"),
+            cpuObj?.dbl("percent"),
+            cpuObj?.dbl("cpu_usage"),
+            statObj?.dbl("cpu_usage"),
+            statObj?.dbl("cpu"),
+            statObj?.dbl("cpu_percent"),
+        )
+        val memory = firstPositiveLong(
+            obj.lng("memory_usage"),
+            obj.lng("memory"),
+            obj.lng("memory_bytes"),
+            obj.lng("mem_usage"),
+            memObj?.lng("usage"),
+            memObj?.lng("rss"),
+            memObj?.lng("bytes"),
+            statObj?.lng("memory_usage"),
+            statObj?.lng("memory"),
+        )
+        val memPct = firstPositiveDouble(
+            obj.dbl("memory_percent"),
+            obj.dbl("memoryPercent"),
+            obj.dbl("mem_percent"),
+            memObj?.dbl("percentage"),
+            memObj?.dbl("percent"),
+            statObj?.dbl("memory_percent"),
+            statObj?.dbl("memoryPercent"),
+        )
+        return ContainerStatsSample(
+            cpuPercent = cpu,
+            memoryBytes = memory,
+            memoryPercent = memPct,
+        )
+    }
+
+    private fun JsonObject.dbl(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
+
+    private fun JsonObject.lng(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.doubleOrNull?.takeIf { it.isFinite() }?.toLong() }
+
+    private fun firstPositiveDouble(vararg values: Double?): Double =
+        values.firstOrNull { it != null && it.isFinite() && it > 0.0 } ?: 0.0
+
+    private fun firstPositiveLong(vararg values: Long?): Long =
+        values.firstOrNull { it != null && it > 0L } ?: 0L
 
     suspend fun startContainer(name: String): DsmResult<Unit> = executeContainerAction("start", name)
 

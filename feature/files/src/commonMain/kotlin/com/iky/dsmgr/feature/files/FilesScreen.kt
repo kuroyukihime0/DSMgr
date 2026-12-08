@@ -85,6 +85,7 @@ import com.iky.dsmgr.core.ui.components.DsmgrSearchToggleButton
 import com.iky.dsmgr.core.ui.components.FullScreenOverlay
 import com.iky.dsmgr.core.ui.components.OnGlobalRefresh
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
+import com.iky.dsmgr.core.ui.components.formatLocalEpochSeconds
 import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
@@ -1683,14 +1684,33 @@ private fun FileEntryRow(
                 modifier = Modifier.size(28.dp),
             )
         },
-        headlineContent = { Text(entry.name) },
+        headlineContent = {
+            Text(
+                text = entry.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         supportingContent = {
+            val modifiedText = if (entry.modifiedEpochSeconds > 0L) {
+                formatLocalEpochSeconds(entry.modifiedEpochSeconds)
+            } else {
+                ""
+            }
             val subtitle = when {
                 entry.isDirectory && entry.description.isNotBlank() -> entry.description
+                entry.isDirectory && modifiedText.isNotEmpty() -> modifiedText
                 entry.isDirectory -> entry.path
+                modifiedText.isNotEmpty() -> "${formatFileSize(entry.sizeBytes)} · $modifiedText"
                 else -> formatFileSize(entry.sizeBytes)
             }
-            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         },
         trailingContent = {
             Box {

@@ -55,6 +55,7 @@ import com.iky.dsmgr.core.model.SharedFolderInfo
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSegmentedControl
@@ -286,11 +287,7 @@ fun ControlPanelScreen(
                             }
 
                             tasks.isEmpty() -> {
-                                Text(
-                                    text = s.cpEmptyTasks,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.align(Alignment.Center),
-                                )
+                                DsmgrEmptyState(text = s.cpEmptyTasks)
                             }
 
                             else -> {
@@ -423,11 +420,7 @@ fun ControlPanelScreen(
                             }
 
                             shares.isEmpty() -> {
-                                Text(
-                                    text = s.cpEmptyShares,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.align(Alignment.Center),
-                                )
+                                DsmgrEmptyState(text = s.cpEmptyShares)
                             }
 
                             else -> {
@@ -486,11 +479,7 @@ fun ControlPanelScreen(
                             }
 
                             users.isEmpty() -> {
-                                Text(
-                                    text = s.cpEmptyUsers,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.align(Alignment.Center),
-                                )
+                                DsmgrEmptyState(text = s.cpEmptyUsers)
                             }
 
                             else -> {

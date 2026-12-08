@@ -191,6 +191,7 @@ object StringsEs : DsmgrStrings {
     override val dlResume = "Reanudar"
 
     override val storageTitle = "Administrador de almacenamiento"
+    override val storageEmpty = "No hay datos de almacenamiento"
     override val storageSubtitle = "Volúmenes, grupos de almacenamiento y estado S.M.A.R.T."
     override val storageLoadFailed: (String) -> String = { "Error al cargar almacenamiento: $it" }
     override val storageVolumes: (Int) -> String = { "Volúmenes ($it)" }
