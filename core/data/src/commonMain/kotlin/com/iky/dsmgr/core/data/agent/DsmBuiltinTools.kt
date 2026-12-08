@@ -7,9 +7,13 @@ import com.iky.dsmgr.core.data.ControlPanelRepository
 import com.iky.dsmgr.core.data.DashboardRepository
 import com.iky.dsmgr.core.data.DownloadStationRepository
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.HostShellManager
+import com.iky.dsmgr.core.data.HostShellSpec
+import com.iky.dsmgr.core.data.HostShellStatus
 import com.iky.dsmgr.core.data.LogCenterRepository
 import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.data.PhotosRepository
+import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.StorageRepository
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.VmmRepository
@@ -19,12 +23,14 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
@@ -32,6 +38,8 @@ fun createBuiltinDsmTools(
     authRepository: AuthRepository,
     dashboardRepository: DashboardRepository,
     containerRepository: ContainerRepository,
+    hostShellManager: HostShellManager? = null,
+    preferencesRepository: PreferencesRepository? = null,
     fileStationRepository: FileStationRepository,
     transferRepository: TransferRepository,
     storageRepository: StorageRepository,
@@ -59,6 +67,9 @@ fun createBuiltinDsmTools(
     add(ListDockerImagesTool(containerRepository))
     add(ManageDockerImageTool(containerRepository))
     add(ExecContainerShellTool(containerRepository))
+    if (hostShellManager != null && preferencesRepository != null) {
+        add(ExecHostShellTool(containerRepository, hostShellManager, preferencesRepository))
+    }
     // File Station（读/写/分享链接）
     add(ListFilesTool(fileStationRepository))
     add(ReadTextFileTool(fileStationRepository))
@@ -450,6 +461,156 @@ private class ControlComposeProjectTool(
     }
 }
 
+private suspend fun executeNonInteractiveTerminalCommand(
+    containerRepository: ContainerRepository,
+    containerName: String,
+    shell: String,
+    command: String,
+    bootstrapCommand: String? = null,
+): DsmToolResult {
+    val nowMs = currentEpochMillis()
+    val prefix = "__DSMGR_DONE_"
+    val suffix = "${nowMs}__"
+    val sentinel = "$prefix$suffix"
+    val sentinelRegex = Regex("(^|\\n)${Regex.escape(sentinel)}:(-?\\d+)\\n")
+
+    val readyPrefix = "__DSMGR_READY_"
+    val readySuffix = "${nowMs}__"
+    val readySentinel = "$readyPrefix$readySuffix"
+    val readyRegex = Regex("(^|\\n)${Regex.escape(readySentinel)}\\n")
+
+    return coroutineScope {
+        val session = containerRepository.openTerminal(
+            containerName = containerName,
+            command = shell,
+            scope = this,
+        ) ?: return@coroutineScope DsmToolResult.error("Not connected to Synology NAS.")
+
+        val outputMutex = Mutex()
+        val maxCaptureChars = 256 * 1024
+        val outputBuilder = StringBuilder()
+        val readyDeferred = CompletableDeferred<Boolean>()
+        val completionDeferred = CompletableDeferred<Int?>()
+
+        val collector = launch {
+            try {
+                session.outputChunks.collect { chunk ->
+                    val cleaned = AnsiEscapeRegex.replace(chunk, "").replace("\r", "")
+                    var sawReady = false
+                    val matchCode = outputMutex.withLock {
+                        val tailChunk = if (cleaned.length > maxCaptureChars) {
+                            cleaned.takeLast(maxCaptureChars)
+                        } else {
+                            cleaned
+                        }
+                        val overflow = (outputBuilder.length + tailChunk.length) - maxCaptureChars
+                        if (overflow > 0) {
+                            outputBuilder.deleteRange(0, overflow.coerceAtMost(outputBuilder.length))
+                        }
+                        outputBuilder.append(tailChunk)
+                        val scanStart = (outputBuilder.length - cleaned.length - 128).coerceAtLeast(0)
+                        if (!readyDeferred.isCompleted && readyRegex.containsMatchIn(outputBuilder.substring(scanStart))) {
+                            sawReady = true
+                        }
+                        val match = sentinelRegex.find(outputBuilder, startIndex = scanStart)
+                        match?.groupValues?.getOrNull(2)?.toIntOrNull()
+                    }
+                    if (sawReady && !readyDeferred.isCompleted) {
+                        readyDeferred.complete(true)
+                    }
+                    if (matchCode != null && !completionDeferred.isCompleted) {
+                        completionDeferred.complete(matchCode)
+                    }
+                }
+            } finally {
+                if (!readyDeferred.isCompleted) {
+                    readyDeferred.complete(false)
+                }
+                if (!completionDeferred.isCompleted) {
+                    completionDeferred.complete(null)
+                }
+            }
+        }
+
+        try {
+            val finalState = withTimeoutOrNull(12_000L) {
+                session.state.first {
+                    it == TerminalConnectionState.Connected ||
+                        it is TerminalConnectionState.Error ||
+                        it is TerminalConnectionState.Closed
+                }
+            }
+            if (finalState != TerminalConnectionState.Connected) {
+                val reason = when (finalState) {
+                    is TerminalConnectionState.Error -> finalState.message
+                    is TerminalConnectionState.Closed -> "Terminal closed (${finalState.code ?: finalState.reason})"
+                    else -> "Timed out connecting to container terminal"
+                }
+                return@coroutineScope DsmToolResult.error(reason)
+            }
+
+            // Allow initial shell prompt to settle.
+            delay(250L)
+            if (!bootstrapCommand.isNullOrBlank()) {
+                session.sendInput("$bootstrapCommand\r")
+                delay(200L)
+                session.sendInput("printf '\\n%s%s\\n' '$readyPrefix' '$readySuffix'\r")
+                val readyOk = withTimeoutOrNull(8_000L) { readyDeferred.await() }
+                if (readyOk != true) {
+                    val bootstrapOutput = outputMutex.withLock { truncateOutput(outputBuilder.toString().trim()) }
+                    val detail = if (bootstrapOutput.isNotEmpty()) "\n$bootstrapOutput" else ""
+                    val reason = if (readyOk == false) {
+                        "Host shell bootstrap exited unexpectedly$detail"
+                    } else {
+                        "Timed out waiting for host shell bootstrap$detail"
+                    }
+                    return@coroutineScope DsmToolResult.error(reason)
+                }
+            }
+            outputMutex.withLock { outputBuilder.clear() }
+
+            // Separate command by newline (safe against trailing comments/semicolons) and split
+            // the sentinel via printf format args so PTY echo never matches the sentinel regex.
+            val wrapped = "$command\nprintf '\\n%s%s:%d\\n' '$prefix' '$suffix' \"\$?\"\r"
+            session.sendInput(wrapped)
+
+            val exitCode = withTimeoutOrNull(15_000L) { completionDeferred.await() }
+            val timedOut = !completionDeferred.isCompleted
+
+            val rawOutput = outputMutex.withLock { outputBuilder.toString() }
+            val sentinelMatch = sentinelRegex.find(rawOutput)
+            val beforeSentinel = if (sentinelMatch != null) {
+                rawOutput.substring(0, sentinelMatch.range.first)
+            } else {
+                rawOutput
+            }
+            // Strip echoed command/printf lines if PTY echoed them back.
+            val firstCmdLine = command.lineSequence().firstOrNull()?.trim().orEmpty()
+            val cleanLines = beforeSentinel.lines().filterNot { line ->
+                val t = line.trim()
+                t.contains("printf '\\n%s%s:%d\\n'") ||
+                    t.contains(prefix) ||
+                    (firstCmdLine.isNotEmpty() && (t == firstCmdLine || t.endsWith("# $firstCmdLine") || t.endsWith("$ $firstCmdLine")))
+            }
+            val cleanStdout = truncateOutput(cleanLines.joinToString("\n").trim())
+            when {
+                exitCode != null -> DsmToolResult.ok("Exit code: $exitCode\n$cleanStdout".trim())
+                timedOut -> DsmToolResult.ok("Timed out after 15s (partial output returned)\n$cleanStdout".trim())
+                else -> DsmToolResult.error(
+                    ("Terminal session closed before command completed" +
+                        if (cleanStdout.isNotEmpty()) "\n$cleanStdout" else ""),
+                )
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            DsmToolResult.error("Shell execution failed: ${t.message}")
+        } finally {
+            collector.cancel()
+            session.close()
+        }
+    }
+}
+
 private class ExecContainerShellTool(
     private val containerRepository: ContainerRepository,
 ) : DsmTool {
@@ -479,115 +640,83 @@ private class ExecContainerShellTool(
         if (containerName.isEmpty() || command.isEmpty()) {
             return DsmToolResult.error("Missing required parameters: container_name, command")
         }
+        return executeNonInteractiveTerminalCommand(
+            containerRepository = containerRepository,
+            containerName = containerName,
+            shell = shell,
+            command = command,
+        )
+    }
+}
 
-        val prefix = "__DSMGR_DONE_"
-        val suffix = "${currentEpochMillis()}__"
-        val sentinel = "$prefix$suffix"
-        val sentinelRegex = Regex("(^|\\n)${Regex.escape(sentinel)}:(-?\\d+)\\n")
+private class ExecHostShellTool(
+    private val containerRepository: ContainerRepository,
+    private val hostShellManager: HostShellManager,
+    private val preferencesRepository: PreferencesRepository,
+) : DsmTool {
+    override val name = "exec_host_shell"
+    override val displayTitle = "NAS 宿主机执行命令"
+    override val description =
+        "Execute a non-interactive shell command on the Synology NAS host via the DSMgr managed host-shell container (no SSH needed). Only available when the user has installed the managed host-shell container and allowed AI access."
+    override val inputSchema = jsonSchema(
+        required = listOf("command"),
+        properties = mapOf(
+            "command" to stringProp("Non-interactive host shell command (e.g. 'df -h', 'free -h', 'uname -a', 'uptime')"),
+        ),
+    )
 
-        return coroutineScope {
-            val session = containerRepository.openTerminal(
-                containerName = containerName,
-                command = shell,
-                scope = this,
-            ) ?: return@coroutineScope DsmToolResult.error("Not connected to Synology NAS.")
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+    override fun summaryFor(args: JsonObject) = "在 NAS 宿主机执行命令"
+    override fun previewFor(args: JsonObject): String =
+        "目标: NAS 宿主机 (${HostShellSpec.CONTAINER_NAME})\n命令: ${args.str("command")}"
 
-            val outputMutex = Mutex()
-            val maxCaptureChars = 256 * 1024
-            val outputBuilder = StringBuilder()
-            val completionDeferred = CompletableDeferred<Int?>()
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val command = args.str("command")
+        if (command.isEmpty()) {
+            return DsmToolResult.error("Missing required parameter: command")
+        }
+        if (!preferencesRepository.hostShellAllowAiExec.value) {
+            return DsmToolResult.error(
+                "AI host-shell access is disabled in DSMgr Host Shell settings. Ask the user to enable it if needed.",
+            )
+        }
+        val status = when (val inspected = hostShellManager.inspectStatus()) {
+            is DsmResult.Failure -> return DsmToolResult.error(inspected.error.toLocalizedMessage())
+            is DsmResult.Success -> inspected.data
+        }
+        val installed = when (status) {
+            is HostShellStatus.Installed -> status
+            HostShellStatus.NotInstalled -> return DsmToolResult.error(
+                "Managed host-shell container is not installed yet. Ask the user to install it in DSMgr → Host Shell first.",
+            )
+            is HostShellStatus.Unavailable -> return DsmToolResult.error(
+                "Container Manager is unavailable on this NAS: ${status.error.toLocalizedMessage()}",
+            )
+        }
 
-            val collector = launch {
-                try {
-                    session.outputChunks.collect { chunk ->
-                        val cleaned = AnsiEscapeRegex.replace(chunk, "").replace("\r", "")
-                        val matchCode = outputMutex.withLock {
-                            val prevLen = outputBuilder.length
-                            if (prevLen < maxCaptureChars) {
-                                val remaining = maxCaptureChars - prevLen
-                                if (cleaned.length <= remaining) {
-                                    outputBuilder.append(cleaned)
-                                } else {
-                                    outputBuilder.append(cleaned, 0, remaining)
-                                }
-                            } else {
-                                // Keep tail window so sentinel can still be detected even after cap
-                                val dropCount = cleaned.length.coerceAtMost(outputBuilder.length)
-                                if (dropCount > 0) outputBuilder.deleteRange(0, dropCount)
-                                outputBuilder.append(cleaned.takeLast(maxCaptureChars))
-                            }
-                            val scanStart = (outputBuilder.length - cleaned.length - 128).coerceAtLeast(0)
-                            val match = sentinelRegex.find(outputBuilder, startIndex = scanStart)
-                            match?.groupValues?.getOrNull(2)?.toIntOrNull()
-                        }
-                        if (matchCode != null && !completionDeferred.isCompleted) {
-                            completionDeferred.complete(matchCode)
-                        }
-                    }
-                } finally {
-                    if (!completionDeferred.isCompleted) {
-                        completionDeferred.complete(null)
-                    }
+        val leased = when (val res = hostShellManager.acquireSessionLease()) {
+            is DsmResult.Failure -> return DsmToolResult.error(
+                "Failed to start host-shell container: ${res.error.toLocalizedMessage()}",
+            )
+            is DsmResult.Success -> res.data
+        }
+
+        return try {
+            executeNonInteractiveTerminalCommand(
+                containerRepository = containerRepository,
+                containerName = leased.containerName,
+                shell = HostShellSpec.CONTAINER_PTY_ENTRYPOINT,
+                bootstrapCommand = HostShellSpec.NON_INTERACTIVE_BOOTSTRAP_COMMAND,
+                command = command,
+            )
+        } finally {
+            withContext(NonCancellable) {
+                runCatching {
+                    hostShellManager.releaseSessionLease(
+                        autoStop = preferencesRepository.hostShellAutoStopOnExit.value,
+                        onlyIfWokenByLease = true,
+                    )
                 }
-            }
-
-            try {
-                val finalState = withTimeoutOrNull(12_000L) {
-                    session.state.first {
-                        it == TerminalConnectionState.Connected ||
-                            it is TerminalConnectionState.Error ||
-                            it is TerminalConnectionState.Closed
-                    }
-                }
-                if (finalState != TerminalConnectionState.Connected) {
-                    val reason = when (finalState) {
-                        is TerminalConnectionState.Error -> finalState.message
-                        is TerminalConnectionState.Closed -> "Terminal closed (${finalState.code ?: finalState.reason})"
-                        else -> "Timed out connecting to container terminal"
-                    }
-                    return@coroutineScope DsmToolResult.error(reason)
-                }
-
-                // Allow initial shell prompt to settle, then clear pre-command noise safely.
-                delay(300L)
-                outputMutex.withLock { outputBuilder.clear() }
-
-                // Separate command by newline (safe against trailing comments/semicolons) and split
-                // the sentinel via printf format args so PTY echo never matches the sentinel regex.
-                val wrapped = "$command\nprintf '\\n%s%s:%d\\n' '$prefix' '$suffix' \"\$?\"\r"
-                session.sendInput(wrapped)
-
-                val exitCode = withTimeoutOrNull(15_000L) { completionDeferred.await() }
-                val timedOut = !completionDeferred.isCompleted
-
-                val rawOutput = outputMutex.withLock { outputBuilder.toString() }
-                val sentinelMatch = sentinelRegex.find(rawOutput)
-                val beforeSentinel = if (sentinelMatch != null) {
-                    rawOutput.substring(0, sentinelMatch.range.first)
-                } else {
-                    rawOutput
-                }
-                // Strip echoed command/printf lines if PTY echoed them back.
-                val firstCmdLine = command.lineSequence().firstOrNull()?.trim().orEmpty()
-                val cleanLines = beforeSentinel.lines().filterNot { line ->
-                    val t = line.trim()
-                    t.contains("printf '\\n%s%s:%d\\n'") ||
-                        t.contains(prefix) ||
-                        (firstCmdLine.isNotEmpty() && (t == firstCmdLine || t.endsWith("# $firstCmdLine") || t.endsWith("$ $firstCmdLine")))
-                }
-                val cleanStdout = truncateOutput(cleanLines.joinToString("\n").trim())
-                val statusLine = when {
-                    exitCode != null -> "Exit code: $exitCode"
-                    !timedOut -> "Completed"
-                    else -> "Timed out after 15s (partial output returned)"
-                }
-                DsmToolResult.ok("$statusLine\n$cleanStdout".trim())
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                DsmToolResult.error("Shell execution failed: ${t.message}")
-            } finally {
-                collector.cancel()
-                session.close()
             }
         }
     }

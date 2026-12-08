@@ -16,6 +16,10 @@ interface PreferencesRepository {
     val autoCheckUpdates: StateFlow<Boolean>
     val defaultProfileId: StateFlow<String?>
     val photosViewMode: StateFlow<String>
+    val hostShellAutoStopOnExit: StateFlow<Boolean>
+        get() = DefaultHostShellAutoStopFlow
+    val hostShellAllowAiExec: StateFlow<Boolean>
+        get() = DefaultHostShellAllowAiFlow
     val aiConfig: StateFlow<AiProviderConfig>
         get() = DefaultAiConfigFlow
     fun setThemeMode(mode: AppThemeMode)
@@ -23,6 +27,8 @@ interface PreferencesRepository {
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setDefaultProfileId(profileId: String?)
     fun setPhotosViewMode(mode: String)
+    fun setHostShellAutoStopOnExit(enabled: Boolean) {}
+    fun setHostShellAllowAiExec(enabled: Boolean) {}
     fun setAiConfig(config: AiProviderConfig) {}
     fun getLastUpdateCheckEpochMs(): Long
     fun setLastUpdateCheckEpochMs(epochMs: Long)
@@ -33,6 +39,8 @@ interface PreferencesRepository {
 }
 
 private val DefaultAiConfigFlow: StateFlow<AiProviderConfig> = MutableStateFlow(AiProviderConfig())
+private val DefaultHostShellAutoStopFlow: StateFlow<Boolean> = MutableStateFlow(true)
+private val DefaultHostShellAllowAiFlow: StateFlow<Boolean> = MutableStateFlow(true)
 
 class DefaultPreferencesRepository(
     private val store: KeyValueStore = createSecureKeyValueStore(),
@@ -51,6 +59,12 @@ class DefaultPreferencesRepository(
 
     private val _photosViewMode = MutableStateFlow(loadPhotosViewMode())
     override val photosViewMode: StateFlow<String> = _photosViewMode.asStateFlow()
+
+    private val _hostShellAutoStopOnExit = MutableStateFlow(loadHostShellAutoStopOnExit())
+    override val hostShellAutoStopOnExit: StateFlow<Boolean> = _hostShellAutoStopOnExit.asStateFlow()
+
+    private val _hostShellAllowAiExec = MutableStateFlow(loadHostShellAllowAiExec())
+    override val hostShellAllowAiExec: StateFlow<Boolean> = _hostShellAllowAiExec.asStateFlow()
 
     private val _aiConfig = MutableStateFlow(loadAiConfig())
     override val aiConfig: StateFlow<AiProviderConfig> = _aiConfig.asStateFlow()
@@ -84,6 +98,16 @@ class DefaultPreferencesRepository(
         val clean = mode.ifBlank { "ALL" }
         store.putString(KEY_PHOTOS_VIEW_MODE, clean)
         _photosViewMode.value = clean
+    }
+
+    override fun setHostShellAutoStopOnExit(enabled: Boolean) {
+        store.putString(KEY_HOST_SHELL_AUTO_STOP, enabled.toString())
+        _hostShellAutoStopOnExit.value = enabled
+    }
+
+    override fun setHostShellAllowAiExec(enabled: Boolean) {
+        store.putString(KEY_HOST_SHELL_ALLOW_AI, enabled.toString())
+        _hostShellAllowAiExec.value = enabled
     }
 
     override fun setAiConfig(config: AiProviderConfig) {
@@ -140,6 +164,12 @@ class DefaultPreferencesRepository(
     private fun loadPhotosViewMode(): String =
         store.getString(KEY_PHOTOS_VIEW_MODE)?.takeIf { it.isNotBlank() } ?: "ALL"
 
+    private fun loadHostShellAutoStopOnExit(): Boolean =
+        store.getString(KEY_HOST_SHELL_AUTO_STOP)?.toBooleanStrictOrNull() ?: true
+
+    private fun loadHostShellAllowAiExec(): Boolean =
+        store.getString(KEY_HOST_SHELL_ALLOW_AI)?.toBooleanStrictOrNull() ?: true
+
     private fun loadAiConfig(): AiProviderConfig {
         val raw = store.getString(KEY_AI_CONFIG) ?: return AiProviderConfig()
         return runCatching { DsmJson.decodeFromString(AiProviderConfig.serializer(), raw) }
@@ -152,6 +182,8 @@ class DefaultPreferencesRepository(
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_v1"
         private const val KEY_DEFAULT_PROFILE_ID = "default_profile_id_v1"
         private const val KEY_PHOTOS_VIEW_MODE = "photos_view_mode_v1"
+        private const val KEY_HOST_SHELL_AUTO_STOP = "host_shell_auto_stop_v1"
+        private const val KEY_HOST_SHELL_ALLOW_AI = "host_shell_allow_ai_v1"
         private const val KEY_AI_CONFIG = "ai_provider_config_v1"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms_v1"
         private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version_v1"

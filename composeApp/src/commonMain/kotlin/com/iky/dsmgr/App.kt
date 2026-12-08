@@ -103,6 +103,7 @@ import com.iky.dsmgr.feature.controlpanel.ControlPanelScreen
 import com.iky.dsmgr.feature.dashboard.DashboardQuickTool
 import com.iky.dsmgr.feature.dashboard.DashboardScreen
 import com.iky.dsmgr.feature.docker.DockerScreen
+import com.iky.dsmgr.feature.docker.HostShellScreen
 import com.iky.dsmgr.feature.downloadstation.DownloadStationScreen
 import com.iky.dsmgr.feature.files.FilesScreen
 import com.iky.dsmgr.feature.logs.LogsScreen
@@ -135,6 +136,7 @@ internal enum class MainTab(val icon: ImageVector) {
     Packages(DsmgrIcons.Apps),
     Vmm(DsmgrIcons.Memory),
     Logs(DsmgrIcons.Terminal),
+    HostShell(DsmgrIcons.Terminal),
     ControlPanel(DsmgrIcons.Tune),
     Photos(DsmgrIcons.Image),
     Settings(DsmgrIcons.Settings);
@@ -149,6 +151,7 @@ internal enum class MainTab(val icon: ImageVector) {
         Packages -> palette.accentMagenta
         Vmm -> palette.accentViolet
         Logs -> palette.accentTeal
+        HostShell -> palette.accentTeal
         ControlPanel -> palette.accentBlue
         Photos -> palette.accentPink
         Settings -> palette.accentSlate
@@ -164,6 +167,7 @@ internal enum class MainTab(val icon: ImageVector) {
         Packages -> s.tabPackages
         Vmm -> s.tabVmm
         Logs -> s.tabLogs
+        HostShell -> s.tabHostShell
         ControlPanel -> s.tabControlPanel
         Photos -> s.tabPhotos
         Settings -> s.tabSettings
@@ -176,6 +180,7 @@ internal enum class MainTab(val icon: ImageVector) {
         Packages -> s.settingsToolPkgDesc
         Vmm -> s.settingsToolVmmDesc
         Logs -> s.settingsToolLogsDesc
+        HostShell -> s.hostShellSubtitle
         ControlPanel -> s.settingsToolCpDesc
         Photos -> s.photosSubtitle
         else -> ""
@@ -198,6 +203,7 @@ private val DesktopRailTabs = listOf(
     MainTab.Storage,
     MainTab.Packages,
     MainTab.Vmm,
+    MainTab.HostShell,
     MainTab.Logs,
     MainTab.ControlPanel,
     MainTab.Settings,
@@ -210,6 +216,7 @@ private val OpsToolTabs = listOf(
     MainTab.Storage,
     MainTab.Packages,
     MainTab.Vmm,
+    MainTab.HostShell,
     MainTab.Logs,
     MainTab.ControlPanel,
 )
@@ -944,6 +951,12 @@ private fun TabContent(
         MainTab.Vmm -> VmmScreen()
         MainTab.Logs -> LogsScreen(
             onAskAi = { prompt -> onOpenAgent(prompt) },
+        )
+        MainTab.HostShell -> HostShellScreen(
+            onOpenPackages = { onSelectTab(MainTab.Packages) },
+            backHandler = { enabled, onBack ->
+                PlatformBackHandler(enabled = enabled && isPageActive, onBack = onBack)
+            },
         )
         MainTab.ControlPanel -> ControlPanelScreen()
         MainTab.Settings -> SettingsScreen(isPageActive = isPageActive)

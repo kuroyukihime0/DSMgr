@@ -627,6 +627,54 @@ interface DsmgrStrings {
     val photosServerSearchHint: String
     val photosUnknownDate: String
 
+    // v1.7 Host Shell (Managed SSH-less Host Terminal)
+    val tabHostShell: String
+    val hostShellTitle: String
+    val hostShellSubtitle: String
+    val hostShellHeroTitle: String
+    val hostShellHeroSubtitle: String
+    val hostShellFeatureComposeTitle: String
+    val hostShellFeatureComposeDesc: String
+    val hostShellFeatureAuthTitle: String
+    val hostShellFeatureAuthDesc: String
+    val hostShellFeatureSecurityTitle: String
+    val hostShellFeatureSecurityDesc: String
+    val hostShellDeployConfigSummary: (path: String, image: String) -> String
+    val hostShellEditPath: String
+    val hostShellSharePathLabel: String
+    val hostShellPreviewYaml: String
+    val hostShellComposeTitle: String
+    val hostShellInstallAndConnect: String
+    val hostShellStepPrepareDir: String
+    val hostShellStepCreateProject: String
+    val hostShellStepBuildStart: String
+    val hostShellStepVerifyReady: String
+    val hostShellConnectNow: String
+    val hostShellWakingContainer: String
+    val hostShellStatusStandby: String
+    val hostShellVersionBadge: (version: Int, image: String) -> String
+    val hostShellUpdateAvailable: (current: Int, latest: Int) -> String
+    val hostShellUpgradeNow: String
+    val hostShellUpgraded: String
+    val hostShellAutoStopTitle: String
+    val hostShellAutoStopDesc: String
+    val hostShellAutoStoppedNotice: String
+    val hostShellAllowAiTitle: String
+    val hostShellAllowAiDesc: String
+    val hostShellStopNow: String
+    val hostShellStoppedNotice: String
+    val hostShellMaintenanceTitle: String
+    val hostShellViewCompose: String
+    val hostShellRebuildAction: String
+    val hostShellUninstallAction: String
+    val hostShellUninstallConfirm: String
+    val hostShellUninstalledNotice: String
+    val hostShellUnavailableTitle: String
+    val hostShellUnavailableDesc: String
+    val hostShellOpenPackages: String
+    val hostShellManagedBadge: String
+    val hostShellTerminalSubtitle: String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight

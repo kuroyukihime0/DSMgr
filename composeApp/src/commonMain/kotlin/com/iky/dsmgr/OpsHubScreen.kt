@@ -121,6 +121,15 @@ internal fun OpsHubScreen(
                         showDivider = true,
                         onClick = { onOpenTool(MainTab.Vmm) },
                     )
+                    DsmgrListRow(
+                        icon = DsmgrIcons.Terminal,
+                        title = s.hostShellTitle,
+                        subtitle = s.hostShellSubtitle,
+                        iconTint = MainTab.HostShell.accentColor(palette),
+                        iconBg = MainTab.HostShell.accentColor(palette).copy(alpha = palette.accentBadgeAlpha),
+                        showDivider = true,
+                        onClick = { onOpenTool(MainTab.HostShell) },
+                    )
                 }
             }
 
