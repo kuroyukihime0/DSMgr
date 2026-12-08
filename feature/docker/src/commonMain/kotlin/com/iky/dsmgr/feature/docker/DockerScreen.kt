@@ -63,6 +63,7 @@ import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrCopyIconButton
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
@@ -503,12 +504,7 @@ fun DockerScreen(
                                 }
 
                                 filteredContainers.isEmpty() -> {
-                                    Text(
-                                        text = s.dockerEmpty,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.align(Alignment.Center),
-                                    )
+                                    DsmgrEmptyState(text = s.dockerEmpty)
                                 }
 
                                 else -> {
@@ -572,12 +568,7 @@ fun DockerScreen(
                         }
 
                         filteredProjects.isEmpty() -> {
-                            Text(
-                                text = s.dockerProjectsEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.dockerProjectsEmpty)
                         }
 
                         else -> {
@@ -657,12 +648,7 @@ fun DockerScreen(
                         }
 
                         filteredImages.isEmpty() -> {
-                            Text(
-                                text = s.dockerImagesEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.dockerImagesEmpty)
                         }
 
                         else -> {
@@ -1183,7 +1169,7 @@ private fun ContainerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1233,10 +1219,19 @@ private fun ContainerCard(
             }
 
             if (container.isRunning) {
-                val memMb = container.memoryBytes / (1024 * 1024)
-                val cpuRounded = (container.cpuPercent * 10).toInt() / 10.0
+                val memText = when {
+                    container.memoryBytes >= 1024L * 1024L * 1024L -> {
+                        val gbTenths = (container.memoryBytes * 10L) / (1024L * 1024L * 1024L)
+                        "${gbTenths / 10}.${gbTenths % 10} GB"
+                    }
+                    container.memoryBytes >= 1024L * 1024L -> "${container.memoryBytes / (1024L * 1024L)} MB"
+                    container.memoryBytes >= 1024L -> "${container.memoryBytes / 1024L} KB"
+                    else -> "0 MB"
+                }
+                val cpuTenths = (container.cpuPercent.coerceAtLeast(0.0) * 10.0 + 0.5).toInt()
+                val cpuText = "${cpuTenths / 10}.${cpuTenths % 10}%"
                 Text(
-                    text = "CPU $cpuRounded%  ·  RAM $memMb MB",
+                    text = "CPU $cpuText  ·  RAM $memText",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1401,7 +1396,7 @@ private fun ComposeProjectCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),

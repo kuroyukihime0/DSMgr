@@ -205,6 +205,7 @@ interface DsmgrStrings {
 
     // Storage
     val storageTitle: String
+    val storageEmpty: String
     val storageSubtitle: String
     val storageLoadFailed: (String) -> String
     val storageVolumes: (Int) -> String

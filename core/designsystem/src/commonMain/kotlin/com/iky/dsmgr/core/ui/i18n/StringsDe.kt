@@ -191,6 +191,7 @@ object StringsDe : DsmgrStrings {
     override val dlResume = "Fortsetzen"
 
     override val storageTitle = "Speicher-Manager"
+    override val storageEmpty = "Keine Speicherdaten verfügbar"
     override val storageSubtitle = "Volumes, Speicherpools & Laufwerks-S.M.A.R.T."
     override val storageLoadFailed: (String) -> String = { "Speicherinfos konnten nicht geladen werden: $it" }
     override val storageVolumes: (Int) -> String = { "Volumes ($it)" }

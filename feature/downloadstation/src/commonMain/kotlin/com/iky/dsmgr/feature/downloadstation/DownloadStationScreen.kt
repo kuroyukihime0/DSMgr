@@ -433,11 +433,20 @@ private fun DownloadTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val pct = (task.progressFraction * 100).toInt()
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = "${formatSize(task.downloadedBytes)} / ${formatSize(task.totalBytes)} ($pct%)",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (task.destination.isNotBlank()) {
+                        Text(
+                            text = task.destination,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (task.downloadSpeedBytesPerSec > 0 || task.uploadSpeedBytesPerSec > 0) {
                         Text(
                             text = "↓ ${formatSize(task.downloadSpeedBytesPerSec)}/s  ↑ ${formatSize(task.uploadSpeedBytesPerSec)}/s",

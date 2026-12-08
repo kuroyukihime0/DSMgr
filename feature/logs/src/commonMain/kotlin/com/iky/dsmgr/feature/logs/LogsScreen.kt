@@ -46,6 +46,7 @@ import com.iky.dsmgr.core.model.SystemLogEntry
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrOpsScaffold
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
@@ -217,12 +218,7 @@ fun LogsScreen(
                         }
 
                         pageFiltered.isEmpty() -> {
-                            Text(
-                                text = s.logsEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.logsEmpty)
                         }
 
                         else -> {

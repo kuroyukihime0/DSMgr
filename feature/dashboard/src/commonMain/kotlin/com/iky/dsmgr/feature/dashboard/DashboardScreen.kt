@@ -543,49 +543,49 @@ fun DashboardScreen(
                                 QuickToolPill(
                                     icon = DsmgrIcons.Image,
                                     label = s.tabPhotos,
-                                    tint = Color(0xFFEC4899),
+                                    tint = palette.accentPink,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.PHOTOS) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Container,
                                     label = s.tabDocker,
-                                    tint = Color(0xFF0284C7),
+                                    tint = palette.accentSky,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.DOCKER) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Download,
                                     label = s.tabDownloads,
-                                    tint = Color(0xFF16A34A),
+                                    tint = palette.accentGreen,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.DOWNLOADS) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Storage,
                                     label = s.tabStorage,
-                                    tint = Color(0xFFD97706),
+                                    tint = palette.accentAmber,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.STORAGE) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Apps,
                                     label = s.tabPackages,
-                                    tint = Color(0xFFDB2777),
+                                    tint = palette.accentMagenta,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.PACKAGES) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Memory,
                                     label = s.tabVmm,
-                                    tint = Color(0xFF7C3AED),
+                                    tint = palette.accentViolet,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.VMM) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Terminal,
                                     label = s.tabLogs,
-                                    tint = palette.iconBadgeTint,
+                                    tint = palette.accentTeal,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.LOGS) },
                                 )
                                 QuickToolPill(
                                     icon = DsmgrIcons.Tune,
                                     label = s.tabControlPanel,
-                                    tint = Color(0xFF2563EB),
+                                    tint = palette.accentBlue,
                                     onClick = { onOpenQuickTool(DashboardQuickTool.CONTROL_PANEL) },
                                 )
                             }
@@ -799,7 +799,12 @@ fun DashboardScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                        Text(proc.command, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = proc.command,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                         Text(
                                             s.dashProcessMeta(proc.pid, proc.status),
                                             style = MaterialTheme.typography.labelSmall,
@@ -1008,6 +1013,7 @@ private fun QuickToolPill(
     tint: Color,
     onClick: () -> Unit,
 ) {
+    val badgeAlpha = dsmgrColors.accentBadgeAlpha
     DsmgrCard(onClick = onClick) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1018,7 +1024,7 @@ private fun QuickToolPill(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)
-                    .background(tint.copy(alpha = 0.13f)),
+                    .background(tint.copy(alpha = badgeAlpha)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

@@ -191,6 +191,7 @@ object StringsEn : DsmgrStrings {
     override val dlResume = "Resume"
 
     override val storageTitle = "Storage Manager"
+    override val storageEmpty = "No storage data available"
     override val storageSubtitle = "Volumes, Storage Pools & Disk S.M.A.R.T. Health"
     override val storageLoadFailed: (String) -> String = { "Failed to load storage info: $it" }
     override val storageVolumes: (Int) -> String = { "Volumes ($it)" }
@@ -235,7 +236,7 @@ object StringsEn : DsmgrStrings {
 
     override val cpTitle = "Control Panel"
     override val cpTabTasks = "Tasks"
-    override val cpTabShares = "Shared Folders"
+    override val cpTabShares = "Shares"
     override val cpTabUsers = "Users"
     override val cpTabSsh = "SSH"
     override val cpLoadTasksFailed: (String) -> String = { "Failed to load tasks: $it" }

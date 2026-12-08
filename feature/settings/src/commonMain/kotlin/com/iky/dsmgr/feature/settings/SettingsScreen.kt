@@ -241,6 +241,7 @@ fun SettingsScreen(
                             Text(
                                 text = if (isDefaultNode) s.authUnsetDefault else s.authSetDefault,
                                 style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
                             )
                             Switch(
                                 checked = isDefaultNode,
