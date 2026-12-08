@@ -246,6 +246,7 @@ object StringsZhHans : DsmgrStrings {
     override val cpEmptyShares = "暂无共享文件夹"
     override val cpEmptyUsers = "暂无用户"
     override val cpTaskMeta: (owner: String, next: String) -> String = { o, n -> "所有者：$o · 下次执行：$n" }
+    override val cpTaskAction: (String) -> String = { "操作：$it" }
     override val cpTaskToggled: (enabled: Boolean, name: String) -> String = { e, n -> "已${if (e) "启用" else "停用"}任务「$n」" }
     override val cpTaskRunTriggered: (String) -> String = { "已触发运行「$it」" }
     override val cpTaskRunNow = "立即运行"

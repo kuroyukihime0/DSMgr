@@ -246,6 +246,7 @@ object StringsZhHant : DsmgrStrings {
     override val cpEmptyShares = "尚無共用資料夾"
     override val cpEmptyUsers = "尚無使用者"
     override val cpTaskMeta: (owner: String, next: String) -> String = { o, n -> "擁有者：$o · 下次執行：$n" }
+    override val cpTaskAction: (String) -> String = { "操作：$it" }
     override val cpTaskToggled: (enabled: Boolean, name: String) -> String = { e, n -> "已${if (e) "啟用" else "停用"}任務「$n」" }
     override val cpTaskRunTriggered: (String) -> String = { "已觸發執行「$it」" }
     override val cpTaskRunNow = "立即執行"

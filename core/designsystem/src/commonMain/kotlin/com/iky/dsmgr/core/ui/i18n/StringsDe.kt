@@ -246,6 +246,7 @@ object StringsDe : DsmgrStrings {
     override val cpEmptyShares = "Keine freigegebenen Ordner"
     override val cpEmptyUsers = "Keine Benutzer gefunden"
     override val cpTaskMeta: (owner: String, next: String) -> String = { o, n -> "Eigentümer: $o · Nächste Ausführung: $n" }
+    override val cpTaskAction: (String) -> String = { "Aktion: $it" }
     override val cpTaskToggled: (enabled: Boolean, name: String) -> String = { e, n -> "Aufgabe \"$n\" ${if (e) "aktiviert" else "deaktiviert"}" }
     override val cpTaskRunTriggered: (String) -> String = { "Ausführung gestartet: \"$it\"" }
     override val cpTaskRunNow = "Jetzt ausführen"
