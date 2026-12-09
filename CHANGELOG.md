@@ -4,6 +4,17 @@
 
 ---
 
+## [v1.7.3] - 2026-12-09
+
+### 稳定性加固与相册细节修复
+- **全站 `BindPagerTabSync` 极端时序竞态消除**：引入 `PagerSyncTracker` 同步标记外部点击目标与来自 Pager 的回写来源，彻底消除惯性停稳瞬间点击 Tab 被弹回旧页、以及打断跨页动画继续拖拽时被反向抢占手势的问题；同步补齐 `LaunchedEffect(pagerState, selectedPage)` 与 `selectedPage >= 0` 保护。
+- **相册交互与状态一致性打磨**：
+  - **右侧时间轴滑块加固**：`TimelineEdgeScrubber` 改为 `.pointerInput(Unit)` + `try/finally` 复位 `isDragging`，避免拖动中容器高度变化导致气泡常驻；空闲态移除 26dp 单击拦截，解决 7–9 列高密度模式下最右列照片点击被误吞问题；
+  - **保留个人/共享空间各自滚动位置**：切回已缓存空间时不再强制滚回顶部，未命中缓存时在加载前调用非挂起 `requestScrollToItem(0)`，避免网络返回后打断用户滚动；
+  - **批量删除防串台与空态可下拉刷新**：批量删除期间禁止切换 Tab 并通过 `reloadSeq` 校验结果落盘；相册 3 处空态统一接入 `DsmgrEmptyState` 支持下拉刷新。
+
+---
+
 ## [v1.7.2] - 2026-12-08
 
 ### 问题修复

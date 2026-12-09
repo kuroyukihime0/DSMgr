@@ -96,6 +96,7 @@ import com.iky.dsmgr.core.model.PhotoTimelineMonth
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
+import com.iky.dsmgr.core.ui.components.DsmgrEmptyState
 import com.iky.dsmgr.core.ui.components.DsmgrPageShell
 import com.iky.dsmgr.core.ui.components.DsmgrPullToRefreshBox
 import com.iky.dsmgr.core.ui.components.DsmgrSearchField
@@ -299,6 +300,8 @@ fun PhotosScreen(
         serverSearchResults = null
         activeTimelineEndTime = null
         activeTimelineLabel = null
+        viewingItemIndex = null
+        viewerFeedback = null
     }
 
     // Dedicated LazyGridState per PhotosTab so a LazyGridState is never transferred
@@ -841,10 +844,12 @@ fun PhotosScreen(
                     nextOffset = cachedItems.size
                     hasMore = computeHasMore(dedupedItems.size, cachedItems.size, PAGE_SIZE, cachedTotal)
                     errorText = null
-                    allPhotosGridState.scrollToItem(0)
+                    if (activeTab == PhotosTab.ALBUMS) {
+                        allPhotosGridState.requestScrollToItem(0)
+                    }
                 } else {
+                    allPhotosGridState.requestScrollToItem(0)
                     loadInitial(clearExisting = true)
-                    allPhotosGridState.scrollToItem(0)
                 }
             }
         }
@@ -915,6 +920,7 @@ fun PhotosScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             fun switchTab(tab: PhotosTab) {
+                if (isBatchBusy) return
                 if (activeTabName != tab.name) {
                     activeTabName = tab.name
                     if (tab != PhotosTab.ALBUMS) {
@@ -950,7 +956,7 @@ fun PhotosScreen(
             val displayTab = PhotosTab.entries.getOrElse(photosPagerState.currentPage) { activeTab }
 
             val photosActionButtons: @Composable () -> Unit = {
-                if (displayTab != PhotosTab.ALBUMS) {
+                if (activeTab != PhotosTab.ALBUMS) {
                     val inFolders = viewMode == PhotosViewMode.FOLDERS
                     Surface(
                         onClick = toggleViewMode,
@@ -1327,12 +1333,7 @@ fun PhotosScreen(
 
                     activeTab == PhotosTab.ALBUMS && selectedSystemAlbum != null && selectedSystemAlbum!!.isCategoryList && selectedCategory == null -> {
                         if (categories.isEmpty()) {
-                            Text(
-                                text = s.photosEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.photosEmpty)
                         } else {
                             AutoLoadMoreEffect(
                                 gridState = categoriesGridState,
@@ -1385,19 +1386,9 @@ fun PhotosScreen(
                         if (isServerSearchInFolders && isSearchingServer) {
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                         } else if (isServerSearchInFolders && displayedItems.isEmpty()) {
-                            Text(
-                                text = s.filesNoMatch,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = s.filesNoMatch)
                         } else if (!isServerSearchInFolders && folders.isEmpty() && items.isEmpty()) {
-                            Text(
-                                text = if (currentFolder == null) s.photosFoldersEmpty else s.photosEmpty,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
+                            DsmgrEmptyState(text = if (currentFolder == null) s.photosFoldersEmpty else s.photosEmpty)
                         } else {
                             AutoLoadMoreEffect(
                                 gridState = foldersGridState,
@@ -1480,11 +1471,8 @@ fun PhotosScreen(
                     }
 
                     items.isEmpty() || displayedItems.isEmpty() -> {
-                        Text(
+                        DsmgrEmptyState(
                             text = if (searchQuery.isNotBlank() && (items.isNotEmpty() || serverSearchEnabled)) s.filesNoMatch else s.photosEmpty,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
                         )
                     }
 
@@ -2078,6 +2066,9 @@ fun PhotosScreen(
                     enabled = !isBatchBusy && targets.isNotEmpty(),
                     onClick = {
                         showBatchDeleteConfirm = false
+                        val batchSeq = reloadSeq
+                        val batchTab = activeTab
+                        val batchViewMode = viewMode
                         scope.launch {
                             isBatchBusy = true
                             try {
@@ -2096,35 +2087,37 @@ fun PhotosScreen(
                                     }
                                 }
                                 if (deletedKeys.isNotEmpty()) {
-                                    val updated = items.filterNot { "${it.space}_${it.id}" in deletedKeys }
-                                    val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
-                                    items = updated
-                                    serverSearchResults = serverSearchResults?.filterNot { "${it.space}_${it.id}" in deletedKeys }
-                                    nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
-                                    totalItemCount = totalItemCount?.let { (it - deletedKeys.size).coerceAtLeast(0) }
-                                    if (activeTab != PhotosTab.ALBUMS && viewMode == PhotosViewMode.ALL) {
-                                        val space = if (activeTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
-                                        scope.launch {
-                                            when (val tl = photosRepository.listTimelineMonths(space, forceRefresh = true)) {
-                                                is DsmResult.Success -> timelineMonths = tl.data
-                                                is DsmResult.Failure -> Unit
+                                    if (batchSeq == reloadSeq) {
+                                        val updated = items.filterNot { "${it.space}_${it.id}" in deletedKeys }
+                                        val removedFromItems = (items.size - updated.size).coerceAtLeast(0)
+                                        items = updated
+                                        serverSearchResults = serverSearchResults?.filterNot { "${it.space}_${it.id}" in deletedKeys }
+                                        nextOffset = (nextOffset - removedFromItems).coerceAtLeast(0)
+                                        totalItemCount = totalItemCount?.let { (it - deletedKeys.size).coerceAtLeast(0) }
+                                        if (batchTab != PhotosTab.ALBUMS && batchViewMode == PhotosViewMode.ALL) {
+                                            val space = if (batchTab == PhotosTab.SHARED) PhotoSpace.SHARED else PhotoSpace.PERSONAL
+                                            scope.launch {
+                                                when (val tl = photosRepository.listTimelineMonths(space, forceRefresh = true)) {
+                                                    is DsmResult.Success -> if (batchSeq == reloadSeq) timelineMonths = tl.data
+                                                    is DsmResult.Failure -> Unit
+                                                }
                                             }
                                         }
-                                    }
-                                    selectedCategory?.let { activeCat ->
-                                        val updatedCount = (activeCat.itemCount - deletedKeys.size).coerceAtLeast(0)
-                                        val updatedMemberIds = activeCat.memberItemIds.filterNot { it in deletedIds }
-                                        if (activeCat.kind == PhotoSystemAlbumKind.SIMILAR && updatedCount == 0 && updated.isEmpty()) {
-                                            categories = categories.filterNot { it.id == activeCat.id && it.kind == activeCat.kind }
-                                            totalCategoryCount = totalCategoryCount?.let { (it - 1).coerceAtLeast(0) }
-                                        } else {
-                                            val updatedCat = activeCat.copy(
-                                                itemCount = updatedCount,
-                                                memberItemIds = updatedMemberIds,
-                                            )
-                                            selectedCategory = updatedCat
-                                            categories = categories.map {
-                                                if (it.id == activeCat.id && it.kind == activeCat.kind) updatedCat else it
+                                        selectedCategory?.let { activeCat ->
+                                            val updatedCount = (activeCat.itemCount - deletedKeys.size).coerceAtLeast(0)
+                                            val updatedMemberIds = activeCat.memberItemIds.filterNot { it in deletedIds }
+                                            if (activeCat.kind == PhotoSystemAlbumKind.SIMILAR && updatedCount == 0 && updated.isEmpty()) {
+                                                categories = categories.filterNot { it.id == activeCat.id && it.kind == activeCat.kind }
+                                                totalCategoryCount = totalCategoryCount?.let { (it - 1).coerceAtLeast(0) }
+                                            } else {
+                                                val updatedCat = activeCat.copy(
+                                                    itemCount = updatedCount,
+                                                    memberItemIds = updatedMemberIds,
+                                                )
+                                                selectedCategory = updatedCat
+                                                categories = categories.map {
+                                                    if (it.id == activeCat.id && it.kind == activeCat.kind) updatedCat else it
+                                                }
                                             }
                                         }
                                     }
@@ -3070,6 +3063,8 @@ private fun TimelineEdgeScrubber(
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val usableHeightPx = (trackHeightPx.toFloat() - thumbHeightPx).coerceAtLeast(1f)
     val thumbOffsetY = (effectiveFraction * usableHeightPx).roundToInt()
+    val latestThumbHeightPx by rememberUpdatedState(thumbHeightPx)
+    val latestUsableHeightPx by rememberUpdatedState(usableHeightPx)
 
     Box(
         modifier = modifier
@@ -3079,40 +3074,51 @@ private fun TimelineEdgeScrubber(
             .onSizeChanged { trackHeightPx = it.height },
         contentAlignment = Alignment.TopEnd,
     ) {
-        // Right-edge invisible touch rail (26dp wide) for drag & tap scrubbing
+        // Right-edge touch rail: drag is always available; tap-to-jump is only active while
+        // the scrubber is visible so idle 7-9 column right-edge thumbnails stay freely clickable.
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(26.dp)
-                .pointerInput(trackHeightPx) {
-                    detectTapGestures { offset ->
-                        val frac = ((offset.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
-                        dragFraction = frac
-                        visible = true
-                        val idx = (frac * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
-                        latestOnCommit(idx)
+                .then(
+                    if (visible || isDragging) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val frac = ((offset.y - latestThumbHeightPx / 2f) / latestUsableHeightPx).coerceIn(0f, 1f)
+                                dragFraction = frac
+                                visible = true
+                                val idx = (frac * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
+                                latestOnCommit(idx)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .pointerInput(Unit) {
+                    try {
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                isDragging = true
+                                dragFraction = ((offset.y - latestThumbHeightPx / 2f) / latestUsableHeightPx).coerceIn(0f, 1f)
+                            },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                dragFraction = ((change.position.y - latestThumbHeightPx / 2f) / latestUsableHeightPx).coerceIn(0f, 1f)
+                            },
+                            onDragEnd = {
+                                val idx = (dragFraction * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
+                                isDragging = false
+                                latestOnCommit(idx)
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                            },
+                        )
+                    } finally {
+                        isDragging = false
                     }
-                }
-                .pointerInput(trackHeightPx) {
-                    detectVerticalDragGestures(
-                        onDragStart = { offset ->
-                            isDragging = true
-                            dragFraction = ((offset.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
-                        },
-                        onVerticalDrag = { change, _ ->
-                            change.consume()
-                            dragFraction = ((change.position.y - thumbHeightPx / 2f) / usableHeightPx).coerceIn(0f, 1f)
-                        },
-                        onDragEnd = {
-                            val idx = (dragFraction * (latestLabels.size - 1)).roundToInt().coerceIn(0, latestLabels.lastIndex)
-                            isDragging = false
-                            latestOnCommit(idx)
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                        },
-                    )
                 },
         )
 
