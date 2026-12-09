@@ -824,11 +824,18 @@ private data class PagerSyncSnapshot(
     val programmaticTarget: Int?,
 )
 
+private class PagerSyncTracker(initialPage: Int) {
+    var lastObservedSelectedPage: Int = initialPage
+    var lastSyncedFromPagerPage: Int? = null
+    var pendingExternalTarget: Int? = null
+}
+
 /**
  * Bidirectional sync between a [PagerState] and a selected tab index:
  * - Syncs immediately on `currentPage` during user swipes (no `settledPage` lag);
  * - Ignores intermediate pages during multi-tab programmatic animations (`0 -> 2`);
- * - Re-syncs state if a user's finger interrupts an in-flight programmatic animation;
+ * - Re-syncs state if a user's finger interrupts an in-flight programmatic animation
+ *   without fighting an active drag;
  * - Reconciles `settledPage` whenever the pager comes to rest (`!isScrollInProgress`) so
  *   rapid back-and-forth swipes or pre-recomposition oscillations can never leave the
  *   selected tab permanently out of sync with the visible page.
@@ -841,7 +848,22 @@ fun BindPagerTabSync(
 ) {
     val latestSelectedPage by rememberUpdatedState(selectedPage)
     val latestOnPageSelected by rememberUpdatedState(onPageSelected)
-    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+    var programmaticTargetPage by remember(pagerState) { mutableStateOf<Int?>(null) }
+    val tracker = remember(pagerState) { PagerSyncTracker(selectedPage) }
+
+    // Synchronously mark external tab selections during composition so a concurrent
+    // settle emission before LaunchedEffect(pagerState, selectedPage) starts cannot
+    // bounce the newly tapped tab back to the old settledPage.
+    if (selectedPage != tracker.lastObservedSelectedPage) {
+        val isFromPager = tracker.lastSyncedFromPagerPage == selectedPage
+        tracker.lastObservedSelectedPage = selectedPage
+        tracker.lastSyncedFromPagerPage = null
+        if (!isFromPager && selectedPage >= 0 && selectedPage != pagerState.currentPage) {
+            tracker.pendingExternalTarget = selectedPage
+        } else if (isFromPager) {
+            tracker.pendingExternalTarget = null
+        }
+    }
 
     LaunchedEffect(pagerState) {
         var lastDispatchedPage = latestSelectedPage
@@ -853,11 +875,13 @@ fun BindPagerTabSync(
                 programmaticTarget = programmaticTargetPage,
             )
         }.collect { snap ->
-            val target = snap.programmaticTarget
+            if (latestSelectedPage < 0) return@collect
+            val target = snap.programmaticTarget ?: tracker.pendingExternalTarget
             if (target != null) {
                 if (snap.currentPage == target) {
                     lastDispatchedPage = snap.currentPage
                     if (snap.currentPage != latestSelectedPage) {
+                        tracker.lastSyncedFromPagerPage = snap.currentPage
                         latestOnPageSelected(snap.currentPage)
                     }
                 }
@@ -868,32 +892,50 @@ fun BindPagerTabSync(
                 // latestSelectedPage hasn't recomposed yet (prevents 0 -> 1 -> 0 drop).
                 if (snap.currentPage != lastDispatchedPage || snap.currentPage != latestSelectedPage) {
                     lastDispatchedPage = snap.currentPage
+                    tracker.lastSyncedFromPagerPage = snap.currentPage
                     latestOnPageSelected(snap.currentPage)
                 }
             } else {
                 // At rest, always reconcile against settledPage so pager & tab can never stay desynced.
                 if (snap.settledPage != latestSelectedPage || snap.settledPage != lastDispatchedPage) {
                     lastDispatchedPage = snap.settledPage
+                    tracker.lastSyncedFromPagerPage = snap.settledPage
                     latestOnPageSelected(snap.settledPage)
                 }
             }
         }
     }
 
-    LaunchedEffect(selectedPage) {
-        if (selectedPage < 0) return@LaunchedEffect
+    LaunchedEffect(pagerState, selectedPage) {
+        if (selectedPage < 0) {
+            tracker.pendingExternalTarget = null
+            return@LaunchedEffect
+        }
+        val isExternalSelection = tracker.pendingExternalTarget == selectedPage
+        if (!isExternalSelection && pagerState.isScrollInProgress) {
+            // Selection came from an ongoing user drag or touch-interruption; never fight the finger.
+            return@LaunchedEffect
+        }
         val needsScroll = pagerState.currentPage != selectedPage ||
             (!pagerState.isScrollInProgress && pagerState.currentPageOffsetFraction != 0f)
-        if (!needsScroll) return@LaunchedEffect
+        if (!needsScroll) {
+            if (tracker.pendingExternalTarget == selectedPage) {
+                tracker.pendingExternalTarget = null
+            }
+            return@LaunchedEffect
+        }
         programmaticTargetPage = selectedPage
+        tracker.pendingExternalTarget = null
         try {
             pagerState.animateScrollToPage(selectedPage)
         } catch (e: CancellationException) {
             if (currentCoroutineContext().isActive) {
                 // Interrupted by user touch (MutatorMutex), not by a newer selectedPage
                 programmaticTargetPage = null
+                tracker.pendingExternalTarget = null
                 val settled = pagerState.currentPage
                 if (settled != latestSelectedPage) {
+                    tracker.lastSyncedFromPagerPage = settled
                     latestOnPageSelected(settled)
                 }
             } else {
