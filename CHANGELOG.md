@@ -4,6 +4,14 @@
 
 ---
 
+## [v1.7.4] - 2026-12-14
+
+### 安装包瘦身与构建优化
+- **Android 正式版启用 R8 Full Mode 裁剪与资源压缩**：开启 `isMinifyEnabled = true`、`isShrinkResources = true` 并接入 `proguard-android-optimize.txt` 与精简应用侧规则 `composeApp/proguard-rules.pro`（复用各依赖库 Consumer Rules、保留可还原行号堆栈），Android Release APK 体积大幅缩减至约 **2.6 MB**，同时提升运行时性能。
+- **iOS 正式版启用符号剥离与死代码裁剪**：在 `iosApp/project.yml` Release 配置中显式开启 `DEAD_CODE_STRIPPING`、`DEPLOYMENT_POSTPROCESSING` 与 `STRIP_INSTALLED_PRODUCT`，进一步精简未签名 IPA 二进制体积。
+
+---
+
 ## [v1.7.3] - 2026-12-09
 
 ### 稳定性加固与相册细节修复
