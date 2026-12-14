@@ -39,6 +39,9 @@ targets:
             - "$(inherited)"
             - "$(SRCROOT)/../composeApp/build/bin/iosSimulatorArm64/debugFramework"
         Release:
+          DEAD_CODE_STRIPPING: YES
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
           FRAMEWORK_SEARCH_PATHS:
             - "$(inherited)"
             - "$(SRCROOT)/../composeApp/build/bin/iosArm64/releaseFramework"
