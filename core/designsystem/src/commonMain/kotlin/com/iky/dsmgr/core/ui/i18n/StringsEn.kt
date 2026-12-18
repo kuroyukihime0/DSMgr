@@ -128,7 +128,7 @@ object StringsEn : DsmgrStrings {
     override val filesFileNameLabel = "File name"
     override val filesContentLabel = "Content"
     override val filesUploadAction = "Upload"
-    override val filesInvalidNameHint = "Name cannot contain / \\ control chars or be . / .."
+    override val filesInvalidNameHint = "Name cannot contain / \\ \" control chars or be . / .."
     override val filesSharingDialogTitle: (Int) -> String = { "Shared Links ($it)" }
     override val filesNoSharingLinks = "No shared links"
     override val filesTransferDialogTitle: (Int) -> String = { "Transfer Queue ($it)" }

@@ -89,7 +89,7 @@ private class WriteTextFileTool(
         if (sizeBytes > MAX_WRITE_TEXT_BYTES) {
             return DsmToolResult.error("Text content exceeds 256 KB limit ($sizeBytes bytes).")
         }
-        val normalizedDir = destDir.trimEnd('/')
+        val normalizedDir = destDir.trim().trimEnd('/')
         val task = transferRepository.uploadTextFile(normalizedDir, filename, content)
         return if (task.status == TransferStatus.COMPLETED) {
             fileStationRepository.invalidateDirectory(normalizedDir)

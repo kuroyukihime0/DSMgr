@@ -1875,6 +1875,13 @@ private fun UploadTextFileDialog(
                     isError = fileName.isNotEmpty() && !isValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (fileName.isNotEmpty() && !isValid) {
+                    Text(
+                        s.filesInvalidNameHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
@@ -1901,7 +1908,7 @@ private fun UploadTextFileDialog(
 
 private fun isValidFileName(name: String): Boolean {
     if (name.isBlank() || name == "." || name == "..") return false
-    return !name.any { it == '/' || it == '\\' || it.code < 0x20 }
+    return !name.any { it == '/' || it == '\\' || it == '"' || it.code < 0x20 || it == '\u007F' }
 }
 
 private fun isTextPreviewable(name: String): Boolean {

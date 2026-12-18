@@ -128,7 +128,7 @@ object StringsZhHant : DsmgrStrings {
     override val filesFileNameLabel = "檔案名稱"
     override val filesContentLabel = "檔案內容"
     override val filesUploadAction = "上傳"
-    override val filesInvalidNameHint = "名稱不可包含 / \\ 控制字元，也不可為 . 或 .."
+    override val filesInvalidNameHint = "名稱不可包含 / \\ \" 控制字元，也不可為 . 或 .."
     override val filesSharingDialogTitle: (Int) -> String = { "共用連結管理 ($it)" }
     override val filesNoSharingLinks = "尚無共用連結"
     override val filesTransferDialogTitle: (Int) -> String = { "傳輸佇列 ($it)" }
