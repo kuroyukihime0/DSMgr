@@ -13,6 +13,7 @@ import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.AiProviderConfig
+import com.iky.dsmgr.core.model.QueuedAgentPrompt
 import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.network.DsmJson
 import com.iky.dsmgr.core.network.createPlatformHttpClient
@@ -65,8 +66,16 @@ interface DsmAgentService {
     val activeSessionId: StateFlow<String?>
     val contextUsage: StateFlow<AgentContextUsage>
     val sessionStats: StateFlow<AgentSessionStats>
+    val queuedPrompts: StateFlow<List<QueuedAgentPrompt>>
+        get() = EmptyQueuedPromptsFlow
 
     fun sendMessage(userPrompt: String)
+    fun enqueuePrompt(userPrompt: String) {}
+    fun updateQueuedPrompt(id: String, newText: String) {}
+    fun removeQueuedPrompt(id: String) {}
+    fun clearQueuedPrompts() {}
+    fun setEditingQueuedPrompt(id: String?) {}
+    fun sendQueuedPromptNow(id: String) {}
     fun retryLastTurn()
     fun continueInterruptedTurn()
     fun approveToolCall(callId: String, approved: Boolean)
@@ -79,6 +88,8 @@ interface DsmAgentService {
     suspend fun searchSessions(query: String): List<AgentSessionSummary>
     suspend fun testConnection(config: AiProviderConfig): Result<String>
 }
+
+private val EmptyQueuedPromptsFlow: StateFlow<List<QueuedAgentPrompt>> = MutableStateFlow(emptyList())
 
 class DefaultDsmAgentService internal constructor(
     private val authRepository: AuthRepository,
@@ -141,12 +152,29 @@ class DefaultDsmAgentService internal constructor(
     private val _sessionStats = MutableStateFlow(AgentSessionStats())
     override val sessionStats: StateFlow<AgentSessionStats> = _sessionStats.asStateFlow()
 
+    private data class QueueState(
+        val items: List<QueuedAgentPrompt> = emptyList(),
+        val editingId: String? = null,
+        val resumeDrainEpoch: Long? = null,
+        val autoDrainPaused: Boolean = false,
+    )
+
+    private val queueState = MutableStateFlow(QueueState())
+    private val _queuedPrompts = MutableStateFlow<List<QueuedAgentPrompt>>(emptyList())
+    override val queuedPrompts: StateFlow<List<QueuedAgentPrompt>> = _queuedPrompts.asStateFlow()
+
     // Lock-free atomic counters (CAS via MutableStateFlow.updateAndGet)
     private val epochCounter = MutableStateFlow(0L)
     private val idCounter = MutableStateFlow(0L)
 
     @Volatile
     private var activeJob: Job? = null
+
+    private inline fun updateQueueState(transform: (QueueState) -> QueueState): QueueState {
+        val next = queueState.updateAndGet(transform)
+        _queuedPrompts.value = next.items
+        return next
+    }
 
     init {
         serviceScope.launch {
@@ -187,6 +215,7 @@ class DefaultDsmAgentService internal constructor(
         jobToCancel?.cancel()
         _isStreaming.value = false
         _isBusy.value = false
+        updateQueueState { QueueState() }
         return nextEpoch
     }
 
@@ -214,14 +243,226 @@ class DefaultDsmAgentService internal constructor(
     override fun sendMessage(userPrompt: String) {
         val clean = userPrompt.trim()
         if (clean.isEmpty()) return
-        if (!_isBusy.compareAndSet(expect = false, update = true)) return
+        startTurnWithPrompt(
+            clean = clean,
+            enqueueOnBusy = true,
+            reinsertFrontOnBusy = null,
+            expectedEpoch = null,
+            clearAutoDrainPause = false,
+        )
+    }
 
-        val config = preferencesRepository.aiConfig.value
+    override fun enqueuePrompt(userPrompt: String) {
+        val clean = userPrompt.trim()
+        if (clean.isEmpty()) return
+        val qs = queueState.value
+        if (!_isBusy.value && qs.items.isEmpty() && qs.editingId == null) {
+            startTurnWithPrompt(
+                clean = clean,
+                enqueueOnBusy = true,
+                reinsertFrontOnBusy = null,
+                expectedEpoch = null,
+                clearAutoDrainPause = true,
+            )
+            return
+        }
+        val epoch = epochCounter.value
+        val item = QueuedAgentPrompt(
+            id = nextId("q"),
+            text = clean,
+            createdAtEpochMs = currentEpochMillis(),
+        )
+        val after = updateQueueState { s -> s.copy(items = s.items + item) }
+        // Close TOCTOU window if the active turn finished just as we appended.
+        if (!_isBusy.value && !after.autoDrainPaused) {
+            tryDrainNextQueuedPrompt(epoch)
+        }
+    }
+
+    override fun updateQueuedPrompt(id: String, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) {
+            removeQueuedPrompt(id)
+            return
+        }
+        val epoch = epochCounter.value
+        var shouldTryDrain = false
+        updateQueueState { s ->
+            shouldTryDrain = false
+            val updatedItems = s.items.map { if (it.id == id) it.copy(text = clean) else it }
+            val nextEditing = if (s.editingId == id) null else s.editingId
+            val head = updatedItems.firstOrNull()
+            if (s.resumeDrainEpoch == epoch && !s.autoDrainPaused && head != null && head.id != nextEditing) {
+                shouldTryDrain = true
+                s.copy(items = updatedItems, editingId = nextEditing, resumeDrainEpoch = null)
+            } else {
+                s.copy(items = updatedItems, editingId = nextEditing)
+            }
+        }
+        if (shouldTryDrain && !_isBusy.value) {
+            tryDrainNextQueuedPrompt(epoch)
+        }
+    }
+
+    override fun removeQueuedPrompt(id: String) {
+        val epoch = epochCounter.value
+        var shouldTryDrain = false
+        updateQueueState { s ->
+            shouldTryDrain = false
+            val updatedItems = s.items.filterNot { it.id == id }
+            val nextEditing = if (s.editingId == id) null else s.editingId
+            val head = updatedItems.firstOrNull()
+            if (s.resumeDrainEpoch == epoch && !s.autoDrainPaused && head != null && head.id != nextEditing) {
+                shouldTryDrain = true
+                s.copy(items = updatedItems, editingId = nextEditing, resumeDrainEpoch = null)
+            } else {
+                s.copy(
+                    items = updatedItems,
+                    editingId = nextEditing,
+                    resumeDrainEpoch = if (updatedItems.isEmpty()) null else s.resumeDrainEpoch,
+                )
+            }
+        }
+        if (shouldTryDrain && !_isBusy.value) {
+            tryDrainNextQueuedPrompt(epoch)
+        }
+    }
+
+    override fun clearQueuedPrompts() {
+        updateQueueState { s ->
+            s.copy(
+                items = emptyList(),
+                editingId = null,
+                resumeDrainEpoch = null,
+                autoDrainPaused = false,
+            )
+        }
+    }
+
+    override fun setEditingQueuedPrompt(id: String?) {
+        val epoch = epochCounter.value
+        var shouldTryDrain = false
+        updateQueueState { s ->
+            shouldTryDrain = false
+            val head = s.items.firstOrNull()
+            if (s.resumeDrainEpoch == epoch && !s.autoDrainPaused && head != null && head.id != id) {
+                shouldTryDrain = true
+                s.copy(editingId = id, resumeDrainEpoch = null)
+            } else {
+                s.copy(editingId = id)
+            }
+        }
+        if (shouldTryDrain && !_isBusy.value) {
+            tryDrainNextQueuedPrompt(epoch)
+        }
+    }
+
+    override fun sendQueuedPromptNow(id: String) {
+        val epoch = epochCounter.value
+        var popped: QueuedAgentPrompt? = null
+        updateQueueState { s ->
+            popped = null
+            val found = s.items.firstOrNull { it.id == id }
+            if (found != null) {
+                popped = found
+                s.copy(
+                    items = s.items.filterNot { it.id == id },
+                    editingId = if (s.editingId == id) null else s.editingId,
+                    resumeDrainEpoch = null,
+                    autoDrainPaused = false,
+                )
+            } else {
+                s
+            }
+        }
+        val target = popped ?: return
+        startTurnWithPrompt(
+            clean = target.text,
+            enqueueOnBusy = false,
+            reinsertFrontOnBusy = target,
+            expectedEpoch = epoch,
+            clearAutoDrainPause = true,
+        )
+    }
+
+    private fun tryDrainNextQueuedPrompt(expectedEpoch: Long) {
+        if (epochCounter.value != expectedEpoch || _isBusy.value) return
+        var popped: QueuedAgentPrompt? = null
+        updateQueueState { s ->
+            popped = null
+            if (epochCounter.value != expectedEpoch || s.autoDrainPaused) {
+                s
+            } else {
+                val head = s.items.firstOrNull()
+                when {
+                    head == null -> s.copy(resumeDrainEpoch = null)
+                    head.id == s.editingId -> s.copy(resumeDrainEpoch = expectedEpoch)
+                    else -> {
+                        popped = head
+                        s.copy(items = s.items.drop(1), resumeDrainEpoch = null)
+                    }
+                }
+            }
+        }
+        val next = popped ?: return
+        startTurnWithPrompt(
+            clean = next.text,
+            enqueueOnBusy = false,
+            reinsertFrontOnBusy = next,
+            expectedEpoch = expectedEpoch,
+            clearAutoDrainPause = true,
+        )
+    }
+
+    private fun startTurnWithPrompt(
+        clean: String,
+        enqueueOnBusy: Boolean,
+        reinsertFrontOnBusy: QueuedAgentPrompt?,
+        expectedEpoch: Long?,
+        clearAutoDrainPause: Boolean,
+    ) {
+        if (expectedEpoch != null && epochCounter.value != expectedEpoch) return
+        if (!_isBusy.compareAndSet(expect = false, update = true)) {
+            if (reinsertFrontOnBusy != null) {
+                if (expectedEpoch == null || epochCounter.value == expectedEpoch) {
+                    updateQueueState { s ->
+                        if (expectedEpoch != null && epochCounter.value != expectedEpoch) s
+                        else s.copy(items = listOf(reinsertFrontOnBusy) + s.items)
+                    }
+                }
+            } else if (enqueueOnBusy) {
+                val epoch = epochCounter.value
+                val item = QueuedAgentPrompt(
+                    id = nextId("q"),
+                    text = clean,
+                    createdAtEpochMs = currentEpochMillis(),
+                )
+                val after = updateQueueState { s -> s.copy(items = s.items + item) }
+                if (!_isBusy.value && !after.autoDrainPaused) {
+                    tryDrainNextQueuedPrompt(epoch)
+                }
+            }
+            return
+        }
+
         val epochAtStart = epochCounter.value
+        if (expectedEpoch != null && epochAtStart != expectedEpoch) {
+            _isBusy.value = false
+            return
+        }
+
+        // Only clear autoDrainPaused if explicitly requested (e.g. queue-initiated turn) or no paused items remain.
+        // Preserves user's explicit Stop pause when they manually send an ad-hoc prompt while stopped items wait.
+        updateQueueState { s ->
+            val nextPaused = if (clearAutoDrainPause || s.items.isEmpty()) false else s.autoDrainPaused
+            s.copy(autoDrainPaused = nextPaused, resumeDrainEpoch = null)
+        }
+        val config = preferencesRepository.aiConfig.value
 
         val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job]
             var assistantMsgId: String? = null
+            var turnCompletedCleanly = false
             try {
                 val createdAssistantId = stateMutex.withLock {
                     if (epochCounter.value != epochAtStart) return@withLock null
@@ -252,7 +493,13 @@ class DefaultDsmAgentService internal constructor(
                     asstId
                 } ?: return@launch
 
-                runAgentLoop(config, clean, createdAssistantId, epochAtStart)
+                runAgentLoop(
+                    config = config,
+                    userPrompt = clean,
+                    assistantMsgId = createdAssistantId,
+                    epochAtStart = epochAtStart,
+                    onCompletedCleanly = { turnCompletedCleanly = true },
+                )
             } catch (t: Throwable) {
                 val asstId = assistantMsgId
                 if (asstId != null && epochCounter.value == epochAtStart) {
@@ -278,6 +525,7 @@ class DefaultDsmAgentService internal constructor(
                     }
                 }
             } finally {
+                var shouldDrainNext = false
                 withContext(NonCancellable) {
                     cancelAllPendingApprovals()
                     if (epochCounter.value == epochAtStart) {
@@ -292,8 +540,19 @@ class DefaultDsmAgentService internal constructor(
                     if (activeJob === selfJob) {
                         activeJob = null
                         _isStreaming.value = false
+                        val qs = if (!turnCompletedCleanly) {
+                            updateQueueState { it.copy(autoDrainPaused = true, resumeDrainEpoch = null) }
+                        } else {
+                            queueState.value
+                        }
                         _isBusy.value = false
+                        shouldDrainNext = turnCompletedCleanly &&
+                            epochCounter.value == epochAtStart &&
+                            !qs.autoDrainPaused
                     }
+                }
+                if (shouldDrainNext) {
+                    tryDrainNextQueuedPrompt(epochAtStart)
                 }
             }
         }
@@ -318,11 +577,16 @@ class DefaultDsmAgentService internal constructor(
         if (prompt.isEmpty()) return
         if (!_isBusy.compareAndSet(expect = false, update = true)) return
 
+        updateQueueState { s ->
+            val nextPaused = if (s.items.isEmpty()) false else s.autoDrainPaused
+            s.copy(autoDrainPaused = nextPaused, resumeDrainEpoch = null)
+        }
         val config = preferencesRepository.aiConfig.value
         val targetAsstId = lastAsst.id
 
         val launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job]
+            var turnCompletedCleanly = false
             try {
                 val ready = stateMutex.withLock {
                     if (epochCounter.value != epochAtStart) return@withLock false
@@ -352,7 +616,13 @@ class DefaultDsmAgentService internal constructor(
                 }
                 if (!ready) return@launch
 
-                runAgentLoop(config, prompt, targetAsstId, epochAtStart)
+                runAgentLoop(
+                    config = config,
+                    userPrompt = prompt,
+                    assistantMsgId = targetAsstId,
+                    epochAtStart = epochAtStart,
+                    onCompletedCleanly = { turnCompletedCleanly = true },
+                )
             } catch (t: Throwable) {
                 if (epochCounter.value == epochAtStart) {
                     val rt = runtimeStrings()
@@ -368,6 +638,7 @@ class DefaultDsmAgentService internal constructor(
                     }
                 }
             } finally {
+                var shouldDrainNext = false
                 withContext(NonCancellable) {
                     cancelAllPendingApprovals()
                     if (epochCounter.value == epochAtStart) {
@@ -382,8 +653,19 @@ class DefaultDsmAgentService internal constructor(
                     if (activeJob === selfJob) {
                         activeJob = null
                         _isStreaming.value = false
+                        val qs = if (!turnCompletedCleanly) {
+                            updateQueueState { it.copy(autoDrainPaused = true, resumeDrainEpoch = null) }
+                        } else {
+                            queueState.value
+                        }
                         _isBusy.value = false
+                        shouldDrainNext = turnCompletedCleanly &&
+                            epochCounter.value == epochAtStart &&
+                            !qs.autoDrainPaused
                     }
+                }
+                if (shouldDrainNext) {
+                    tryDrainNextQueuedPrompt(epochAtStart)
                 }
             }
         }
@@ -403,6 +685,7 @@ class DefaultDsmAgentService internal constructor(
     }
 
     override fun stop() {
+        updateQueueState { it.copy(autoDrainPaused = true, resumeDrainEpoch = null) }
         val jobToCancel = activeJob
         jobToCancel?.cancel()
         serviceScope.launch { cancelAllPendingApprovals() }
@@ -704,6 +987,7 @@ class DefaultDsmAgentService internal constructor(
         userPrompt: String,
         assistantMsgId: String,
         epochAtStart: Long,
+        onCompletedCleanly: () -> Unit = {},
     ) {
         val turnUserMessage = buildJsonObject {
             put("role", "user")
@@ -863,6 +1147,7 @@ class DefaultDsmAgentService internal constructor(
                     updateAssistantMessage(assistantMsgId) {
                         it.copy(text = contentText, isRunning = false, isInterrupted = false)
                     }
+                    onCompletedCleanly()
                     return
                 }
 
@@ -918,6 +1203,17 @@ class DefaultDsmAgentService internal constructor(
                             AgentToolCallStatus.PENDING_APPROVAL
                         }
                         val lang = preferencesRepository.language.value
+                        val isShellTool = tool.name == "exec_container_shell" || tool.name == "exec_host_shell"
+                        val shellCommand = if (isShellTool) {
+                            (argsObj["command"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
+                        val shellDescription = if (isShellTool) {
+                            (argsObj["description"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
                         val record = AgentToolCallRecord(
                             id = call.id,
                             toolName = tool.name,
@@ -926,6 +1222,8 @@ class DefaultDsmAgentService internal constructor(
                             argumentsPreview = tool.previewFor(argsObj),
                             risk = risk,
                             status = initialStatus,
+                            commandText = shellCommand,
+                            commandDescription = shellDescription,
                         )
                         if (epochCounter.value == epochAtStart) {
                             updateAssistantMessage(assistantMsgId) { msg ->
@@ -1437,7 +1735,7 @@ class DefaultDsmAgentService internal constructor(
             appendLine("- Always respond in the same language the user uses (default Simplified Chinese).")
             appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview & processes (list_system_processes), wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files (read/write text files, folders, rename/delete) & sharing links, Synology Photos (albums, system albums/categories, folders, photos/videos, EXIF details, view_photo to visually inspect a photo/video preview, delete), DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
             appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, control_container, update_compose_project, write_text_file, delete_file, delete_photo, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
-            appendLine("- Keep container shell commands strictly non-interactive and concise (avoid top/vi/tail -f).")
+            appendLine("- Keep container/host shell commands strictly non-interactive and concise (avoid top/vi/tail -f), and always provide a brief 1-sentence `description` (in the user's language) explaining what the command does when calling `exec_container_shell` or `exec_host_shell`.")
             appendLine("- Present findings clearly using concise Markdown (headings, bullet lists, tables, and fenced code blocks).")
         }
     }
@@ -1482,7 +1780,11 @@ class DefaultDsmAgentService internal constructor(
                 socketTimeoutMillis = 90_000L
             }
             contentType(ContentType.Application.Json)
-            header(HttpHeaders.Accept, "text/event-stream, application/json")
+            // Explicitly disable transparent gzip (OkHttp auto-injects `Accept-Encoding: gzip` otherwise,
+            // causing reverse proxies / gateways to gzip-buffer SSE chunks until `[DONE]`).
+            header(HttpHeaders.Accept, "text/event-stream, application/json;q=0.9, */*;q=0.1")
+            header(HttpHeaders.AcceptEncoding, "identity")
+            header(HttpHeaders.CacheControl, "no-cache")
             if (config.apiKey.isNotBlank()) {
                 header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
             }
@@ -1509,16 +1811,45 @@ class DefaultDsmAgentService internal constructor(
             }
 
             val respContentType = response.contentType()?.toString().orEmpty()
-            val isSse = respContentType.contains("text/event-stream", ignoreCase = true)
+            val declaredSse = respContentType.contains("text/event-stream", ignoreCase = true)
+            val channel = response.bodyAsChannel()
 
-            if (!isSse) {
-                // Non-streaming JSON fallback (also handles proxies returning SSE text under text/plain)
-                val raw = response.bodyAsText()
+            // Always sniff the first non-empty line incrementally:
+            // - Proxies returning SSE under `text/plain` / `application/octet-stream` still stream live;
+            // - Proxies returning raw JSON errors (`{"error":...}`) under `text/event-stream` are caught cleanly.
+            var prefetchedLine: String? = null
+            while (!channel.isClosedForRead) {
+                if (epochCounter.value != epochAtStart) {
+                    return@execute ChatCompletionOutcome()
+                }
+                val line = channel.readUTF8Line(MAX_SSE_LINE_CHARS) ?: break
+                val cleaned = line.trimStart('\uFEFF').trim()
+                if (cleaned.isNotEmpty()) {
+                    prefetchedLine = cleaned
+                    break
+                }
+            }
+            if (prefetchedLine == null) {
+                return@execute ChatCompletionOutcome(errorMessage = "Empty response from model")
+            }
+            val treatAsSse = !prefetchedLine.startsWith("{") && (declaredSse || looksLikeSseLine(prefetchedLine))
+
+            if (!treatAsSse) {
+                // Genuine non-streaming JSON response (read remaining lines from the same channel)
+                val rawBuf = StringBuilder(prefetchedLine!!)
+                while (!channel.isClosedForRead) {
+                    if (epochCounter.value != epochAtStart) {
+                        return@execute ChatCompletionOutcome()
+                    }
+                    val nextLine = channel.readUTF8Line(MAX_SSE_LINE_CHARS) ?: break
+                    rawBuf.append('\n').append(nextLine)
+                }
+                val raw = rawBuf.toString()
                 val elapsedMs = (currentEpochMillis() - requestStartMs).coerceAtLeast(50L)
-                if (raw.lineSequence().any { it.trimStart().startsWith("data:") }) {
+                if (raw.lineSequence().any { it.trimStart('\uFEFF').trimStart().startsWith("data:") }) {
                     val acc = OpenAiSseAccumulator()
                     raw.lineSequence().forEach { line ->
-                        val trimmed = line.trim()
+                        val trimmed = line.trimStart('\uFEFF').trim()
                         if (trimmed.startsWith("data:")) {
                             acc.acceptDataPayload(trimmed.removePrefix("data:").trim())
                         }
@@ -1531,6 +1862,9 @@ class DefaultDsmAgentService internal constructor(
                 }
                 val root = runCatching { DsmJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                     ?: return@execute ChatCompletionOutcome(errorMessage = "Invalid JSON response from model")
+                extractErrorMessage(root)?.let { errMsg ->
+                    return@execute ChatCompletionOutcome(errorMessage = errMsg)
+                }
                 val parsed = extractAssistantReply(root)
                     ?: return@execute ChatCompletionOutcome(errorMessage = "Empty choices in model response")
                 val (content, toolCalls, rawMsg) = parsed
@@ -1547,7 +1881,6 @@ class DefaultDsmAgentService internal constructor(
             }
 
             val accumulator = OpenAiSseAccumulator()
-            val channel = response.bodyAsChannel()
             var firstOutputEpochMs: Long? = null
             var lastUiEmitMs = 0L
             var lastSpeedEmitMs = 0L
@@ -1557,10 +1890,16 @@ class DefaultDsmAgentService internal constructor(
                 _isStreaming.value = true
             }
             try {
-                while (!channel.isClosedForRead) {
+                while (prefetchedLine != null || !channel.isClosedForRead) {
                     if (epochCounter.value != epochAtStart) break
-                    val line = channel.readUTF8Line(MAX_SSE_LINE_CHARS) ?: break
-                    val trimmed = line.trim()
+                    val line = if (prefetchedLine != null) {
+                        val first = prefetchedLine!!
+                        prefetchedLine = null
+                        first
+                    } else {
+                        channel.readUTF8Line(MAX_SSE_LINE_CHARS) ?: break
+                    }
+                    val trimmed = line.trimStart('\uFEFF').trim()
                     if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
                     if (!trimmed.startsWith("data:")) continue
                     val payload = trimmed.removePrefix("data:").trim()
@@ -1665,8 +2004,19 @@ class DefaultDsmAgentService internal constructor(
         return Triple(content, toolCalls, message)
     }
 
+    private fun looksLikeSseLine(trimmedLine: String): Boolean =
+        trimmedLine.startsWith("data:") ||
+            trimmedLine.startsWith("event:") ||
+            trimmedLine.startsWith(":") ||
+            trimmedLine.startsWith("id:") ||
+            trimmedLine.startsWith("retry:")
+
     private fun extractErrorMessage(raw: String): String? {
         val root = runCatching { DsmJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+        return extractErrorMessage(root)
+    }
+
+    private fun extractErrorMessage(root: JsonObject): String? {
         val err = root["error"] as? JsonObject ?: return null
         return (err["message"] as? JsonPrimitive)?.contentOrNull
     }

@@ -152,11 +152,8 @@ internal object AgentToolLocalizer {
                 val tag = args.str("tag").ifBlank { "latest" }
                 "${args.str("action").lowercase()} ${args.str("repository")}:$tag".trim()
             }
-            "exec_container_shell" -> {
-                val c = args.str("container_name")
-                val cmd = args.str("command").take(48)
-                if (c.isNotBlank() && cmd.isNotBlank()) "$c: $cmd" else c
-            }
+            "exec_container_shell" -> args.str("container_name")
+            "exec_host_shell" -> ""
             "list_files" -> args.str("path").ifBlank { "/" }
             "read_text_file", "delete_file" -> args.str("path")
             "write_text_file" -> "${args.str("dest_folder_path").trimEnd('/')}/${args.str("filename")}"
@@ -231,6 +228,7 @@ internal object AgentToolLocalizer {
         "list_docker_images" to "列出 Docker 映像檔",
         "manage_docker_image" to "拉取/刪除 Docker 映像檔",
         "exec_container_shell" to "容器內執行 Shell 指令",
+        "exec_host_shell" to "NAS 主機執行指令",
         "list_files" to "瀏覽 NAS 目錄",
         "read_text_file" to "讀取 NAS 文字檔",
         "write_text_file" to "寫入 NAS 文字檔",
@@ -276,6 +274,7 @@ internal object AgentToolLocalizer {
         "list_docker_images" to "List Docker Images",
         "manage_docker_image" to "Pull / Delete Docker Image",
         "exec_container_shell" to "Run Container Shell Command",
+        "exec_host_shell" to "Run NAS Host Command",
         "list_files" to "Browse NAS Directory",
         "read_text_file" to "Read NAS Text File",
         "write_text_file" to "Write NAS Text File",
@@ -321,6 +320,7 @@ internal object AgentToolLocalizer {
         "list_docker_images" to "Listar imágenes Docker",
         "manage_docker_image" to "Descargar / eliminar imagen Docker",
         "exec_container_shell" to "Ejecutar comando Shell en contenedor",
+        "exec_host_shell" to "Ejecutar comando en el host NAS",
         "list_files" to "Explorar directorio NAS",
         "read_text_file" to "Leer archivo de texto NAS",
         "write_text_file" to "Escribir archivo de texto NAS",
@@ -366,6 +366,7 @@ internal object AgentToolLocalizer {
         "list_docker_images" to "Docker-Images auflisten",
         "manage_docker_image" to "Docker-Image laden / löschen",
         "exec_container_shell" to "Shell-Befehl im Container ausführen",
+        "exec_host_shell" to "Befehl auf dem NAS-Host ausführen",
         "list_files" to "NAS-Verzeichnis durchsuchen",
         "read_text_file" to "NAS-Textdatei lesen",
         "write_text_file" to "NAS-Textdatei schreiben",

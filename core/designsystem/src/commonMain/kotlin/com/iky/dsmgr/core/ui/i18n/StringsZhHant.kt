@@ -444,8 +444,15 @@ object StringsZhHant : DsmgrStrings {
     override val agentClearConfirmBody = "確定要清空目前工作階段的所有聊天記錄與上下文嗎？此操作無法復原。"
     override val agentClearConfirmAction = "清空"
     override val agentInputPlaceholder = "輸入 NAS 維運需求，例如：檢查 nginx 日誌並排查錯誤..."
+    override val agentInputQueuePlaceholder = "輸入後續指令，目前任務完成後自動傳送..."
     override val agentStopDesc = "停止"
     override val agentSendDesc = "傳送"
+    override val agentQueueSendDesc = "加入待傳送佇列"
+    override val agentQueueHeader: (Int) -> String = { "待傳送佇列 ($it)" }
+    override val agentQueueClearAll = "清空"
+    override val agentQueueSendNowDesc = "立即傳送"
+    override val agentQueueEditDesc = "重新編輯"
+    override val agentQueueDeleteDesc = "刪除"
     override val agentWaitingApproval = "等待你的確認..."
     override val agentThinking = "正在思考與執行..."
     override val agentRiskDangerousTitle: (String) -> String = { "高風險操作審批 · $it" }

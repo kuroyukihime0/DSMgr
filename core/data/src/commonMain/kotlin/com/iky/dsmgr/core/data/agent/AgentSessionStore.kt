@@ -553,6 +553,8 @@ internal class AgentSessionStore(
             if (isNotEmpty()) append('\n')
             append(tc.toolName).append(' ').append(tc.displayTitle)
             if (tc.argumentsSummary.isNotBlank()) append(' ').append(tc.argumentsSummary)
+            tc.commandDescription?.takeIf { it.isNotBlank() }?.let { append(' ').append(it) }
+            tc.commandText?.takeIf { it.isNotBlank() }?.let { append(' ').append(it) }
         }
         msg.errorText?.takeIf { it.isNotBlank() }?.let {
             if (isNotEmpty()) append('\n')

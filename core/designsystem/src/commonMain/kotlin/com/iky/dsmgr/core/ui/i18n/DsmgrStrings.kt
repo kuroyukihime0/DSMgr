@@ -460,8 +460,15 @@ interface DsmgrStrings {
     val agentClearConfirmBody: String
     val agentClearConfirmAction: String
     val agentInputPlaceholder: String
+    val agentInputQueuePlaceholder: String
     val agentStopDesc: String
     val agentSendDesc: String
+    val agentQueueSendDesc: String
+    val agentQueueHeader: (Int) -> String
+    val agentQueueClearAll: String
+    val agentQueueSendNowDesc: String
+    val agentQueueEditDesc: String
+    val agentQueueDeleteDesc: String
     val agentWaitingApproval: String
     val agentThinking: String
     val agentRiskDangerousTitle: (String) -> String

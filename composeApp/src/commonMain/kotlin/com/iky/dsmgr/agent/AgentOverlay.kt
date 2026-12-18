@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
@@ -95,6 +99,7 @@ import com.iky.dsmgr.core.model.BuiltinAiProviderPresets
 import com.iky.dsmgr.core.model.DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.model.MAX_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.model.MIN_AGENT_CONTEXT_WINDOW_TOKENS
+import com.iky.dsmgr.core.model.QueuedAgentPrompt
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -122,24 +127,44 @@ internal fun AgentOverlayScreen(
     val activeSessionId by agentService.activeSessionId.collectAsState()
     val contextUsage by agentService.contextUsage.collectAsState()
     val sessionStats by agentService.sessionStats.collectAsState()
+    val queuedPrompts by agentService.queuedPrompts.collectAsState()
     val aiConfig by preferencesRepository.aiConfig.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
+    var editingQueuedId by remember { mutableStateOf<String?>(null) }
+    var editingQueuedDraft by remember { mutableStateOf("") }
     var showConfigDialog by remember { mutableStateOf(false) }
     var showSessionsDialog by remember { mutableStateOf(false) }
     var showStatsPopover by remember { mutableStateOf(false) }
+
+    LaunchedEffect(queuedPrompts) {
+        val activeEdit = editingQueuedId
+        if (activeEdit != null && queuedPrompts.none { it.id == activeEdit }) {
+            editingQueuedId = null
+            editingQueuedDraft = ""
+            agentService.setEditingQueuedPrompt(null)
+        }
+    }
+
+    DisposableEffect(agentService) {
+        onDispose {
+            agentService.setEditingQueuedPrompt(null)
+        }
+    }
 
     LaunchedEffect(initialPrompt) {
         val prompt = initialPrompt?.trim()
         if (!prompt.isNullOrEmpty()) {
             onInitialPromptConsumed()
-            if (aiConfig.isConfigured && !isBusy) {
-                agentService.sendMessage(prompt)
+            if (aiConfig.isConfigured) {
+                if (isBusy) {
+                    agentService.enqueuePrompt(prompt)
+                } else {
+                    agentService.sendMessage(prompt)
+                }
             } else {
                 inputText = prompt
-                if (!aiConfig.isConfigured) {
-                    showConfigDialog = true
-                }
+                showConfigDialog = true
             }
         }
     }
@@ -170,13 +195,17 @@ internal fun AgentOverlayScreen(
 
     fun submitInput() {
         val trimmed = inputText.trim()
-        if (trimmed.isEmpty() || isBusy) return
+        if (trimmed.isEmpty()) return
         if (!aiConfig.isConfigured) {
             showConfigDialog = true
             return
         }
         inputText = ""
-        agentService.sendMessage(trimmed)
+        if (isBusy) {
+            agentService.enqueuePrompt(trimmed)
+        } else {
+            agentService.sendMessage(trimmed)
+        }
     }
 
     Column(
@@ -522,6 +551,54 @@ internal fun AgentOverlayScreen(
                         )
                     }
                 }
+                if (queuedPrompts.isNotEmpty()) {
+                    AgentQueuedPromptsTray(
+                        queuedPrompts = queuedPrompts,
+                        isBusy = isBusy,
+                        editingId = editingQueuedId,
+                        editingDraft = editingQueuedDraft,
+                        onStartEdit = { item ->
+                            editingQueuedId = item.id
+                            editingQueuedDraft = item.text
+                            agentService.setEditingQueuedPrompt(item.id)
+                        },
+                        onDraftChange = { editingQueuedDraft = it },
+                        onConfirmEdit = { id ->
+                            val draft = editingQueuedDraft
+                            editingQueuedId = null
+                            editingQueuedDraft = ""
+                            agentService.updateQueuedPrompt(id, draft)
+                        },
+                        onCancelEdit = {
+                            editingQueuedId = null
+                            editingQueuedDraft = ""
+                            agentService.setEditingQueuedPrompt(null)
+                        },
+                        onRemove = { id ->
+                            if (editingQueuedId == id) {
+                                editingQueuedId = null
+                                editingQueuedDraft = ""
+                            }
+                            agentService.removeQueuedPrompt(id)
+                        },
+                        onSendNow = { id ->
+                            if (editingQueuedId == id) {
+                                editingQueuedId = null
+                                editingQueuedDraft = ""
+                            }
+                            if (!aiConfig.isConfigured) {
+                                showConfigDialog = true
+                            } else {
+                                agentService.sendQueuedPromptNow(id)
+                            }
+                        },
+                        onClearAll = {
+                            editingQueuedId = null
+                            editingQueuedDraft = ""
+                            agentService.clearQueuedPrompts()
+                        },
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -532,7 +609,13 @@ internal fun AgentOverlayScreen(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text(s.agentInputPlaceholder) },
+                    placeholder = {
+                        Text(
+                            text = if (isBusy) s.agentInputQueuePlaceholder else s.agentInputPlaceholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -541,7 +624,6 @@ internal fun AgentOverlayScreen(
                         .weight(1f)
                         .onPreviewKeyEvent { event ->
                             if (
-                                !isBusy &&
                                 event.type == KeyEventType.KeyDown &&
                                 !event.isShiftPressed &&
                                 (event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -555,11 +637,28 @@ internal fun AgentOverlayScreen(
                 )
 
                 if (isBusy) {
+                    if (inputText.isNotBlank()) {
+                        Surface(
+                            onClick = { submitInput() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(42.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = DsmgrIcons.ChevronRight,
+                                    contentDescription = s.agentQueueSendDesc,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         onClick = { agentService.stop() },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.size(46.dp),
+                        modifier = Modifier.size(if (inputText.isNotBlank()) 42.dp else 46.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -638,6 +737,225 @@ internal fun AgentOverlayScreen(
                 showSessionsDialog = false
             },
         )
+    }
+}
+
+@Composable
+private fun AgentQueuedPromptsTray(
+    queuedPrompts: List<QueuedAgentPrompt>,
+    isBusy: Boolean,
+    editingId: String?,
+    editingDraft: String,
+    onStartEdit: (QueuedAgentPrompt) -> Unit,
+    onDraftChange: (String) -> Unit,
+    onConfirmEdit: (String) -> Unit,
+    onCancelEdit: () -> Unit,
+    onRemove: (String) -> Unit,
+    onSendNow: (String) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val s = strings
+    val palette = dsmgrColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)),
+                )
+                Text(
+                    text = s.agentQueueHeader(queuedPrompts.size),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (queuedPrompts.size > 1) {
+                Text(
+                    text = s.agentQueueClearAll,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onClearAll() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 124.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            queuedPrompts.forEachIndexed { index, item ->
+                val isEditing = editingId == item.id
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        width = if (isEditing) 1.dp else 0.6.dp,
+                        color = if (isEditing) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else palette.cardBorder.copy(alpha = 0.8f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isEditing) {
+                        val editFocusRequester = remember(item.id) { FocusRequester() }
+                        LaunchedEffect(item.id) {
+                            runCatching { editFocusRequester.requestFocus() }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = editingDraft,
+                                onValueChange = onDraftChange,
+                                maxLines = 3,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                shape = RoundedCornerShape(8.dp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { onConfirmEdit(item.id) }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(editFocusRequester)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown) {
+                                            when {
+                                                !event.isShiftPressed && (event.key == Key.Enter || event.key == Key.NumPadEnter) -> {
+                                                    onConfirmEdit(item.id)
+                                                    true
+                                                }
+                                                event.key == Key.Escape -> {
+                                                    onCancelEdit()
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    },
+                            )
+                            IconButton(
+                                onClick = { onConfirmEdit(item.id) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = DsmgrIcons.CheckCircle,
+                                    contentDescription = s.commonSave,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onCancelEdit,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Close,
+                                    contentDescription = s.commonCancel,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                                modifier = Modifier.size(19.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onStartEdit(item) },
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (!isBusy) {
+                                    IconButton(
+                                        onClick = { onSendNow(item.id) },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = DsmgrIcons.Play,
+                                            contentDescription = s.agentQueueSendNowDesc,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onStartEdit(item) },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = DsmgrIcons.Edit,
+                                        contentDescription = s.agentQueueEditDesc,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemove(item.id) },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = DsmgrIcons.Close,
+                                        contentDescription = s.agentQueueDeleteDesc,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -787,6 +1105,22 @@ private fun AgentMessageItem(
     }
 }
 
+private fun extractShellCommandForDisplay(record: AgentToolCallRecord): String? {
+    record.commandText?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    if (record.toolName != "exec_container_shell" && record.toolName != "exec_host_shell") return null
+    val preview = record.argumentsPreview
+    if (preview.isBlank()) return null
+    val marker = "\n命令: "
+    val idx = preview.indexOf(marker)
+    if (idx >= 0) {
+        return preview.substring(idx + marker.length).trim().takeIf { it.isNotEmpty() }
+    }
+    if (preview.startsWith("命令: ")) {
+        return preview.removePrefix("命令: ").trim().takeIf { it.isNotEmpty() }
+    }
+    return null
+}
+
 @Composable
 private fun ToolCallItemCard(
     record: AgentToolCallRecord,
@@ -796,6 +1130,10 @@ private fun ToolCallItemCard(
     val s = strings
     val palette = dsmgrColors
     var expanded by remember(record.id) { mutableStateOf(false) }
+    val shellCommand = remember(record.commandText, record.argumentsPreview, record.toolName) {
+        extractShellCommandForDisplay(record)
+    }
+    val commandDescription = record.commandDescription?.trim()?.takeIf { it.isNotEmpty() }
 
     if (record.status == AgentToolCallStatus.PENDING_APPROVAL) {
         val isDangerous = record.risk == AgentToolRisk.DANGEROUS
@@ -830,6 +1168,13 @@ private fun ToolCallItemCard(
                     text = record.argumentsSummary,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (commandDescription != null) {
+                    Text(
+                        text = commandDescription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (record.argumentsPreview.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -883,7 +1228,6 @@ private fun ToolCallItemCard(
     }
 
     Surface(
-        onClick = { expanded = !expanded },
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.6.dp, palette.cardBorder),
@@ -896,6 +1240,11 @@ private fun ToolCallItemCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp),
             ) {
                 if (record.status == AgentToolCallStatus.RUNNING) {
                     CircularProgressIndicator(
@@ -924,6 +1273,76 @@ private fun ToolCallItemCard(
                 )
             }
 
+            if (commandDescription != null) {
+                Text(
+                    text = commandDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (expanded) 4 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (!expanded) {
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { expanded = true }
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                )
+            }
+
+            if (shellCommand != null) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                    border = BorderStroke(0.5.dp, palette.cardBorder.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .let { if (expanded) it.heightIn(max = 120.dp) else it.clickable { expanded = true } },
+                ) {
+                    val cmdColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+                    if (expanded) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            DisableSelection {
+                                Text(
+                                    text = "$",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = cmdColor.copy(alpha = 0.65f),
+                                )
+                            }
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = shellCommand,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = cmdColor,
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "$ $shellCommand",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = cmdColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+
             if (expanded) {
                 record.resultText?.takeIf { it.isNotBlank() }?.let { out ->
                     Surface(
@@ -933,16 +1352,18 @@ private fun ToolCallItemCard(
                             .fillMaxWidth()
                             .heightIn(max = 220.dp),
                     ) {
-                        Text(
-                            text = out,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = Color(0xFFE2E8F0),
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(8.dp),
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = out,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = Color(0xFFE2E8F0),
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                            )
+                        }
                     }
                 }
             }

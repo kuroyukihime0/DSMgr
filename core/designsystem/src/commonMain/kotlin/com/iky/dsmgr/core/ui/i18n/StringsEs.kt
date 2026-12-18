@@ -444,8 +444,15 @@ object StringsEs : DsmgrStrings {
     override val agentClearConfirmBody = "¿Seguro que deseas borrar todos los mensajes y el contexto de esta sesión?"
     override val agentClearConfirmAction = "Limpiar"
     override val agentInputPlaceholder = "Escribe tu consulta NAS, ej.: revisa los logs de nginx..."
+    override val agentInputQueuePlaceholder = "Añade un mensaje en cola para enviarlo al terminar..."
     override val agentStopDesc = "Detener"
     override val agentSendDesc = "Enviar"
+    override val agentQueueSendDesc = "Añadir a la cola"
+    override val agentQueueHeader: (Int) -> String = { "En cola ($it)" }
+    override val agentQueueClearAll = "Limpiar"
+    override val agentQueueSendNowDesc = "Enviar ahora"
+    override val agentQueueEditDesc = "Editar"
+    override val agentQueueDeleteDesc = "Eliminar"
     override val agentWaitingApproval = "Esperando tu aprobación..."
     override val agentThinking = "Analizando y ejecutando..."
     override val agentRiskDangerousTitle: (String) -> String = { "Aprobación de alto riesgo · $it" }

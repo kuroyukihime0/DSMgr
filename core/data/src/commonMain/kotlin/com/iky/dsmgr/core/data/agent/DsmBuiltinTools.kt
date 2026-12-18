@@ -622,6 +622,7 @@ private class ExecContainerShellTool(
         properties = mapOf(
             "container_name" to stringProp("Exact running container name"),
             "command" to stringProp("Shell command to execute (must be non-interactive, e.g. 'nginx -t', 'ls -la /app')"),
+            "description" to stringProp("Short 1-sentence human-readable summary of what this command does (in the user's language, e.g. '查看日志目录并检索 API 鉴权代码')"),
             "shell" to stringProp("Shell entrypoint (default '/bin/sh', e.g. '/bin/bash' or 'ash')"),
         ),
     )
@@ -662,6 +663,7 @@ private class ExecHostShellTool(
         required = listOf("command"),
         properties = mapOf(
             "command" to stringProp("Non-interactive host shell command (e.g. 'df -h', 'free -h', 'uname -a', 'uptime')"),
+            "description" to stringProp("Short 1-sentence human-readable summary of what this command does (in the user's language, e.g. '检查宿主机磁盘占用与内存使用情况')"),
         ),
     )
 
