@@ -389,6 +389,11 @@ class FileStationApi(
         bytes: ByteArray,
         overwrite: Boolean = true,
     ): DsmResult<Unit> {
+        val normalizedDir = normalizeDsmFolderPath(destFolderPath)
+            ?: return DsmResult.Failure(
+                DsmError.ServerError(-1, "Destination folder path must be inside a shared folder"),
+            )
+
         val endpoint = client.registry.resolve(CoreApiSpecs.FileStationUpload)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationUpload.apiName))
 
@@ -397,7 +402,7 @@ class FileStationApi(
                 endpoint = endpoint,
                 method = "upload",
                 fields = mapOf(
-                    "path" to destFolderPath,
+                    "path" to normalizedDir,
                     "create_parents" to "true",
                     "overwrite" to overwrite.toString(),
                 ),
@@ -650,4 +655,13 @@ class FileStationApi(
         if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "FileStation request failed: $apiName", t))
     }
+}
+
+fun normalizeDsmFolderPath(rawPath: String): String? {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return null
+    val segments = trimmed.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return null
+    if (segments.any { it.isBlank() || it == "." || it == ".." }) return null
+    return "/" + segments.joinToString("/")
 }

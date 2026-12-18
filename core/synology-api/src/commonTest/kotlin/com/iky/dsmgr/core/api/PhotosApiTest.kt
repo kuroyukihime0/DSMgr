@@ -13,6 +13,7 @@ import com.iky.dsmgr.core.model.PhotoSystemAlbumKind
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -37,6 +38,8 @@ class PhotosApiTest {
             "SYNO.Foto.Browse.Person" to ApiDescriptor("SYNO.Foto.Browse.Person", "entry.cgi", 1, 4),
             "SYNO.Foto.Browse.SimilarItem" to ApiDescriptor("SYNO.Foto.Browse.SimilarItem", "entry.cgi", 1, 4),
             "SYNO.Foto.Favorite" to ApiDescriptor("SYNO.Foto.Favorite", "entry.cgi", 1, 1),
+            "SYNO.Foto.Upload.Item" to ApiDescriptor("SYNO.Foto.Upload.Item", "entry.cgi", 1, 4),
+            "SYNO.FotoTeam.Upload.Item" to ApiDescriptor("SYNO.FotoTeam.Upload.Item", "entry.cgi", 1, 4),
         ),
     )
 
@@ -399,5 +402,101 @@ class PhotosApiTest {
         val favRes = api.listSystemAlbumItemsPage(PhotoSystemAlbumKind.FAVORITES)
         assertIs<DsmResult.Failure>(favRes)
         assertTrue(methodsCalled.none { it == "SYNO.Foto.Browse.Item:list" })
+    }
+
+    @Test
+    fun uploadPhotoSendsRfc7578MultipartForTimelineFolderAnd103Fallback() = runTest {
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10)
+        val captured = mutableListOf<HttpRequestData>()
+        var failUploadToFolderWith103 = false
+
+        val engine = MockEngine { request ->
+            captured += request
+            val method = request.url.parameters["method"]
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            if (failUploadToFolderWith103 && method == "upload_to_folder") {
+                respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
+            } else {
+                respond("""{"success": true, "data": {}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = PhotosApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        // 1. Personal timeline upload (no folderId -> method=upload)
+        assertIs<DsmResult.Success<Unit>>(
+            api.uploadPhoto(PhotoSpace.PERSONAL, "晚霞_01.jpg", jpegBytes, folderId = null),
+        )
+        assertEquals(1, captured.size)
+        assertValidMultipartRequest(
+            request = captured[0],
+            expectedApi = "SYNO.Foto.Upload.Item",
+            expectedVersion = 4,
+            expectedMethod = "upload",
+            expectedFields = listOf(
+                "name" to "晚霞_01.jpg",
+                "filename" to "晚霞_01.jpg",
+                "duplicate" to "rename",
+            ),
+            expectedFileName = "晚霞_01.jpg",
+            expectedFileBytes = jpegBytes,
+        )
+
+        // 2. Folder upload normal success (folderId=42 -> method=upload_to_folder)
+        captured.clear()
+        assertIs<DsmResult.Success<Unit>>(
+            api.uploadPhoto(PhotoSpace.PERSONAL, "trip.jpg", jpegBytes, folderId = 42L),
+        )
+        assertEquals(1, captured.size)
+        assertValidMultipartRequest(
+            request = captured[0],
+            expectedApi = "SYNO.Foto.Upload.Item",
+            expectedVersion = 4,
+            expectedMethod = "upload_to_folder",
+            expectedFields = listOf(
+                "name" to "trip.jpg",
+                "filename" to "trip.jpg",
+                "duplicate" to "rename",
+                "target_folder_id" to "42",
+            ),
+            expectedFileName = "trip.jpg",
+            expectedFileBytes = jpegBytes,
+        )
+
+        // 3. Folder upload 103 fallback (upload_to_folder -> 103 -> fallback to upload)
+        captured.clear()
+        failUploadToFolderWith103 = true
+        assertIs<DsmResult.Success<Unit>>(
+            api.uploadPhoto(PhotoSpace.SHARED, "team_photo.jpg", jpegBytes, folderId = 99L),
+        )
+        assertEquals(2, captured.size)
+        assertValidMultipartRequest(
+            request = captured[0],
+            expectedApi = "SYNO.FotoTeam.Upload.Item",
+            expectedVersion = 4,
+            expectedMethod = "upload_to_folder",
+            expectedFields = listOf(
+                "name" to "team_photo.jpg",
+                "filename" to "team_photo.jpg",
+                "duplicate" to "rename",
+                "target_folder_id" to "99",
+            ),
+            expectedFileName = "team_photo.jpg",
+            expectedFileBytes = jpegBytes,
+        )
+        assertValidMultipartRequest(
+            request = captured[1],
+            expectedApi = "SYNO.FotoTeam.Upload.Item",
+            expectedVersion = 4,
+            expectedMethod = "upload",
+            expectedFields = listOf(
+                "name" to "team_photo.jpg",
+                "filename" to "team_photo.jpg",
+                "duplicate" to "rename",
+                "target_folder_id" to "99",
+            ),
+            expectedFileName = "team_photo.jpg",
+            expectedFileBytes = jpegBytes,
+        )
     }
 }

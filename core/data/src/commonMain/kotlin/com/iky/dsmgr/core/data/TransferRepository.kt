@@ -1,6 +1,7 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.FileStationApi
+import com.iky.dsmgr.core.api.normalizeDsmFolderPath
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.TransferDirection
@@ -133,11 +134,12 @@ class DefaultTransferRepository(
     ): TransferTask {
         val startEpoch = sessionEpoch.value
         val taskId = nextTaskId("ul")
-        val normalizedDir = destFolderPath.trimEnd('/').ifEmpty { "" }
+        val normalizedDir = normalizeDsmFolderPath(destFolderPath)
+        val displayDir = normalizedDir.orEmpty()
         val initial = TransferTask(
             id = taskId,
             fileName = fileName,
-            remotePath = "$normalizedDir/$fileName",
+            remotePath = "$displayDir/$fileName",
             direction = TransferDirection.UPLOAD,
             status = TransferStatus.RUNNING,
             sizeBytes = bytes.size.toLong(),
@@ -151,7 +153,7 @@ class DefaultTransferRepository(
 
         return withContext(ioDispatcher) {
             try {
-                when (val res = FileStationApi(client).uploadBytes(destFolderPath, fileName, bytes)) {
+                when (val res = FileStationApi(client).uploadBytes(normalizedDir ?: destFolderPath, fileName, bytes)) {
                     is DsmResult.Success -> finishTask(initial.copy(status = TransferStatus.COMPLETED), startEpoch)
                     is DsmResult.Failure -> {
                         if (

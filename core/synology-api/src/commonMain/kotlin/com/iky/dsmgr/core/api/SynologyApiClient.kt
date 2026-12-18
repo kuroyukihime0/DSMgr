@@ -9,8 +9,6 @@ import com.iky.dsmgr.core.network.DsmJson
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
-import io.ktor.client.request.forms.MultiPartFormDataContent
-import io.ktor.client.request.forms.formData
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -23,14 +21,17 @@ import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
-import io.ktor.http.Headers
+import io.ktor.http.HeaderValueParam
 import io.ktor.http.HttpHeaders
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.http.parameters
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.readAvailable
 import kotlin.concurrent.Volatile
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.contentOrNull
@@ -353,6 +354,7 @@ class SynologyApiClient(
         httpClient.prepareGet("$normalizedBaseUrl/webapi/${endpoint.path}") {
             timeout {
                 requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 300_000L
             }
             parameter("api", endpoint.apiName)
             parameter("version", endpoint.version.toString())
@@ -474,37 +476,29 @@ class SynologyApiClient(
         fileName: String,
         fileBytes: ByteArray,
     ): String {
-        val safeHeaderName = fileName
-            .replace("\r", "")
-            .replace("\n", "")
-            .replace("\"", "_")
+        val multipartBody = buildMultipartFormBody(
+            apiName = endpoint.apiName,
+            version = endpoint.version,
+            method = method,
+            fields = fields,
+            fileName = fileName,
+            fileBytes = fileBytes,
+        )
         val response = httpClient.post("$normalizedBaseUrl/webapi/${endpoint.path}") {
             timeout {
                 requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+                socketTimeoutMillis = 300_000L
             }
+            parameter("api", endpoint.apiName)
+            parameter("version", endpoint.version.toString())
+            parameter("method", method)
             synoToken?.takeIf { it.isNotBlank() }?.let { token ->
                 header("X-SYNO-TOKEN", token)
             }
             buildCookieHeader()?.let { cookie ->
                 header(HttpHeaders.Cookie, cookie)
             }
-            setBody(
-                MultiPartFormDataContent(
-                    formData {
-                        append("api", endpoint.apiName)
-                        append("version", endpoint.version.toString())
-                        append("method", method)
-                        fields.forEach { (key, value) -> append(key, value) }
-                        append(
-                            "file",
-                            fileBytes,
-                            Headers.build {
-                                append(HttpHeaders.ContentDisposition, "filename=\"$safeHeaderName\"")
-                            },
-                        )
-                    },
-                ),
-            )
+            setBody(multipartBody)
         }
         ensureHttpSuccess(response, endpoint.apiName)
         return response.bodyAsText()
@@ -538,4 +532,85 @@ class SynologyApiClient(
         if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(message = t.message ?: "Request failed: $apiName", cause = t))
     }
+}
+
+private const val MULTIPART_BOUNDARY_PREFIX = "DSMgrBoundary"
+private const val HEX_DIGITS = "0123456789abcdef"
+
+private fun generateMultipartBoundary(): String {
+    val randomBytes = Random.nextBytes(12)
+    return buildString(MULTIPART_BOUNDARY_PREFIX.length + randomBytes.size * 2) {
+        append(MULTIPART_BOUNDARY_PREFIX)
+        for (byte in randomBytes) {
+            val value = byte.toInt() and 0xFF
+            append(HEX_DIGITS[value ushr 4])
+            append(HEX_DIGITS[value and 0x0F])
+        }
+    }
+}
+
+private fun sanitizeMultipartHeaderValue(
+    raw: String,
+    replaceSlash: Boolean = false,
+): String = buildString(raw.length) {
+    for (ch in raw) {
+        when {
+            ch.code < 0x20 || ch == '\u007F' -> Unit
+            ch == '"' || ch == '\\' || (replaceSlash && ch == '/') -> append('_')
+            else -> append(ch)
+        }
+    }
+}
+
+internal fun buildMultipartFormBody(
+    apiName: String,
+    version: Int,
+    method: String,
+    fields: Map<String, String>,
+    fileName: String,
+    fileBytes: ByteArray,
+    boundary: String = generateMultipartBoundary(),
+): OutgoingContent.ByteArrayContent {
+    val safeHeaderName = sanitizeMultipartHeaderValue(fileName, replaceSlash = true)
+        .trim()
+        .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+        ?: "file"
+    val seenKeys = mutableSetOf("api", "version", "method", "file")
+    val orderedFields = buildList {
+        add("api" to apiName)
+        add("version" to version.toString())
+        add("method" to method)
+        fields.forEach { (key, value) ->
+            val safeKey = sanitizeMultipartHeaderValue(key)
+            if (safeKey.isNotEmpty() && seenKeys.add(safeKey)) {
+                add(safeKey to value)
+            }
+        }
+    }
+
+    val prefixBytes = buildString {
+        for ((key, value) in orderedFields) {
+            append("--").append(boundary).append("\r\n")
+            append("Content-Disposition: form-data; name=\"").append(key).append("\"\r\n\r\n")
+            append(value).append("\r\n")
+        }
+        append("--").append(boundary).append("\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"").append(safeHeaderName).append("\"\r\n")
+        append("Content-Type: application/octet-stream\r\n\r\n")
+    }.encodeToByteArray()
+
+    val suffixBytes = "\r\n--$boundary--\r\n".encodeToByteArray()
+    val payload = ByteArray(prefixBytes.size + fileBytes.size + suffixBytes.size)
+    prefixBytes.copyInto(payload, destinationOffset = 0)
+    fileBytes.copyInto(payload, destinationOffset = prefixBytes.size)
+    suffixBytes.copyInto(payload, destinationOffset = prefixBytes.size + fileBytes.size)
+
+    return ByteArrayContent(
+        bytes = payload,
+        contentType = ContentType(
+            contentType = "multipart",
+            contentSubtype = "form-data",
+            parameters = listOf(HeaderValueParam("boundary", boundary)),
+        ),
+    )
 }
