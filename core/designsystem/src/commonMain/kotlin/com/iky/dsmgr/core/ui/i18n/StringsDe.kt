@@ -444,8 +444,15 @@ object StringsDe : DsmgrStrings {
     override val agentClearConfirmBody = "Alle Nachrichten und den Kontext dieser Sitzung löschen? Dies kann nicht rückgängig gemacht werden."
     override val agentClearConfirmAction = "Leeren"
     override val agentInputPlaceholder = "NAS-Aufgabe eingeben, z. B. nginx-Logs auf Fehler prüfen..."
+    override val agentInputQueuePlaceholder = "Folgenachricht einreihen (wird danach automatisch gesendet)..."
     override val agentStopDesc = "Stoppen"
     override val agentSendDesc = "Senden"
+    override val agentQueueSendDesc = "In Warteschlange einreihen"
+    override val agentQueueHeader: (Int) -> String = { "Warteschlange ($it)" }
+    override val agentQueueClearAll = "Leeren"
+    override val agentQueueSendNowDesc = "Jetzt senden"
+    override val agentQueueEditDesc = "Bearbeiten"
+    override val agentQueueDeleteDesc = "Löschen"
     override val agentWaitingApproval = "Warte auf Bestätigung..."
     override val agentThinking = "Analysiere und führe Tools aus..."
     override val agentRiskDangerousTitle: (String) -> String = { "Hochrisiko-Freigabe · $it" }

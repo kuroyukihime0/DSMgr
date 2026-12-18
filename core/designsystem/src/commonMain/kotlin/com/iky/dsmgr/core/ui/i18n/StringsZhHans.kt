@@ -444,8 +444,15 @@ object StringsZhHans : DsmgrStrings {
     override val agentClearConfirmBody = "确定要清空当前会话的所有聊天记录和上下文吗？此操作不可撤销。"
     override val agentClearConfirmAction = "清空"
     override val agentInputPlaceholder = "输入 NAS 运维需求，如：检查 nginx 日志并排查报错..."
+    override val agentInputQueuePlaceholder = "输入后续指令，当前任务完成后自动发送..."
     override val agentStopDesc = "停止"
     override val agentSendDesc = "发送"
+    override val agentQueueSendDesc = "加入待发送队列"
+    override val agentQueueHeader: (Int) -> String = { "待发送队列 ($it)" }
+    override val agentQueueClearAll = "清空"
+    override val agentQueueSendNowDesc = "立即发送"
+    override val agentQueueEditDesc = "重新编辑"
+    override val agentQueueDeleteDesc = "删除"
     override val agentWaitingApproval = "等待你的确认..."
     override val agentThinking = "正在思考与执行..."
     override val agentRiskDangerousTitle: (String) -> String = { "高危操作审批 · $it" }

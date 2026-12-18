@@ -404,4 +404,66 @@ class AgentContextAndSessionTest {
             store.close()
         }
     }
+
+    @Test
+    fun sqlitePersistsShellCommandTextAndDescriptionWithLegacyCompatibility() = runTest {
+        val store = AgentSessionStore(dbPathProvider = { ":memory:" })
+        try {
+            val session = PersistedAgentSession(
+                id = "s_shell_cmd",
+                title = "容器日志排查",
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 2_000L,
+                uiMessages = listOf(
+                    AgentMessage(
+                        id = "a_1",
+                        role = AgentRole.ASSISTANT,
+                        toolCalls = listOf(
+                            AgentToolCallRecord(
+                                id = "tc_1",
+                                toolName = "exec_container_shell",
+                                displayTitle = "容器 Shell 执行命令",
+                                argumentsSummary = "在容器 movie-pilot-v2-3001 中执行命令",
+                                argumentsPreview = "容器: movie-pilot-v2-3001\n入口: /bin/sh\n命令: ls /config/logs",
+                                risk = AgentToolRisk.DANGEROUS,
+                                status = AgentToolCallStatus.SUCCEEDED,
+                                resultText = "Exit code: 0\nmoviepilot.log",
+                                commandText = "ls /config/logs",
+                                commandDescription = "查看日志目录文件列表",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            store.saveSession("nas_1", session, estimatedTokens = 120, markAsActive = true)
+            val loaded = store.loadSession("nas_1", "s_shell_cmd")
+            assertNotNull(loaded)
+            val rec = loaded.uiMessages.first().toolCalls.first()
+            assertEquals("ls /config/logs", rec.commandText)
+            assertEquals("查看日志目录文件列表", rec.commandDescription)
+
+            // Searchable index includes both commandDescription and commandText
+            val hits = store.searchSessions("nas_1", "/config/logs")
+            assertTrue(hits.any { it.id == "s_shell_cmd" })
+
+            // Legacy JSON without commandText / commandDescription deserializes cleanly with null defaults
+            val legacyJson = """
+                {
+                  "id": "tc_legacy",
+                  "toolName": "exec_container_shell",
+                  "displayTitle": "容器 Shell 执行命令",
+                  "argumentsSummary": "在容器 nginx 中执行命令",
+                  "argumentsPreview": "容器: nginx\n入口: /bin/sh\n命令: nginx -t",
+                  "risk": "DANGEROUS",
+                  "status": "SUCCEEDED",
+                  "resultText": "Exit code: 0"
+                }
+            """.trimIndent()
+            val legacy = com.iky.dsmgr.core.network.DsmJson.decodeFromString(AgentToolCallRecord.serializer(), legacyJson)
+            assertNull(legacy.commandText)
+            assertNull(legacy.commandDescription)
+        } finally {
+            store.close()
+        }
+    }
 }

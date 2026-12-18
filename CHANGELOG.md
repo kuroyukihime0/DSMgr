@@ -4,6 +4,22 @@
 
 ---
 
+## [v1.8.2] - 2026-12-18
+
+### AI 运维助手体验升级与问题修复
+- **修复桌面端（Desktop）Agent 流式输出被缓冲、一次性吐出的问题**：
+  - 在 `DsmAgentService` 请求头显式声明 `Accept-Encoding: identity`、`Cache-Control: no-cache` 及兼容 JSON 的 `Accept: text/event-stream, application/json;q=0.9, */*;q=0.1`，禁止 OkHttp 自动注入 `Accept-Encoding: gzip` 导致中转站/代理对 SSE 进行压缩缓冲；
+  - 改为统一通过 `bodyAsChannel()` 增量嗅探首行（自动去除 UTF-8 BOM），即使代理返回 `text/plain` / `application/octet-stream` 也能逐段实时流式上屏，同时正确捕获 `text/event-stream` 下的纯 JSON 错误响应。
+- **容器与宿主机命令卡片展示实际命令与 AI 简短说明**：
+  - 为 `exec_container_shell` 与 `exec_host_shell` 新增可选 `description` 参数并引导模型用用户语言给出简短用途说明，同步将 `commandText` / `commandDescription` 持久化至 SQLite 并纳入历史会话检索索引（100% 向后兼容旧会话记录）；
+  - 执行后在工具卡片中以柔和次级文案展示 AI 命令说明、以浅色等宽命令条展示实际执行的原始命令（折叠 2 行预览，展开后支持滚动与无 `$ ` 前缀污染的纯净复制，且展开态框选复制不再误触折叠卡片）。
+- **运行中支持 Pending 待发送队列（排队、编辑、删除与自动续发）**：
+  - AI 思考或执行工具期间输入框保持可用，支持按 `Enter` 或点击右侧入队按钮（含终端「AI 接管」）将后续指令加入待发送队列，当前轮次正常完成后自动按顺序续发；
+  - 输入区上方展示待发送队列托盘，支持原位内联编辑（自动聚焦、`Enter` 保存、`Esc` 取消，编辑期间自动暂挂防误发）、单条删除与一键清空；主动点击「停止」或当前轮次异常中断时保留队列不丢失并暂停自动续发，支持手动点击「立即发送」；
+  - 同步补齐 5 种语言 UI 文案与 `exec_host_shell` 本地化标题，并新增 Desktop OkHttp 端到端流式与队列状态机回归测试。
+
+---
+
 ## [v1.8.1] - 2026-12-18
 
 ### 问题修复与稳定性加固

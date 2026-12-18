@@ -108,6 +108,8 @@ data class AgentToolCallRecord(
     val risk: AgentToolRisk,
     val status: AgentToolCallStatus,
     val resultText: String? = null,
+    val commandText: String? = null,
+    val commandDescription: String? = null,
 )
 
 @Serializable
@@ -135,6 +137,12 @@ data class AgentMessage(
                 it.status == AgentToolCallStatus.REJECTED
         }
 }
+
+data class QueuedAgentPrompt(
+    val id: String,
+    val text: String,
+    val createdAtEpochMs: Long = 0L,
+)
 
 @Serializable
 data class AgentSessionSummary(
