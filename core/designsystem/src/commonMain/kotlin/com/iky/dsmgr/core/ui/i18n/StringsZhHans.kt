@@ -700,4 +700,37 @@ object StringsZhHans : DsmgrStrings {
             }
         }
     }
+
+    override val dockerCheckUpdates = "检查更新"
+    override val dockerCheckingUpdates = "正在检测镜像更新…"
+    override val dockerUpdateAvailableBadge = "有更新"
+    override val dockerUpdateAction = "一键更新"
+    override val dockerUpdateAll: (Int) -> String = { "全部更新 ($it)" }
+    override val dockerUpdatesFoundSummary: (Int) -> String = { "检测到 $it 个镜像有新版本" }
+    override val dockerAllUpToDate = "所有非固定版本镜像均为最新"
+    override val dockerIncludePinnedTags = "包含固定版本号"
+    override val dockerUpdateDialogTitle = "更新镜像并自动重建"
+    override val dockerUpdateAffectedProjects = "将自动重建的 Compose 项目"
+    override val dockerUpdateAffectedContainers = "将自动重建的普通容器（保持原运行状态）"
+    override val dockerUpdateNoAffected = "当前无关联容器或项目，仅拉取最新镜像。"
+    override val dockerUpdatePruneOld = "更新完成后清理无用旧镜像（<none>）"
+    override val dockerUpdateStart = "开始更新"
+    override val dockerUpdateProgressTitle = "正在更新镜像"
+    override val dockerUpdatePhasePulling: (String) -> String = { "正在后台拉取最新镜像：$it" }
+    override val dockerUpdatePhaseUpgrading: (String) -> String = { "正在通过 DSM 原生升级：$it" }
+    override val dockerUpdatePhaseRebuilding: (String) -> String = { "正在重建 Compose 项目：$it" }
+    override val dockerUpdatePhaseRecreating: (String) -> String = { "正在原地重建并恢复容器：$it" }
+    override val dockerUpdatePhasePruning = "正在清理旧悬空镜像…"
+    override val dockerUpdateSucceeded: (String) -> String = { "已完成更新：$it" }
+
+    override val terminalCopyAction = "复制"
+    override val terminalCopyDialogTitle = "复制终端输出"
+    override val terminalCopyLastOutput = "复制最近一条输出"
+    override val terminalCopyAllOutput = "复制全部历史输出"
+    override val terminalCopyRecentCommands = "按命令复制单条输出（支持超屏）"
+    override val terminalCopyViewFull = "查看/框选"
+    override val terminalCopyLinesCount: (Int) -> String = { "$it 行" }
+    override val terminalCopyCopiedNotice: (Int) -> String = { "已复制 $it 行到剪贴板" }
+    override val terminalCopyEmpty = "当前暂无可复制的终端输出"
+    override val terminalCopyFullOutputTitle = "完整输出（支持自由框选）"
 }

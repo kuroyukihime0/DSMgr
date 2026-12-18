@@ -2,13 +2,34 @@ package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.api.ContainerManagerApi
 import com.iky.dsmgr.core.api.ContainerTerminalSession
+import com.iky.dsmgr.core.api.DockerImageRefUtils
+import com.iky.dsmgr.core.api.OciRegistryClient
 import com.iky.dsmgr.core.api.SynologyContainerTerminalSession
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DockerTaskProgress
+import com.iky.dsmgr.core.model.DockerUpdatePhase
+import com.iky.dsmgr.core.model.DockerUpdateProgress
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.ImageUpdateInfo
+import com.iky.dsmgr.core.model.ImageUpdateState
+import com.iky.dsmgr.core.model.SslPolicy
+import com.iky.dsmgr.core.network.createPlatformHttpClient
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlin.concurrent.Volatile
 
 interface ContainerRepository {
     suspend fun listContainers(): DsmResult<List<DockerContainer>>
@@ -40,11 +61,52 @@ interface ContainerRepository {
     suspend fun listImages(): DsmResult<List<DockerImage>>
     suspend fun deleteImage(repository: String, tag: String): DsmResult<Unit>
     suspend fun pullImage(repository: String, tag: String): DsmResult<Unit>
+
+    suspend fun pruneImages(): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
+
+    fun getCachedImageUpdates(): Map<String, ImageUpdateInfo> = emptyMap()
+
+    suspend fun checkImagesForUpdates(
+        images: List<DockerImage>,
+        forceRefresh: Boolean = false,
+        includePinned: Boolean = false,
+    ): Map<String, ImageUpdateInfo> = emptyMap()
+
+    suspend fun updateImageAndRestart(
+        image: DockerImage,
+        tag: String,
+        affectedProjects: List<DockerProject>,
+        affectedContainers: List<DockerContainer>,
+        pruneOldImages: Boolean = false,
+        onProgress: (DockerUpdateProgress) -> Unit = {},
+    ): DsmResult<Unit> = DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
 }
 
 class DefaultContainerRepository(
     private val authRepository: AuthRepository,
+    private val ociHttpClientFactory: () -> HttpClient = { createPlatformHttpClient(sslPolicy = SslPolicy.STRICT_CA) },
+    private val clockProvider: () -> Long = ::currentEpochMillis,
 ) : ContainerRepository {
+
+    private val cacheMutex = Mutex()
+    private var cachedNamespace: String = ""
+    private var cachedNasArch: String? = null
+    private val updateCache = LinkedHashMap<String, ImageUpdateInfo>()
+    @Volatile
+    private var updateCacheSnapshot: Pair<String, Map<String, ImageUpdateInfo>> = "" to emptyMap()
+
+    private fun currentNamespace(): String =
+        authRepository.activeSession.value?.profile?.id?.takeIf { it.isNotBlank() } ?: "no_session"
+
+    private fun ensureCacheNamespaceLocked(ns: String) {
+        if (ns != cachedNamespace) {
+            cachedNamespace = ns
+            cachedNasArch = null
+            updateCache.clear()
+            updateCacheSnapshot = ns to emptyMap()
+        }
+    }
 
     override suspend fun listContainers(): DsmResult<List<DockerContainer>> =
         authRepository.withActiveClient { ContainerManagerApi(it).listContainers() }
@@ -122,4 +184,284 @@ class DefaultContainerRepository(
 
     override suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).pullImage(repository, tag) }
+
+    override suspend fun pruneImages(): DsmResult<Unit> =
+        authRepository.withActiveClient { ContainerManagerApi(it).pruneImages() }
+
+    override fun getCachedImageUpdates(): Map<String, ImageUpdateInfo> {
+        val ns = currentNamespace()
+        val (snapNs, snapMap) = updateCacheSnapshot
+        return if (snapNs == ns) snapMap else emptyMap()
+    }
+
+    override suspend fun checkImagesForUpdates(
+        images: List<DockerImage>,
+        forceRefresh: Boolean,
+        includePinned: Boolean,
+    ): Map<String, ImageUpdateInfo> {
+        val startNamespace = currentNamespace()
+        val now = clockProvider()
+        val (initialArch, initialSnapshot) = cacheMutex.withLock {
+            ensureCacheNamespaceLocked(startNamespace)
+            cachedNasArch to updateCache.toMap()
+        }
+        val nasArch = initialArch ?: run {
+            val detected = authRepository.activeClient?.let {
+                ContainerManagerApi(it).detectNasArchitecture()
+            } ?: "amd64"
+            cacheMutex.withLock {
+                if (currentNamespace() == startNamespace && cachedNamespace == startNamespace) {
+                    cachedNasArch = detected
+                }
+            }
+            detected
+        }
+
+        val targets = buildList {
+            images.forEach { img ->
+                if (img.repository.isBlank() || img.repository == "<none>") return@forEach
+                val validTags = img.tags.filter { it.isNotBlank() && it != "<none>" }
+                validTags.forEach { tag ->
+                    add(img to tag)
+                }
+            }
+        }
+        if (targets.isEmpty()) return initialSnapshot
+
+        val httpClient = ociHttpClientFactory()
+        val ociClient = OciRegistryClient(httpClient)
+        val semaphore = Semaphore(MAX_CONCURRENT_CHECKS)
+
+        return try {
+            val results = coroutineScope {
+                targets.map { (img, tag) ->
+                    async {
+                        val key = DockerImageRefUtils.imageKey(img.repository, tag)
+                        val cached = initialSnapshot[key]
+                        val cacheStillValid = !forceRefresh &&
+                            cached != null &&
+                            cached.localImageId == img.id &&
+                            (now - cached.checkedAtEpochMs) < UPDATE_CACHE_TTL_MS &&
+                            !(includePinned && cached.state == ImageUpdateState.SKIPPED_PINNED) &&
+                            cached.state != ImageUpdateState.CHECK_FAILED
+                        if (cacheStillValid) {
+                            return@async cached!!
+                        }
+                        semaphore.withPermit {
+                            ociClient.checkImageUpdate(
+                                image = img,
+                                tag = tag,
+                                preferredArch = nasArch,
+                                includePinned = includePinned,
+                                checkedAtEpochMs = now,
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
+            cacheMutex.withLock {
+                if (currentNamespace() != startNamespace) {
+                    return@withLock emptyMap()
+                }
+                ensureCacheNamespaceLocked(startNamespace)
+                results.forEach { info ->
+                    updateCache[info.imageKey] = info
+                }
+                val snap = updateCache.toMap()
+                updateCacheSnapshot = startNamespace to snap
+                snap
+            }
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    override suspend fun updateImageAndRestart(
+        image: DockerImage,
+        tag: String,
+        affectedProjects: List<DockerProject>,
+        affectedContainers: List<DockerContainer>,
+        pruneOldImages: Boolean,
+        onProgress: (DockerUpdateProgress) -> Unit,
+    ): DsmResult<Unit> = authRepository.withActiveClient { client ->
+        val startNamespace = currentNamespace()
+        cacheMutex.withLock { ensureCacheNamespaceLocked(startNamespace) }
+        val api = ContainerManagerApi(client)
+        val imageKey = DockerImageRefUtils.imageKey(image.repository, tag)
+        val displayRef = "${image.repository}:$tag"
+        val totalSteps = 1 + affectedProjects.size + affectedContainers.size + if (pruneOldImages) 1 else 0
+        var completedSteps = 0
+
+        // Fast-path: DSM native one-shot upgrade ONLY when DSM itself flagged the image upgradable,
+        // the repo has a single exact matching tag (since upgrade_start takes repository only),
+        // and no Compose projects need `build_stream` orchestration.
+        val validTags = image.tags.filter { it.isNotBlank() && it != "<none>" }
+        var usedNativeUpgrade = false
+        if (image.dsmUpgradable && affectedProjects.isEmpty() && validTags.size == 1 && validTags.first() == tag) {
+            onProgress(
+                DockerUpdateProgress(
+                    phase = DockerUpdatePhase.UPGRADING_NATIVE,
+                    detail = displayRef,
+                    currentStep = 1,
+                    totalSteps = totalSteps.coerceAtLeast(1),
+                ),
+            )
+            when (val startRes = api.upgradeImageStart(image.repository)) {
+                is DsmResult.Success -> {
+                    val taskId = startRes.data
+                    if (taskId.isNotBlank()) {
+                        val pollRes = pollUntilFinished(
+                            poll = { api.getUpgradeImageStatus(taskId) },
+                            onTick = { progress ->
+                                onProgress(
+                                    DockerUpdateProgress(
+                                        phase = DockerUpdatePhase.UPGRADING_NATIVE,
+                                        detail = displayRef,
+                                        downloadedBytes = progress.downloadedBytes,
+                                        currentStep = 1,
+                                        totalSteps = totalSteps.coerceAtLeast(1),
+                                    ),
+                                )
+                            },
+                        )
+                        if (pollRes is DsmResult.Success) {
+                            usedNativeUpgrade = true
+                            completedSteps = 1 + affectedContainers.size
+                        }
+                    }
+                }
+                is DsmResult.Failure -> {
+                    // Fall back seamlessly to pull_start + profile recreate
+                }
+            }
+        }
+
+        if (!usedNativeUpgrade) {
+            // Step 1: Pull latest image with zero downtime while old containers keep running
+            onProgress(
+                DockerUpdateProgress(
+                    phase = DockerUpdatePhase.PULLING_IMAGE,
+                    detail = displayRef,
+                    currentStep = ++completedSteps,
+                    totalSteps = totalSteps,
+                ),
+            )
+            val pullStart = api.pullImageStart(image.repository, tag)
+            if (pullStart is DsmResult.Failure) return@withActiveClient pullStart
+            val pullTaskId = (pullStart as DsmResult.Success).data
+            if (pullTaskId.isBlank()) {
+                return@withActiveClient DsmResult.Failure(
+                    DsmError.ServerError(-1, "Image pull_start returned empty task_id; aborted before recreating containers"),
+                )
+            }
+            val pullDone = pollUntilFinished(
+                poll = { api.getPullImageStatus(pullTaskId) },
+                onTick = { progress ->
+                    onProgress(
+                        DockerUpdateProgress(
+                            phase = DockerUpdatePhase.PULLING_IMAGE,
+                            detail = displayRef,
+                            downloadedBytes = progress.downloadedBytes,
+                            currentStep = completedSteps,
+                            totalSteps = totalSteps,
+                        ),
+                    )
+                },
+            )
+            if (pullDone is DsmResult.Failure) return@withActiveClient pullDone
+
+            // Step 2: Rebuild affected Compose projects (`build_stream`)
+            for (project in affectedProjects) {
+                onProgress(
+                    DockerUpdateProgress(
+                        phase = DockerUpdatePhase.REBUILDING_PROJECTS,
+                        detail = project.name,
+                        currentStep = ++completedSteps,
+                        totalSteps = totalSteps,
+                    ),
+                )
+                val buildRes = api.buildProject(project.id)
+                if (buildRes is DsmResult.Failure) return@withActiveClient buildRes
+            }
+
+            // Step 3: Recreate affected standalone containers from their full DSM profile
+            for (container in affectedContainers) {
+                onProgress(
+                    DockerUpdateProgress(
+                        phase = DockerUpdatePhase.RECREATING_CONTAINERS,
+                        detail = container.name,
+                        currentStep = ++completedSteps,
+                        totalSteps = totalSteps,
+                    ),
+                )
+                val recreateRes = api.recreateContainerFromProfile(
+                    name = container.name,
+                    wasRunning = container.isRunning,
+                )
+                if (recreateRes is DsmResult.Failure) return@withActiveClient recreateRes
+            }
+        }
+
+        // Step 4: Optionally prune replaced dangling (<none>) images (best-effort)
+        if (pruneOldImages) {
+            onProgress(
+                DockerUpdateProgress(
+                    phase = DockerUpdatePhase.PRUNING_IMAGES,
+                    detail = "",
+                    currentStep = ++completedSteps,
+                    totalSteps = totalSteps,
+                ),
+            )
+            try {
+                api.pruneImages()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+            }
+        }
+
+        // Invalidate cached update status for this image so UI immediately reflects fresh state
+        cacheMutex.withLock {
+            if (currentNamespace() == startNamespace && cachedNamespace == startNamespace) {
+                updateCache.remove(imageKey)
+                updateCacheSnapshot = startNamespace to updateCache.toMap()
+            }
+        }
+        onProgress(
+            DockerUpdateProgress(
+                phase = DockerUpdatePhase.COMPLETED,
+                detail = displayRef,
+                currentStep = totalSteps,
+                totalSteps = totalSteps,
+            ),
+        )
+        DsmResult.Success(Unit)
+    }
+
+    private suspend fun pollUntilFinished(
+        poll: suspend () -> DsmResult<DockerTaskProgress>,
+        onTick: (DockerTaskProgress) -> Unit,
+    ): DsmResult<Unit> {
+        val startedAt = clockProvider()
+        while (true) {
+            when (val res = poll()) {
+                is DsmResult.Success -> {
+                    onTick(res.data)
+                    if (res.data.finished) return DsmResult.Success(Unit)
+                }
+                is DsmResult.Failure -> return res
+            }
+            if (clockProvider() - startedAt > TASK_POLL_TIMEOUT_MS) {
+                return DsmResult.Failure(DsmError.ServerError(-1, "Docker image task timed out"))
+            }
+            delay(TASK_POLL_INTERVAL_MS)
+        }
+    }
+
+    private companion object {
+        const val MAX_CONCURRENT_CHECKS = 4
+        const val UPDATE_CACHE_TTL_MS = 30L * 60L * 1000L
+        const val TASK_POLL_INTERVAL_MS = 1_200L
+        const val TASK_POLL_TIMEOUT_MS = 10L * 60L * 1000L
+    }
 }
+

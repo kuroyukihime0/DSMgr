@@ -700,4 +700,37 @@ object StringsZhHant : DsmgrStrings {
             }
         }
     }
+
+    override val dockerCheckUpdates = "檢查更新"
+    override val dockerCheckingUpdates = "正在偵測映像檔更新…"
+    override val dockerUpdateAvailableBadge = "有更新"
+    override val dockerUpdateAction = "一鍵更新"
+    override val dockerUpdateAll: (Int) -> String = { "全部更新 ($it)" }
+    override val dockerUpdatesFoundSummary: (Int) -> String = { "偵測到 $it 個映像檔有新版本" }
+    override val dockerAllUpToDate = "所有非固定版本映像檔均為最新"
+    override val dockerIncludePinnedTags = "包含固定版本號"
+    override val dockerUpdateDialogTitle = "更新映像檔並自動重建"
+    override val dockerUpdateAffectedProjects = "將自動重建的 Compose 專案"
+    override val dockerUpdateAffectedContainers = "將自動重建的一般容器（維持原執行狀態）"
+    override val dockerUpdateNoAffected = "目前無關聯容器或專案，僅拉取最新映像檔。"
+    override val dockerUpdatePruneOld = "更新完成後清理無用舊映像檔（<none>）"
+    override val dockerUpdateStart = "開始更新"
+    override val dockerUpdateProgressTitle = "正在更新映像檔"
+    override val dockerUpdatePhasePulling: (String) -> String = { "正在背景拉取最新映像檔：$it" }
+    override val dockerUpdatePhaseUpgrading: (String) -> String = { "正在透過 DSM 原生升級：$it" }
+    override val dockerUpdatePhaseRebuilding: (String) -> String = { "正在重建 Compose 專案：$it" }
+    override val dockerUpdatePhaseRecreating: (String) -> String = { "正在原地重建並恢復容器：$it" }
+    override val dockerUpdatePhasePruning = "正在清理舊懸空映像檔…"
+    override val dockerUpdateSucceeded: (String) -> String = { "已完成更新：$it" }
+
+    override val terminalCopyAction = "複製"
+    override val terminalCopyDialogTitle = "複製終端輸出"
+    override val terminalCopyLastOutput = "複製最近一條輸出"
+    override val terminalCopyAllOutput = "複製全部歷史輸出"
+    override val terminalCopyRecentCommands = "依命令複製單條輸出（支援超頁）"
+    override val terminalCopyViewFull = "檢視/框選"
+    override val terminalCopyLinesCount: (Int) -> String = { "$it 行" }
+    override val terminalCopyCopiedNotice: (Int) -> String = { "已複製 $it 行至剪貼簿" }
+    override val terminalCopyEmpty = "目前尚無可複製的終端輸出"
+    override val terminalCopyFullOutputTitle = "完整輸出（支援自由框選）"
 }

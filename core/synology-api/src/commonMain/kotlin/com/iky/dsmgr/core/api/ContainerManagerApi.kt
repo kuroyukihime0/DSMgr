@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DockerTaskProgress
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.network.DsmJson
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
@@ -82,6 +84,12 @@ class ContainerManagerApi(
                         stateText.equals("up", ignoreCase = true) ||
                         stateText.startsWith("up ", ignoreCase = true)
                     val stats = extractContainerStats(obj)
+                    val labelsObj = (obj["labels"] as? JsonObject)
+                        ?: ((obj["config"] as? JsonObject)?.get("Labels") as? JsonObject)
+                    val projectId = obj.str("project_id").ifBlank { obj.str("projectId") }
+                    val projectName = obj.str("project_name")
+                        .ifBlank { obj.str("project") }
+                        .ifBlank { labelsObj?.str("com.docker.compose.project").orEmpty() }
                     Triple(
                         id,
                         DockerContainer(
@@ -92,6 +100,8 @@ class ContainerManagerApi(
                             cpuPercent = stats.cpuPercent,
                             memoryBytes = stats.memoryBytes,
                             memoryPercent = stats.memoryPercent,
+                            projectId = projectId,
+                            projectName = projectName,
                         ),
                         stats.hasAnyMetric,
                     )
@@ -554,11 +564,19 @@ class ContainerManagerApi(
                     val size = (img["size"] as? JsonPrimitive)?.longOrNull
                         ?: (img["virtual_size"] as? JsonPrimitive)?.longOrNull
                         ?: 0L
+                    val created = (img["created"] as? JsonPrimitive)?.longOrNull ?: 0L
+                    val digest = img.str("digest")
+                    val remoteDigest = img.str("remote_digest")
+                    val upgradable = (img["upgradable"] as? JsonPrimitive)?.booleanOrNull ?: false
                     DockerImage(
                         id = img.str("id").ifBlank { "$repo:${tags.firstOrNull().orEmpty()}" },
                         repository = repo,
                         tags = tags,
                         sizeBytes = size,
+                        createdEpochSec = created,
+                        digest = digest,
+                        remoteDigest = remoteDigest,
+                        dsmUpgradable = upgradable,
                     )
                 }.sortedBy { it.repository.lowercase() }
                 DsmResult.Success(images)
@@ -589,7 +607,13 @@ class ContainerManagerApi(
         }
     }
 
-    suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> {
+    suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
+        when (val res = pullImageStart(repository, tag)) {
+            is DsmResult.Success -> DsmResult.Success(Unit)
+            is DsmResult.Failure -> res
+        }
+
+    suspend fun pullImageStart(repository: String, tag: String): DsmResult<String> {
         val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
 
@@ -602,8 +626,241 @@ class ContainerManagerApi(
                     "tag" to tag.trim().ifBlank { "latest" },
                 ),
             )
+            decodeTaskId(CoreApiSpecs.DockerImage.apiName, raw)
+        }
+    }
+
+    suspend fun getPullImageStatus(taskId: String): DsmResult<DockerTaskProgress> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
+
+        return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "pull_status",
+                extraParams = mapOf("task_id" to taskId),
+            )
+            decodeTaskProgress(CoreApiSpecs.DockerImage.apiName, taskId, raw)
+        }
+    }
+
+    suspend fun upgradeImageStart(repository: String): DsmResult<String> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
+
+        return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "upgrade_start",
+                extraParams = mapOf("repository" to repository.trim()),
+            )
+            decodeTaskId(CoreApiSpecs.DockerImage.apiName, raw)
+        }
+    }
+
+    suspend fun getUpgradeImageStatus(taskId: String): DsmResult<DockerTaskProgress> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
+
+        return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "upgrade_status",
+                extraParams = mapOf("task_id" to taskId),
+            )
+            decodeTaskProgress(CoreApiSpecs.DockerImage.apiName, taskId, raw)
+        }
+    }
+
+    suspend fun pruneImages(): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
+
+        return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "prune",
+            )
             decodeUnit(CoreApiSpecs.DockerImage.apiName, raw)
         }
+    }
+
+    /**
+     * Recreates a standalone container in-place using its full DSM Container Profile JSON
+     * after a newer image with the same `repo:tag` has been pulled:
+     * 1. Reads full `profile` via `SYNO.Docker.Container` `get` and strictly validates required
+     *    fields (`name`, `image`) and strips runtime-only read-only fields BEFORE touching container;
+     * 2. Refuses system package containers (`is_package`) and DSMgr managed Host Shell containers;
+     * 3. Stops container gracefully if running;
+     * 4. Deletes old container instance;
+     * 5. Calls `create` with the sanitized `profile` JSON (`is_run_instantly = wasRunning`),
+     *    retrying once on transient failure, preserving all volumes, ports, env vars, networks,
+     *    restart policy, and privileges.
+     */
+    suspend fun recreateContainerFromProfile(name: String, wasRunning: Boolean): DsmResult<Unit> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerContainer)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerContainer.apiName))
+
+        if (name.trim().equals("dsmgr-host-shell", ignoreCase = true) ||
+            name.trim().startsWith("dsmgr-host-shell-", ignoreCase = true)
+        ) {
+            return DsmResult.Failure(DsmError.ServerError(-1, "Managed Host Shell container must be upgraded from Host Shell settings"))
+        }
+
+        return safeCall(CoreApiSpecs.DockerContainer.apiName) {
+            val getRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "get",
+                extraParams = mapOf("name" to name),
+            )
+            val getEnv = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), getRaw)
+            if (!getEnv.success || getEnv.data == null) {
+                return@safeCall DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DockerContainer.apiName, getEnv.error))
+            }
+            val rootObj = getEnv.data as? JsonObject
+                ?: return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "Missing container profile"))
+            val rawProfileObj = rootObj["profile"] as? JsonObject
+                ?: return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "Container profile object unavailable; skipped destructive recreate"))
+            val isPackage = (rawProfileObj["is_package"] as? JsonPrimitive)?.booleanOrNull ?: false
+            if (isPackage) {
+                return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "System package container cannot be recreated automatically"))
+            }
+            val profileName = rawProfileObj.str("name")
+            val profileImage = rawProfileObj.str("image")
+            if (profileName.isBlank() || profileImage.isBlank()) {
+                return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "Incomplete container profile (missing name/image); aborted safely"))
+            }
+            val sanitizedProfile = JsonObject(
+                rawProfileObj.filterKeys { key -> key !in READ_ONLY_PROFILE_KEYS },
+            )
+            val profileJson = DsmJson.encodeToString(JsonObject.serializer(), sanitizedProfile)
+
+            if (wasRunning) {
+                val stopRes = stopContainer(name)
+                if (stopRes is DsmResult.Failure) {
+                    return@safeCall stopRes
+                }
+            }
+
+            val delRaw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "delete",
+                extraParams = mapOf(
+                    "name" to name,
+                    "force" to "true",
+                    "preserve_profile" to "false",
+                ),
+            )
+            val delRes = decodeUnit(CoreApiSpecs.DockerContainer.apiName, delRaw)
+            if (delRes is DsmResult.Failure) {
+                return@safeCall delRes
+            }
+
+            var createRes: DsmResult<Unit> = DsmResult.Failure(DsmError.ServerError(-1, "Container create not attempted"))
+            for (attempt in 1..2) {
+                val createRaw = client.postAuthenticatedForm(
+                    endpoint = endpoint,
+                    method = "create",
+                    extraParams = mapOf(
+                        "profile" to profileJson,
+                        "is_run_instantly" to wasRunning.toString(),
+                    ),
+                    requestTimeoutMillis = 120_000L,
+                )
+                createRes = decodeUnit(CoreApiSpecs.DockerContainer.apiName, createRaw)
+                if (createRes is DsmResult.Success) break
+            }
+            if (createRes is DsmResult.Failure) {
+                return@safeCall DsmResult.Failure(
+                    DsmError.ServerError(
+                        code = -1,
+                        rawMessage = "Recreate failed after delete for '$name' (image=$profileImage). Original profile backup: ${profileJson.take(600)}",
+                    ),
+                )
+            }
+            DsmResult.Success(Unit)
+        }
+    }
+
+    /** Best-effort detection of NAS CPU architecture (`amd64` / `arm64`) for OCI multi-arch matching. */
+    suspend fun detectNasArchitecture(): String {
+        val infoEndpoint = client.registry.resolve(CoreApiSpecs.DsmInfo)
+            ?: return "amd64"
+        return try {
+            val raw = client.postAuthenticatedForm(
+                endpoint = infoEndpoint,
+                method = "getinfo",
+            )
+            val env = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
+            val obj = env.data as? JsonObject ?: return "amd64"
+            val hint = listOf(
+                obj.str("model"),
+                obj.str("cpu_vendor"),
+                obj.str("cpu_family"),
+                obj.str("arch"),
+            ).joinToString(" ").lowercase()
+            when {
+                hint.contains("arm64") || hint.contains("aarch64") ||
+                    hint.contains("realtek") || hint.contains("rtd1") ||
+                    hint.contains("annapurna") || hint.contains("marvell") -> "arm64"
+                else -> "amd64"
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            "amd64"
+        }
+    }
+
+    private fun decodeTaskId(apiName: String, raw: String): DsmResult<String> {
+        val envelope = DsmJson.decodeFromString(
+            SynoEnvelope.serializer(JsonElement.serializer()),
+            raw,
+        )
+        if (!envelope.success) {
+            return DsmResult.Failure(SynoErrorMapper.map(apiName, envelope.error))
+        }
+        val taskId = (envelope.data as? JsonObject)?.str("task_id").orEmpty()
+        return DsmResult.Success(taskId)
+    }
+
+    private fun decodeTaskProgress(apiName: String, taskId: String, raw: String): DsmResult<DockerTaskProgress> {
+        val envelope = DsmJson.decodeFromString(
+            SynoEnvelope.serializer(JsonElement.serializer()),
+            raw,
+        )
+        if (!envelope.success) {
+            return DsmResult.Failure(SynoErrorMapper.map(apiName, envelope.error))
+        }
+        val obj = envelope.data as? JsonObject
+            ?: return DsmResult.Success(DockerTaskProgress(taskId = taskId, finished = false))
+        val msg = obj.str("status").ifBlank { obj.str("state") }
+        val errText = obj.str("error").ifBlank { obj.str("err_msg") }
+        if (errText.isNotBlank() || msg.equals("error", ignoreCase = true) || msg.equals("failed", ignoreCase = true)) {
+            return DsmResult.Failure(DsmError.ServerError(-1, errText.ifBlank { "Docker task failed ($msg)" }))
+        }
+        val finishedPrim = obj["finished"] as? JsonPrimitive
+        val finished = when {
+            finishedPrim?.booleanOrNull != null -> finishedPrim.booleanOrNull == true
+            finishedPrim?.longOrNull != null -> finishedPrim.longOrNull != 0L
+            finishedPrim?.contentOrNull != null -> {
+                val c = finishedPrim.contentOrNull.orEmpty().trim()
+                c.equals("true", ignoreCase = true) || c == "1"
+            }
+            msg.equals("finished", ignoreCase = true) ||
+                msg.equals("done", ignoreCase = true) ||
+                msg.equals("completed", ignoreCase = true) ||
+                msg.equals("success", ignoreCase = true) -> true
+            else -> false
+        }
+        val downloaded = (obj["downloaded"] as? JsonPrimitive)?.longOrNull ?: 0L
+        return DsmResult.Success(
+            DockerTaskProgress(
+                taskId = taskId,
+                finished = finished,
+                downloadedBytes = downloaded,
+                message = msg,
+            ),
+        )
     }
 
     private suspend fun executeContainerAction(method: String, name: String): DsmResult<Unit> {
@@ -736,6 +993,17 @@ class ContainerManagerApi(
     }
 
     private companion object {
+        val READ_ONLY_PROFILE_KEYS = setOf(
+            "id",
+            "status",
+            "state",
+            "up_time",
+            "created",
+            "finish_time",
+            "finished_time",
+            "is_ddsm",
+            "is_package",
+        )
         val SENSITIVE_ENV_KEY_REGEX = Regex(
             "(?i)(PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|DSN|CERT|SIGNATURE)",
         )

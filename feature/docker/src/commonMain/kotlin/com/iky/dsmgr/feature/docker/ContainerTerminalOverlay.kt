@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -37,8 +38,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -62,6 +65,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +84,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_CLIPBOARD_CHARS = 350_000
 
 private val TerminalCanvasBg = Color(0xFF0B1020)
 private val TerminalBarBg = Color(0xFF111827)
@@ -172,6 +178,8 @@ fun ContainerTerminalOverlay(
     onAskAi: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     var reconnectGeneration by remember { mutableIntStateOf(0) }
     val terminalBuffer = remember(containerName, entryCommand, reconnectGeneration) {
         Vt100TerminalBuffer(
@@ -187,6 +195,33 @@ fun ContainerTerminalOverlay(
     var openError by remember(containerName, entryCommand, reconnectGeneration) { mutableStateOf<String?>(null) }
     var showAiDialog by remember { mutableStateOf(false) }
     var aiQuestionInput by remember { mutableStateOf("") }
+    var showCopyDialog by remember { mutableStateOf(false) }
+    var inspectingOutput by remember { mutableStateOf<TerminalCommandOutput?>(null) }
+    var copiedNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedNotice) {
+        if (copiedNotice != null) {
+            delay(2_000L)
+            copiedNotice = null
+        }
+    }
+
+    fun copyToClipboard(text: String) {
+        if (text.isBlank()) return
+        // Guard against Android Binder TransactionTooLargeException on huge scrollback copies
+        val safeText = if (text.length > MAX_CLIPBOARD_CHARS) {
+            text.takeLast(MAX_CLIPBOARD_CHARS)
+        } else {
+            text
+        }
+        val copied = runCatching {
+            clipboardManager.setText(AnnotatedString(safeText))
+        }.isSuccess
+        if (copied) {
+            val lineCount = safeText.count { it == '\n' } + 1
+            copiedNotice = s.terminalCopyCopiedNotice(lineCount)
+        }
+    }
 
     LaunchedEffect(containerName, entryCommand, reconnectGeneration) {
         openError = null
@@ -271,13 +306,20 @@ fun ContainerTerminalOverlay(
 
     fun sendCurrentInput() {
         val session = activeSession ?: return
-        val toSend = commandInput + "\r"
+        val cmd = commandInput
+        if (cmd.isNotBlank()) {
+            terminalBuffer.recordCommandSent(cmd)
+        }
+        val toSend = cmd + "\r"
         commandInput = ""
         scope.launch { session.sendInput(toSend) }
     }
 
-    fun sendRaw(raw: String) {
+    fun sendRaw(raw: String, trackCommand: String? = null) {
         val session = activeSession ?: return
+        if (!trackCommand.isNullOrBlank()) {
+            terminalBuffer.recordCommandSent(trackCommand)
+        }
         scope.launch { session.sendInput(raw) }
     }
 
@@ -388,6 +430,22 @@ fun ContainerTerminalOverlay(
                             softWrap = false,
                         )
                     }
+                }
+            }
+
+            Surface(
+                onClick = { showCopyDialog = true },
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.10f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = DsmgrIcons.Copy,
+                        contentDescription = s.terminalCopyAction,
+                        tint = TerminalDefaultFg,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
 
@@ -525,6 +583,23 @@ fun ContainerTerminalOverlay(
                     }
                 }
             }
+
+            copiedNotice?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFF16A34A).copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp),
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
         }
 
         // Bottom shortcut keys + input bar
@@ -550,7 +625,7 @@ fun ContainerTerminalOverlay(
                 TerminalKeyChip("Esc", enabled = canSend) { sendRaw("\u001b") }
                 TerminalKeyChip("↑", enabled = canSend) { sendRaw("\u001b[A") }
                 TerminalKeyChip("↓", enabled = canSend) { sendRaw("\u001b[B") }
-                TerminalKeyChip("ls -la", enabled = canSend) { sendRaw("ls -la\r") }
+                TerminalKeyChip("ls -la", enabled = canSend) { sendRaw("ls -la\r", trackCommand = "ls -la") }
                 TerminalKeyChip("clear", enabled = canSend) { sendRaw("clear\r") }
             }
 
@@ -624,6 +699,218 @@ fun ContainerTerminalOverlay(
                 }
             }
         }
+    }
+
+    if (showCopyDialog) {
+        // Snapshot once on dialog open (NOT keyed on bufferVersion) so live streaming output
+        // like `tail -f` never causes continuous full-scrollback recomputation on the UI thread.
+        val cmdOutputs = remember(terminalBuffer, showCopyDialog) {
+            terminalBuffer.commandOutputs()
+        }
+        val latestOutput = cmdOutputs.firstOrNull()
+        val allOutputText = remember(terminalBuffer, showCopyDialog) {
+            terminalBuffer.allPlainText()
+        }
+        val allLineCount = if (allOutputText.isBlank()) 0 else allOutputText.count { it == '\n' } + 1
+
+        AlertDialog(
+            onDismissRequest = { showCopyDialog = false },
+            title = { Text(s.terminalCopyDialogTitle) },
+            text = {
+                if (allOutputText.isBlank()) {
+                    Text(
+                        text = s.terminalCopyEmpty,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (latestOutput != null) {
+                            Button(
+                                onClick = {
+                                    copyToClipboard(latestOutput.output)
+                                    showCopyDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "${s.terminalCopyLastOutput} (${s.terminalCopyLinesCount(latestOutput.lineCount)})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(allOutputText)
+                                showCopyDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "${s.terminalCopyAllOutput} (${s.terminalCopyLinesCount(allLineCount)})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (cmdOutputs.isNotEmpty()) {
+                            HorizontalDivider()
+                            Text(
+                                text = s.terminalCopyRecentCommands,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            cmdOutputs.take(12).forEach { entry ->
+                                val previewLine = entry.output.lineSequence()
+                                    .firstOrNull { it.isNotBlank() }
+                                    .orEmpty()
+                                    .take(90)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = entry.command.ifBlank { s.terminalCopyFullOutputTitle },
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = s.terminalCopyLinesCount(entry.lineCount),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (previewLine.isNotBlank()) {
+                                            Text(
+                                                text = previewLine,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    showCopyDialog = false
+                                                    inspectingOutput = entry
+                                                },
+                                            ) {
+                                                Text(s.terminalCopyViewFull)
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    copyToClipboard(entry.output)
+                                                    showCopyDialog = false
+                                                },
+                                            ) {
+                                                Text(s.terminalCopyAction)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCopyDialog = false }) {
+                    Text(s.commonClose)
+                }
+            },
+        )
+    }
+
+    inspectingOutput?.let { entry ->
+        // Chunk large outputs into 40-line LazyColumn blocks so even 2500-line outputs open
+        // instantaneously without main-thread Skia layout freezes while staying freely selectable.
+        val previewChunks = remember(entry.id, entry.output) {
+            entry.output.lines().chunked(40).map { it.joinToString("\n") }
+        }
+        AlertDialog(
+            onDismissRequest = { inspectingOutput = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = entry.command.ifBlank { s.terminalCopyFullOutputTitle },
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${s.terminalCopyFullOutputTitle} · ${s.terminalCopyLinesCount(entry.lineCount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 420.dp),
+                ) {
+                    SelectionContainer {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            itemsIndexed(previewChunks, key = { idx, _ -> idx }) { _, chunk ->
+                                Text(
+                                    text = chunk,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        lineHeight = 18.sp,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        copyToClipboard(entry.output)
+                        inspectingOutput = null
+                    },
+                ) {
+                    Text(s.terminalCopyAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectingOutput = null }) {
+                    Text(s.commonClose)
+                }
+            },
+        )
     }
 
     if (showAiDialog && onAskAi != null) {

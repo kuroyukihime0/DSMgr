@@ -700,4 +700,37 @@ object StringsEn : DsmgrStrings {
             }
         }
     }
+
+    override val dockerCheckUpdates = "Check Updates"
+    override val dockerCheckingUpdates = "Checking image updates…"
+    override val dockerUpdateAvailableBadge = "Update"
+    override val dockerUpdateAction = "Update"
+    override val dockerUpdateAll: (Int) -> String = { "Update All ($it)" }
+    override val dockerUpdatesFoundSummary: (Int) -> String = { "$it image update(s) available" }
+    override val dockerAllUpToDate = "All floating-tag images are up to date"
+    override val dockerIncludePinnedTags = "Include pinned tags"
+    override val dockerUpdateDialogTitle = "Update Image & Recreate"
+    override val dockerUpdateAffectedProjects = "Compose projects to rebuild"
+    override val dockerUpdateAffectedContainers = "Standalone containers to recreate (restores running state)"
+    override val dockerUpdateNoAffected = "No linked containers or projects; will only pull the latest image."
+    override val dockerUpdatePruneOld = "Prune replaced dangling images (<none>) after update"
+    override val dockerUpdateStart = "Start Update"
+    override val dockerUpdateProgressTitle = "Updating Image"
+    override val dockerUpdatePhasePulling: (String) -> String = { "Pulling latest image: $it" }
+    override val dockerUpdatePhaseUpgrading: (String) -> String = { "Upgrading natively via DSM: $it" }
+    override val dockerUpdatePhaseRebuilding: (String) -> String = { "Rebuilding Compose project: $it" }
+    override val dockerUpdatePhaseRecreating: (String) -> String = { "Recreating container: $it" }
+    override val dockerUpdatePhasePruning = "Pruning dangling images…"
+    override val dockerUpdateSucceeded: (String) -> String = { "Updated: $it" }
+
+    override val terminalCopyAction = "Copy"
+    override val terminalCopyDialogTitle = "Copy Terminal Output"
+    override val terminalCopyLastOutput = "Copy Last Command Output"
+    override val terminalCopyAllOutput = "Copy All Output"
+    override val terminalCopyRecentCommands = "Copy single command output (full scrollback)"
+    override val terminalCopyViewFull = "Inspect"
+    override val terminalCopyLinesCount: (Int) -> String = { "$it lines" }
+    override val terminalCopyCopiedNotice: (Int) -> String = { "Copied $it line(s) to clipboard" }
+    override val terminalCopyEmpty = "No terminal output to copy yet"
+    override val terminalCopyFullOutputTitle = "Full Output (Free Selection)"
 }

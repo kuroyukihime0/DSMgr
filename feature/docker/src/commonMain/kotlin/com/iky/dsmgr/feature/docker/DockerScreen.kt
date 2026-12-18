@@ -26,12 +26,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,14 +56,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.iky.dsmgr.core.api.DockerImageRefUtils
 import com.iky.dsmgr.core.data.ContainerRepository
 import com.iky.dsmgr.core.data.HostShellSpec
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DockerUpdatePhase
+import com.iky.dsmgr.core.model.DockerUpdateProgress
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.ImageUpdateInfo
+import com.iky.dsmgr.core.model.ImageUpdateState
 import com.iky.dsmgr.core.ui.components.BindPagerTabSync
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
 import com.iky.dsmgr.core.ui.components.DsmgrCard
@@ -80,6 +88,10 @@ import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -99,7 +111,15 @@ private data class PendingConfirm(
     val title: String,
     val message: String,
     val confirmLabel: String,
+    val isDestructive: Boolean = true,
     val onConfirm: suspend () -> Unit,
+)
+
+private data class PendingImageUpdate(
+    val image: DockerImage,
+    val tag: String,
+    val affectedProjects: List<DockerProject>,
+    val affectedContainers: List<DockerContainer>,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -153,8 +173,19 @@ fun DockerScreen(
     var isSavingYaml by remember { mutableStateOf(false) }
     var yamlLoadSeq by remember { mutableStateOf(0) }
 
-    // Image pull dialog
+    // Image pull & update dialogs
     var showPullImageDialog by remember { mutableStateOf(false) }
+    var imageUpdates by remember { mutableStateOf<Map<String, ImageUpdateInfo>>(containerRepository.getCachedImageUpdates()) }
+    var isCheckingUpdates by remember { mutableStateOf(false) }
+    var includePinnedTags by rememberSaveable { mutableStateOf(false) }
+    var isPreparingUpdatePlan by remember { mutableStateOf(false) }
+    var pendingImageUpdate by remember { mutableStateOf<PendingImageUpdate?>(null) }
+    var pruneOldAfterUpdate by rememberSaveable { mutableStateOf(true) }
+    var activeUpdateProgress by remember { mutableStateOf<DockerUpdateProgress?>(null) }
+    var activeUpdateTitle by remember { mutableStateOf("") }
+    var isUpdatingImage by remember { mutableStateOf(false) }
+    var activeUpdateJob by remember { mutableStateOf<Job?>(null) }
+    var hideUpdateDialog by remember { mutableStateOf(false) }
 
     // Confirmation dialog for destructive actions (delete, force stop, clean)
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) }
@@ -284,6 +315,240 @@ fun DockerScreen(
         }
     }
 
+    suspend fun checkImageUpdates(forceRefresh: Boolean) {
+        if (isCheckingUpdates) return
+        isCheckingUpdates = true
+        try {
+            val currentImages = if (images.isEmpty()) {
+                when (val res = containerRepository.listImages()) {
+                    is DsmResult.Success -> {
+                        images = res.data
+                        loadedTabs = loadedTabs + DockerTab.IMAGES
+                        res.data
+                    }
+                    is DsmResult.Failure -> {
+                        errorText = s.dockerLoadFailed(s.errorMessage(res.error))
+                        return
+                    }
+                }
+            } else {
+                images
+            }
+            val resultMap = containerRepository.checkImagesForUpdates(
+                images = currentImages,
+                forceRefresh = forceRefresh,
+                includePinned = includePinnedTags,
+            )
+            imageUpdates = resultMap
+            val availableCount = resultMap.values.count { it.state == ImageUpdateState.UPDATE_AVAILABLE }
+            val failedEntries = resultMap.values.filter { it.state == ImageUpdateState.CHECK_FAILED }
+            if (availableCount > 0) {
+                errorText = null
+                statusText = s.dockerUpdatesFoundSummary(availableCount)
+            } else if (failedEntries.isNotEmpty()) {
+                val sampleErr = failedEntries.first().errorMessage.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                statusText = null
+                errorText = "${s.dockerCheckUpdates}: ${failedEntries.size} failed$sampleErr"
+            } else {
+                errorText = null
+                statusText = s.dockerAllUpToDate
+            }
+        } finally {
+            isCheckingUpdates = false
+        }
+    }
+
+    suspend fun resolveUpdatePlan(image: DockerImage, tag: String): PendingImageUpdate {
+        // Always refresh containers & projects before building an update plan so running state
+        // and project membership are never stale.
+        val allContainers = when (val res = containerRepository.listContainers()) {
+            is DsmResult.Success -> {
+                containers = res.data
+                loadedTabs = loadedTabs + DockerTab.CONTAINERS
+                res.data
+            }
+            is DsmResult.Failure -> containers
+        }
+        val allProjects = when (val res = containerRepository.listProjects()) {
+            is DsmResult.Success -> {
+                projects = res.data
+                loadedTabs = loadedTabs + DockerTab.PROJECTS
+                res.data
+            }
+            is DsmResult.Failure -> projects
+        }
+
+        val targetRef = "${image.repository}:$tag"
+        val matchingContainers = allContainers.filter { DockerImageRefUtils.sameImageRef(it.image, targetRef) }
+
+        // Concurrently fetch missing project YAMLs so Compose matching is fast and accurate.
+        val projectYamls = coroutineScope {
+            allProjects.map { project ->
+                async {
+                    val yaml = project.content.ifBlank {
+                        (containerRepository.getProject(project.id) as? DsmResult.Success)?.data?.content.orEmpty()
+                    }
+                    project to yaml
+                }
+            }.awaitAll()
+        }
+
+        val affectedProjects = mutableListOf<DockerProject>()
+        val affectedProjectIds = mutableSetOf<String>()
+        val affectedProjectNames = mutableSetOf<String>()
+        val composeDeclaredContainerNames = mutableSetOf<String>()
+
+        for ((project, yaml) in projectYamls) {
+            val explicitNames = DockerImageRefUtils.extractComposeContainerNames(yaml)
+            val matchedByContainer = matchingContainers.any { c ->
+                (c.projectId.isNotBlank() && c.projectId == project.id) ||
+                    (c.projectName.isNotBlank() && c.projectName.equals(project.name, ignoreCase = true)) ||
+                    c.name.lowercase() in explicitNames
+            }
+            val composeImages = DockerImageRefUtils.extractComposeImages(yaml)
+            val matchedByYaml = composeImages.any { DockerImageRefUtils.sameImageRef(it, targetRef) }
+            if (matchedByContainer || matchedByYaml) {
+                affectedProjects.add(project)
+                affectedProjectIds.add(project.id)
+                affectedProjectNames.add(project.name.lowercase())
+                composeDeclaredContainerNames.addAll(explicitNames)
+            }
+        }
+
+        val standaloneContainers = matchingContainers.filterNot { c ->
+            HostShellSpec.isManagedContainerName(c.name) ||
+                (c.projectId.isNotBlank() && c.projectId in affectedProjectIds) ||
+                (c.projectName.isNotBlank() && c.projectName.lowercase() in affectedProjectNames) ||
+                c.name.lowercase() in composeDeclaredContainerNames
+        }
+
+        return PendingImageUpdate(
+            image = image,
+            tag = tag,
+            affectedProjects = affectedProjects,
+            affectedContainers = standaloneContainers,
+        )
+    }
+
+    fun openImageUpdateDialog(image: DockerImage, tag: String) {
+        if (isPreparingUpdatePlan || isUpdatingImage) return
+        scope.launch {
+            isPreparingUpdatePlan = true
+            try {
+                pendingImageUpdate = resolveUpdatePlan(image, tag)
+            } finally {
+                isPreparingUpdatePlan = false
+            }
+        }
+    }
+
+    fun executeImageUpdate(plan: PendingImageUpdate, pruneOld: Boolean) {
+        if (isUpdatingImage) return
+        val displayRef = "${plan.image.repository}:${plan.tag}"
+        hideUpdateDialog = false
+        activeUpdateJob = scope.launch {
+            isUpdatingImage = true
+            activeUpdateTitle = displayRef
+            activeUpdateProgress = DockerUpdateProgress(
+                phase = DockerUpdatePhase.PULLING_IMAGE,
+                detail = displayRef,
+                currentStep = 1,
+                totalSteps = 1 + plan.affectedProjects.size + plan.affectedContainers.size + if (pruneOld) 1 else 0,
+            )
+            try {
+                when (
+                    val res = containerRepository.updateImageAndRestart(
+                        image = plan.image,
+                        tag = plan.tag,
+                        affectedProjects = plan.affectedProjects,
+                        affectedContainers = plan.affectedContainers,
+                        pruneOldImages = pruneOld,
+                        onProgress = { progress -> activeUpdateProgress = progress },
+                    )
+                ) {
+                    is DsmResult.Success -> {
+                        errorText = null
+                        statusText = s.dockerUpdateSucceeded(displayRef)
+                        imageUpdates = containerRepository.getCachedImageUpdates()
+                        reload(DockerTab.IMAGES)
+                        if (DockerTab.CONTAINERS in loadedTabs || plan.affectedContainers.isNotEmpty() || plan.affectedProjects.isNotEmpty()) {
+                            reload(DockerTab.CONTAINERS)
+                        }
+                        if (DockerTab.PROJECTS in loadedTabs || plan.affectedProjects.isNotEmpty()) {
+                            reload(DockerTab.PROJECTS)
+                        }
+                    }
+                    is DsmResult.Failure -> {
+                        statusText = null
+                        errorText = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
+                    }
+                }
+            } finally {
+                isUpdatingImage = false
+                activeUpdateProgress = null
+                activeUpdateJob = null
+                hideUpdateDialog = false
+            }
+        }
+    }
+
+    fun executeUpdateAll(targets: List<Pair<DockerImage, String>>) {
+        if (isUpdatingImage || targets.isEmpty()) return
+        hideUpdateDialog = false
+        activeUpdateJob = scope.launch {
+            isUpdatingImage = true
+            var updatedCount = 0
+            var lastError: String? = null
+            val rebuiltProjectIds = mutableSetOf<String>()
+            val recreatedContainerNames = mutableSetOf<String>()
+            try {
+                // Phase 1: resolve plans for all targets upfront and deduplicate projects/containers
+                val resolvedPlans = targets.map { (img, tag) -> resolveUpdatePlan(img, tag) }
+                // Phase 2: pull & rebuild without duplicating the same project or container
+                resolvedPlans.forEachIndexed { idx, plan ->
+                    val displayRef = "${plan.image.repository}:${plan.tag}"
+                    activeUpdateTitle = "${idx + 1}/${resolvedPlans.size} · $displayRef"
+                    val uniqueProjects = plan.affectedProjects.filter { it.id !in rebuiltProjectIds }
+                    val uniqueContainers = plan.affectedContainers.filter { it.name !in recreatedContainerNames }
+                    val res = containerRepository.updateImageAndRestart(
+                        image = plan.image,
+                        tag = plan.tag,
+                        affectedProjects = uniqueProjects,
+                        affectedContainers = uniqueContainers,
+                        pruneOldImages = pruneOldAfterUpdate && idx == resolvedPlans.lastIndex,
+                        onProgress = { progress -> activeUpdateProgress = progress },
+                    )
+                    when (res) {
+                        is DsmResult.Success -> {
+                            updatedCount++
+                            rebuiltProjectIds.addAll(uniqueProjects.map { it.id })
+                            recreatedContainerNames.addAll(uniqueContainers.map { it.name })
+                        }
+                        is DsmResult.Failure -> lastError = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
+                    }
+                }
+                imageUpdates = containerRepository.getCachedImageUpdates()
+                reload(DockerTab.IMAGES)
+                reload(DockerTab.CONTAINERS)
+                if (DockerTab.PROJECTS in loadedTabs) {
+                    reload(DockerTab.PROJECTS)
+                }
+                if (lastError != null) {
+                    errorText = lastError
+                    statusText = if (updatedCount > 0) s.dockerUpdateSucceeded("$updatedCount/${targets.size}") else null
+                } else {
+                    errorText = null
+                    statusText = s.dockerUpdateSucceeded("$updatedCount/${targets.size}")
+                }
+            } finally {
+                isUpdatingImage = false
+                activeUpdateProgress = null
+                activeUpdateJob = null
+                hideUpdateDialog = false
+            }
+        }
+    }
+
     OnGlobalRefresh {
         reload(activeTab)
     }
@@ -314,11 +579,32 @@ fun DockerScreen(
         }
     }
 
-    val filteredImages = remember(images, searchQuery) {
+    val updatableImageTargets = remember(images, imageUpdates) {
+        buildList {
+            images.forEach { img ->
+                val validTags = img.tags.filter { it.isNotBlank() && it != "<none>" }
+                validTags.forEach { tag ->
+                    val key = DockerImageRefUtils.imageKey(img.repository, tag)
+                    val isUpdatable = img.dsmUpgradable || imageUpdates[key]?.state == ImageUpdateState.UPDATE_AVAILABLE
+                    if (isUpdatable) add(img to tag)
+                }
+            }
+        }
+    }
+
+    val filteredImages = remember(images, searchQuery, imageUpdates) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) images else images.filter {
+        val matched = if (q.isEmpty()) images else images.filter {
             it.repository.lowercase().contains(q) || it.tags.any { t -> t.lowercase().contains(q) }
         }
+        matched.sortedWith(
+            compareByDescending<DockerImage> { img ->
+                img.dsmUpgradable || img.tags.any { t ->
+                    t.isNotBlank() && t != "<none>" &&
+                        imageUpdates[DockerImageRefUtils.imageKey(img.repository, t)]?.state == ImageUpdateState.UPDATE_AVAILABLE
+                }
+            }.thenBy { it.repository.lowercase() },
+        )
     }
 
     val subtitle = when (activeTab) {
@@ -447,6 +733,17 @@ fun DockerScreen(
             placeholder = s.dockerSearchPlaceholder,
         )
 
+        if (isUpdatingImage && hideUpdateDialog) {
+            DsmgrBanner(
+                text = "${s.dockerUpdateProgressTitle}: $activeUpdateTitle",
+                isError = false,
+                actionLabel = s.dockerUpdateProgressTitle,
+                onAction = { hideUpdateDialog = false },
+            )
+        } else if (isPreparingUpdatePlan) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
         if (errorText != null) {
             DsmgrBanner(
                 text = errorText.orEmpty(),
@@ -515,10 +812,37 @@ fun DockerScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                 itemsIndexed(filteredContainers, key = { idx, it -> "${it.name}_$idx" }) { _, container ->
+                                    val containerParsed = DockerImageRefUtils.parse(container.image)
+                                    val containerUpdateAvailable = containerParsed?.let { parsed ->
+                                        imageUpdates[parsed.canonicalKey]?.state == ImageUpdateState.UPDATE_AVAILABLE ||
+                                            images.any { img ->
+                                                img.dsmUpgradable && img.tags.any { t ->
+                                                    DockerImageRefUtils.imageKey(img.repository, t) == parsed.canonicalKey
+                                                }
+                                            }
+                                    } ?: false
                                     ContainerCard(
                                         container = container,
                                         s = s,
                                         isBusy = container.name in busyKeys,
+                                        hasImageUpdate = containerUpdateAvailable,
+                                        onUpdateImage = if (containerUpdateAvailable) {
+                                            val parsed = containerParsed!!
+                                            {
+                                                val matchedImg = images.firstOrNull { img ->
+                                                    img.tags.any { t ->
+                                                        DockerImageRefUtils.imageKey(img.repository, t) == parsed.canonicalKey
+                                                    }
+                                                } ?: DockerImage(
+                                                    id = "",
+                                                    repository = parsed.rawRepositoryWithoutTag,
+                                                    tags = listOf(parsed.tag),
+                                                )
+                                                openImageUpdateDialog(matchedImg, parsed.tag)
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         onStart = { runBusyAction(container.name, s.dockerActionStart) { containerRepository.start(container.name) } },
                                         onStop = { runBusyAction(container.name, s.dockerActionStop) { containerRepository.stop(container.name) } },
                                         onForceStop = {
@@ -579,10 +903,39 @@ fun DockerScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 itemsIndexed(filteredProjects, key = { idx, it -> "${it.id}_$idx" }) { _, project ->
+                                    val projectUpdatableTarget = remember(project, images, containers, imageUpdates) {
+                                        val refs = DockerImageRefUtils.extractComposeImages(project.content) +
+                                            containers.filter { c ->
+                                                (c.projectId.isNotBlank() && c.projectId == project.id) ||
+                                                    (c.projectName.isNotBlank() && c.projectName.equals(project.name, ignoreCase = true))
+                                            }.map { it.image }
+                                        refs.firstNotNullOfOrNull { ref ->
+                                            val parsed = DockerImageRefUtils.parse(ref) ?: return@firstNotNullOfOrNull null
+                                            val updatable = imageUpdates[parsed.canonicalKey]?.state == ImageUpdateState.UPDATE_AVAILABLE ||
+                                                images.any { img ->
+                                                    img.dsmUpgradable && img.tags.any { t ->
+                                                        DockerImageRefUtils.imageKey(img.repository, t) == parsed.canonicalKey
+                                                    }
+                                                }
+                                            if (!updatable) return@firstNotNullOfOrNull null
+                                            val img = images.firstOrNull { i ->
+                                                i.tags.any { t -> DockerImageRefUtils.imageKey(i.repository, t) == parsed.canonicalKey }
+                                            } ?: DockerImage(
+                                                id = "",
+                                                repository = parsed.rawRepositoryWithoutTag,
+                                                tags = listOf(parsed.tag),
+                                            )
+                                            img to parsed.tag
+                                        }
+                                    }
                                     ComposeProjectCard(
                                         project = project,
                                         s = s,
                                         isBusy = project.id in busyKeys,
+                                        hasImageUpdate = projectUpdatableTarget != null,
+                                        onUpdateImage = projectUpdatableTarget?.let { (img, tag) ->
+                                            { openImageUpdateDialog(img, tag) }
+                                        },
                                         onStart = { runBusyAction(project.id, s.dockerActionStart, project.name) { containerRepository.startProject(project.id) } },
                                         onStop = { runBusyAction(project.id, s.dockerActionStop, project.name) { containerRepository.stopProject(project.id) } },
                                         onRestart = { runBusyAction(project.id, s.dockerActionRestart, project.name) { containerRepository.restartProject(project.id) } },
@@ -643,71 +996,172 @@ fun DockerScreen(
                 }
 
                 DockerTab.IMAGES -> {
-                    when {
-                        (loadingTab == DockerTab.IMAGES || DockerTab.IMAGES !in loadedTabs) && images.isEmpty() -> {
-                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                        }
-
-                        filteredImages.isEmpty() -> {
-                            DsmgrEmptyState(text = s.dockerImagesEmpty)
-                        }
-
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = bottomDockPadding),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                itemsIndexed(filteredImages, key = { idx, it -> "${it.repository}:${it.tags.joinToString(",")}:${it.id}_$idx" }) { _, image ->
-                                    val firstTag = image.tags.firstOrNull()?.takeIf { it.isNotBlank() && it != "<none>" }
-                                    val busyKey = if (firstTag != null) "${image.repository}:$firstTag" else image.id.ifBlank { image.repository }
-                                    DsmgrCard(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(16.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = isCheckingUpdates,
+                                enabled = !isCheckingUpdates && !isUpdatingImage,
+                                onClick = { scope.launch { checkImageUpdates(forceRefresh = true) } },
+                                label = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (isCheckingUpdates) {
+                                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                                        }
+                                        Text(if (isCheckingUpdates) s.dockerCheckingUpdates else s.dockerCheckUpdates)
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            FilterChip(
+                                selected = includePinnedTags,
+                                enabled = !isCheckingUpdates && !isUpdatingImage,
+                                onClick = { includePinnedTags = !includePinnedTags },
+                                label = { Text(s.dockerIncludePinnedTags) },
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            if (updatableImageTargets.size >= 2) {
+                                FilterChip(
+                                    selected = true,
+                                    enabled = !isUpdatingImage && !isCheckingUpdates,
+                                    onClick = {
+                                        pendingConfirm = PendingConfirm(
+                                            title = s.dockerUpdateAll(updatableImageTargets.size),
+                                            message = updatableImageTargets.joinToString("\n") { (img, tag) -> "• ${img.repository}:$tag" },
+                                            confirmLabel = s.dockerUpdateStart,
+                                            isDestructive = false,
                                         ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Text(
-                                                    text = image.repository,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "${image.tags.joinToString(", ").ifBlank { "<none>" }}  ·  ${formatImageSize(image.sizeBytes)}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                            if (busyKey in busyKeys) {
-                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                            } else if (firstTag != null || image.id.isNotBlank()) {
-                                                val deleteRepo = image.repository.takeIf { it.isNotBlank() && it != "<none>" } ?: image.id
-                                                val deleteTag = firstTag ?: ""
-                                                IconButton(
-                                                    onClick = {
-                                                        pendingConfirm = PendingConfirm(
-                                                            title = s.dockerActionDelete,
-                                                            message = s.dockerDeleteConfirm(busyKey),
-                                                            confirmLabel = s.dockerActionDelete,
+                                            executeUpdateAll(updatableImageTargets)
+                                        }
+                                    },
+                                    label = { Text(s.dockerUpdateAll(updatableImageTargets.size)) },
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when {
+                                (loadingTab == DockerTab.IMAGES || DockerTab.IMAGES !in loadedTabs) && images.isEmpty() -> {
+                                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                                }
+
+                                filteredImages.isEmpty() -> {
+                                    DsmgrEmptyState(text = s.dockerImagesEmpty)
+                                }
+
+                                else -> {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(bottom = bottomDockPadding),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        itemsIndexed(filteredImages, key = { idx, it -> "${it.repository}:${it.tags.joinToString(",")}:${it.id}_$idx" }) { _, image ->
+                                            val validTags = image.tags.filter { it.isNotBlank() && it != "<none>" }
+                                            val firstTag = validTags.firstOrNull()
+                                            val updatableTag = validTags.firstOrNull { t ->
+                                                imageUpdates[DockerImageRefUtils.imageKey(image.repository, t)]?.state == ImageUpdateState.UPDATE_AVAILABLE
+                                            } ?: firstTag?.takeIf { image.dsmUpgradable }
+                                            val busyKey = if (firstTag != null) "${image.repository}:$firstTag" else image.id.ifBlank { image.repository }
+                                            val hasUpdate = updatableTag != null
+                                            DsmgrCard(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(16.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                         ) {
-                                                            runBusyAction(busyKey, s.dockerActionDelete) {
-                                                                containerRepository.deleteImage(deleteRepo, deleteTag)
+                                                            Text(
+                                                                text = image.repository,
+                                                                style = MaterialTheme.typography.titleSmall,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false),
+                                                            )
+                                                            if (hasUpdate) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    color = palette.statusWarning.copy(alpha = palette.accentBadgeAlpha + 0.04f),
+                                                                ) {
+                                                                    Text(
+                                                                        text = s.dockerUpdateAvailableBadge,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = palette.statusWarning,
+                                                                        maxLines = 1,
+                                                                        softWrap = false,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                                    )
+                                                                }
                                                             }
                                                         }
-                                                    },
-                                                ) {
-                                                    Icon(
-                                                        imageVector = DsmgrIcons.Delete,
-                                                        contentDescription = s.dockerActionDelete,
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                    )
+                                                        Text(
+                                                            text = "${image.tags.joinToString(", ").ifBlank { "<none>" }}  ·  ${formatImageSize(image.sizeBytes)}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    if (busyKey in busyKeys) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                                    } else {
+                                                        if (updatableTag != null && image.repository != "<none>" && hasUpdate) {
+                                                            Surface(
+                                                                onClick = { openImageUpdateDialog(image, updatableTag) },
+                                                                enabled = !isUpdatingImage && !isPreparingUpdatePlan,
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                            ) {
+                                                                Text(
+                                                                    text = s.dockerUpdateAction,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                    maxLines = 1,
+                                                                    softWrap = false,
+                                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        if (firstTag != null || image.id.isNotBlank()) {
+                                                            val deleteRepo = image.repository.takeIf { it.isNotBlank() && it != "<none>" } ?: image.id
+                                                            val deleteTag = firstTag ?: ""
+                                                            IconButton(
+                                                                onClick = {
+                                                                    pendingConfirm = PendingConfirm(
+                                                                        title = s.dockerActionDelete,
+                                                                        message = s.dockerDeleteConfirm(busyKey),
+                                                                        confirmLabel = s.dockerActionDelete,
+                                                                    ) {
+                                                                        runBusyAction(busyKey, s.dockerActionDelete) {
+                                                                            containerRepository.deleteImage(deleteRepo, deleteTag)
+                                                                        }
+                                                                    }
+                                                                },
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = DsmgrIcons.Delete,
+                                                                    contentDescription = s.dockerActionDelete,
+                                                                    tint = MaterialTheme.colorScheme.error,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1092,7 +1546,165 @@ fun DockerScreen(
         )
     }
 
-    // Confirmation dialog (delete, force stop, clean)
+    // One-click image update & auto-recreate confirmation dialog
+    pendingImageUpdate?.let { plan ->
+        val displayRef = "${plan.image.repository}:${plan.tag}"
+        AlertDialog(
+            onDismissRequest = { pendingImageUpdate = null },
+            title = { Text(s.dockerUpdateDialogTitle) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = displayRef,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (plan.affectedProjects.isEmpty() && plan.affectedContainers.isEmpty()) {
+                        Text(
+                            text = s.dockerUpdateNoAffected,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        if (plan.affectedProjects.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = s.dockerUpdateAffectedProjects,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                plan.affectedProjects.forEach { proj ->
+                                    Text(
+                                        text = "• ${proj.name} (${proj.status})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        if (plan.affectedContainers.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = s.dockerUpdateAffectedContainers,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                plan.affectedContainers.forEach { c ->
+                                    val st = if (c.isRunning) s.commonRunning else s.commonStopped
+                                    Text(
+                                        text = "• ${c.name} ($st)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = pruneOldAfterUpdate,
+                            onCheckedChange = { pruneOldAfterUpdate = it },
+                        )
+                        Text(
+                            text = s.dockerUpdatePruneOld,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingImageUpdate = null
+                        executeImageUpdate(plan, pruneOldAfterUpdate)
+                    },
+                ) {
+                    Text(s.dockerUpdateStart)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImageUpdate = null }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
+    }
+
+    // Live image update progress dialog (cancellable while pulling; hideable once recreating)
+    activeUpdateProgress?.takeIf { !hideUpdateDialog }?.let { progress ->
+        val phaseText = when (progress.phase) {
+            DockerUpdatePhase.PULLING_IMAGE -> {
+                val base = s.dockerUpdatePhasePulling(progress.detail)
+                if (progress.downloadedBytes > 0L) "$base (${formatImageSize(progress.downloadedBytes)})" else base
+            }
+            DockerUpdatePhase.UPGRADING_NATIVE -> {
+                val base = s.dockerUpdatePhaseUpgrading(progress.detail)
+                if (progress.downloadedBytes > 0L) "$base (${formatImageSize(progress.downloadedBytes)})" else base
+            }
+            DockerUpdatePhase.REBUILDING_PROJECTS -> s.dockerUpdatePhaseRebuilding(progress.detail)
+            DockerUpdatePhase.RECREATING_CONTAINERS -> s.dockerUpdatePhaseRecreating(progress.detail)
+            DockerUpdatePhase.PRUNING_IMAGES -> s.dockerUpdatePhasePruning
+            DockerUpdatePhase.COMPLETED -> s.dockerUpdateSucceeded(progress.detail)
+        }
+        val canSafelyCancel = progress.phase == DockerUpdatePhase.PULLING_IMAGE ||
+            progress.phase == DockerUpdatePhase.UPGRADING_NATIVE
+        AlertDialog(
+            onDismissRequest = { hideUpdateDialog = true },
+            title = { Text(s.dockerUpdateProgressTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activeUpdateTitle.isNotBlank()) {
+                        Text(
+                            text = activeUpdateTitle,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = phaseText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (progress.totalSteps > 0) {
+                        LinearProgressIndicator(
+                            progress = { (progress.currentStep.toFloat() / progress.totalSteps.toFloat()).coerceIn(0.08f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { hideUpdateDialog = true }) {
+                    Text(s.commonClose)
+                }
+            },
+            dismissButton = if (canSafelyCancel) {
+                {
+                    TextButton(
+                        onClick = {
+                            activeUpdateJob?.cancel()
+                            hideUpdateDialog = false
+                        },
+                    ) {
+                        Text(s.commonCancel, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    // Confirmation dialog (delete, force stop, clean, batch update)
     pendingConfirm?.let { req ->
         AlertDialog(
             onDismissRequest = { pendingConfirm = null },
@@ -1105,7 +1717,10 @@ fun DockerScreen(
                         scope.launch { req.onConfirm() }
                     },
                 ) {
-                    Text(req.confirmLabel, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = req.confirmLabel,
+                        color = if (req.isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
                 }
             },
             dismissButton = {
@@ -1156,6 +1771,8 @@ private fun ContainerCard(
     container: DockerContainer,
     s: DsmgrStrings,
     isBusy: Boolean,
+    hasImageUpdate: Boolean = false,
+    onUpdateImage: (() -> Unit)? = null,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onForceStop: () -> Unit,
@@ -1206,6 +1823,22 @@ private fun ContainerCard(
                                     text = s.hostShellManagedBadge,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.accentTeal,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        if (hasImageUpdate && onUpdateImage != null) {
+                            Surface(
+                                onClick = onUpdateImage,
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.statusWarning.copy(alpha = palette.accentBadgeAlpha + 0.04f),
+                            ) {
+                                Text(
+                                    text = s.dockerUpdateAvailableBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.statusWarning,
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
@@ -1348,6 +1981,22 @@ private fun ContainerCard(
                                         },
                                     )
                                 }
+                                if (hasImageUpdate && onUpdateImage != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(s.dockerUpdateAction) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = DsmgrIcons.Download,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onUpdateImage()
+                                        },
+                                    )
+                                }
                                 if (onAskAi != null) {
                                     DropdownMenuItem(
                                         text = { Text(s.dockerAskAi) },
@@ -1401,6 +2050,8 @@ private fun ComposeProjectCard(
     project: DockerProject,
     s: DsmgrStrings,
     isBusy: Boolean,
+    hasImageUpdate: Boolean = false,
+    onUpdateImage: (() -> Unit)? = null,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onRestart: () -> Unit,
@@ -1438,7 +2089,24 @@ private fun ComposeProjectCard(
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (hasImageUpdate && onUpdateImage != null) {
+                            Surface(
+                                onClick = onUpdateImage,
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.statusWarning.copy(alpha = palette.accentBadgeAlpha + 0.04f),
+                            ) {
+                                Text(
+                                    text = s.dockerUpdateAvailableBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.statusWarning,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                     }
                     if (project.path.isNotBlank()) {
                         Text(

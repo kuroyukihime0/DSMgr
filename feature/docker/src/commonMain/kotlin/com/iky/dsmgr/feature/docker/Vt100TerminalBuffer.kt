@@ -10,6 +10,13 @@ internal data class RenderedTerminalLine(
     val text: AnnotatedString,
 )
 
+internal data class TerminalCommandOutput(
+    val id: Long,
+    val command: String,
+    val output: String,
+    val lineCount: Int,
+)
+
 /**
  * Pure-Kotlin VT100/xterm 2D terminal screen buffer for KMP (Android / iOS / Desktop).
  *
@@ -24,7 +31,7 @@ internal data class RenderedTerminalLine(
 internal class Vt100TerminalBuffer(
     initialRows: Int = 24,
     initialCols: Int = 80,
-    private val maxScrollback: Int = 1200,
+    private val maxScrollback: Int = 2500,
     private val defaultFg: Color = Color(0xFFE5EDF9),
     private val defaultBg: Color = Color(0xFF0B1120),
 ) {
@@ -39,24 +46,28 @@ internal class Vt100TerminalBuffer(
     private class ScreenLine(val id: Long) {
         val cells = ArrayList<Cell>()
         var cached: AnnotatedString? = null
+        var wrappedFromPrev: Boolean = false
 
         fun invalidate() {
             cached = null
         }
 
         fun clear() {
+            wrappedFromPrev = false
             if (cells.isNotEmpty()) {
                 cells.clear()
                 invalidate()
             }
         }
 
-        fun plainText(): String {
+        fun rawText(): String {
             if (cells.isEmpty()) return ""
             val sb = StringBuilder(cells.size)
             for (c in cells) sb.append(c.ch)
-            return sb.toString().trimEnd()
+            return sb.toString()
         }
+
+        fun plainText(): String = rawText().trimEnd()
 
         fun render(defaultFg: Color, defaultBg: Color): AnnotatedString {
             cached?.let { return it }
@@ -144,8 +155,37 @@ internal class Vt100TerminalBuffer(
     private var currentBold = false
     private var currentInverse = false
 
+    private data class CommandMarker(
+        val id: Long,
+        val command: String,
+        val startLineId: Long,
+    )
+
+    private var nextCommandMarkerId = 1L
+    private val commandMarkers = ArrayList<CommandMarker>()
+
     private val pendingEsc = StringBuilder()
     private var inEsc = false
+
+    /**
+     * Records a user-submitted command at the current primary cursor line so its full output
+     * (even across dozens of screens in scrollback) can be extracted and copied in one tap.
+     */
+    fun recordCommandSent(command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty() || isAlternateScreen) return
+        val currentLineId = primaryScreen[cursorRow.coerceIn(0, primaryScreen.lastIndex)].id
+        commandMarkers.add(
+            CommandMarker(
+                id = nextCommandMarkerId++,
+                command = trimmed,
+                startLineId = currentLineId,
+            ),
+        )
+        if (commandMarkers.size > MAX_COMMAND_MARKERS) {
+            commandMarkers.removeAt(0)
+        }
+    }
 
     fun resize(newRows: Int, newCols: Int) {
         val targetRows = newRows.coerceIn(6, 120)
@@ -208,6 +248,7 @@ internal class Vt100TerminalBuffer(
 
     fun clear() {
         scrollback.clear()
+        commandMarkers.clear()
         for (line in primaryScreen) line.clear()
         for (line in altScreen) line.clear()
         cursorRow = 0
@@ -293,17 +334,155 @@ internal class Vt100TerminalBuffer(
      * Returns clean plain text of the most recent terminal lines for AI handoff.
      */
     fun recentPlainText(maxLines: Int = 60, maxChars: Int = 4000): String {
-        val rawLines = if (isAlternateScreen) {
-            altScreen.map { it.plainText() }
-        } else {
-            val all = ArrayList<String>(scrollback.size + primaryScreen.size)
-            for (line in scrollback) all.add(line.plainText())
-            for (line in primaryScreen) all.add(line.plainText())
-            all
-        }
-        val trimmed = rawLines.dropLastWhile { it.isBlank() }.takeLast(maxLines)
+        val logicalLines = allLogicalLines()
+        val trimmed = logicalLines.dropLastWhile { it.isBlank() }.takeLast(maxLines)
         val joined = trimmed.joinToString("\n").trim()
         return if (joined.length <= maxChars) joined else "…\n" + joined.takeLast(maxChars)
+    }
+
+    /**
+     * Returns the full plain text across the entire scrollback + active screen,
+     * with soft-wrapped long lines cleanly rejoined.
+     */
+    fun allPlainText(): String {
+        return allLogicalLines()
+            .dropLastWhile { it.isBlank() }
+            .joinToString("\n")
+            .trimEnd()
+    }
+
+    /**
+     * Extracts individual command outputs (newest first), supporting outputs that span
+     * many screens in scrollback and rejoining soft-wrapped long lines cleanly.
+     */
+    fun commandOutputs(): List<TerminalCommandOutput> {
+        if (isAlternateScreen) {
+            val text = allPlainText()
+            if (text.isBlank()) return emptyList()
+            val count = text.count { it == '\n' } + 1
+            return listOf(TerminalCommandOutput(id = 0L, command = "", output = text, lineCount = count))
+        }
+        val allLines = collectPrimaryLines()
+        if (allLines.isEmpty()) return emptyList()
+
+        if (commandMarkers.isEmpty()) {
+            val full = joinLogicalLines(allLines).dropLastWhile { it.isBlank() }.joinToString("\n").trimEnd()
+            if (full.isBlank()) return emptyList()
+            return listOf(
+                TerminalCommandOutput(
+                    id = 0L,
+                    command = "",
+                    output = full,
+                    lineCount = full.count { it == '\n' } + 1,
+                ),
+            )
+        }
+
+        val results = ArrayList<TerminalCommandOutput>(commandMarkers.size)
+        for (i in commandMarkers.indices) {
+            val marker = commandMarkers[i]
+            val nextStartId = commandMarkers.getOrNull(i + 1)?.startLineId
+            val startIdx = allLines.indexOfFirst { it.id >= marker.startLineId }
+            if (startIdx < 0) continue
+            val endExclusive = if (nextStartId != null) {
+                val idx = allLines.indexOfFirst { it.id >= nextStartId }
+                if (idx >= startIdx) idx else allLines.size
+            } else {
+                allLines.size
+            }
+            if (startIdx >= endExclusive) continue
+            val slice = allLines.subList(startIdx, endExclusive)
+            val logical = joinLogicalLines(slice)
+                .dropLastWhile { it.isBlank() }
+                .toMutableList()
+            if (logical.isEmpty()) continue
+
+            // Strip echoed prompt + command on the first line when present
+            val firstLine = logical.first().trim()
+            val cmdPrefix = marker.command.lineSequence().firstOrNull().orEmpty().trim()
+            val looksEchoed = cmdPrefix.isNotEmpty() && (
+                firstLine == cmdPrefix ||
+                    firstLine.endsWith(" $cmdPrefix") ||
+                    firstLine.endsWith("# $cmdPrefix") ||
+                    firstLine.endsWith("$ $cmdPrefix") ||
+                    firstLine.endsWith("> $cmdPrefix") ||
+                    (cmdPrefix.length >= 6 && firstLine.contains(cmdPrefix))
+                )
+            if (looksEchoed) {
+                logical.removeAt(0)
+            }
+            // Strip trailing idle shell prompt line (e.g. "root@Hush:/#")
+            if (logical.isNotEmpty() && looksLikeIdlePrompt(logical.last())) {
+                logical.removeAt(logical.lastIndex)
+            }
+            while (logical.isNotEmpty() && logical.last().isBlank()) {
+                logical.removeAt(logical.lastIndex)
+            }
+            val cleaned = logical.joinToString("\n").trimEnd()
+            val finalOutput = cleaned.ifBlank {
+                joinLogicalLines(slice).dropLastWhile { it.isBlank() }.joinToString("\n").trimEnd()
+            }
+            if (finalOutput.isNotBlank()) {
+                results.add(
+                    TerminalCommandOutput(
+                        id = marker.id,
+                        command = marker.command,
+                        output = finalOutput,
+                        lineCount = finalOutput.count { it == '\n' } + 1,
+                    ),
+                )
+            }
+        }
+        return results.asReversed()
+    }
+
+    fun lastCommandOutput(): TerminalCommandOutput? = commandOutputs().firstOrNull()
+
+    private fun collectPrimaryLines(): List<ScreenLine> {
+        var lastVisibleRow = cursorRow.coerceIn(0, primaryScreen.lastIndex)
+        for (i in primaryScreen.lastIndex downTo lastVisibleRow + 1) {
+            if (primaryScreen[i].cells.any { it.ch != ' ' || it.bg != null || it.inverse }) {
+                lastVisibleRow = i
+                break
+            }
+        }
+        val out = ArrayList<ScreenLine>(scrollback.size + lastVisibleRow + 1)
+        out.addAll(scrollback)
+        for (i in 0..lastVisibleRow) {
+            out.add(primaryScreen[i])
+        }
+        return out
+    }
+
+    private fun allLogicalLines(): List<String> {
+        val raw = if (isAlternateScreen) altScreen else collectPrimaryLines()
+        return joinLogicalLines(raw)
+    }
+
+    private fun joinLogicalLines(lines: List<ScreenLine>): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        val out = ArrayList<String>(lines.size)
+        val current = StringBuilder()
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (i == 0) {
+                current.append(line.rawText())
+            } else if (line.wrappedFromPrev) {
+                current.append(line.rawText())
+            } else {
+                out.add(current.toString().trimEnd())
+                current.clear()
+                current.append(line.rawText())
+            }
+        }
+        out.add(current.toString().trimEnd())
+        return out
+    }
+
+    private fun looksLikeIdlePrompt(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty() || t.length > 96) return false
+        return IDLE_PROMPT_REGEX.matches(t)
     }
 
     private fun writeChar(ch: Char) {
@@ -311,6 +490,7 @@ internal class Vt100TerminalBuffer(
             pendingWrap = false
             cursorCol = 0
             lineFeed()
+            activeScreen[cursorRow].wrappedFromPrev = true
         }
         val line = activeScreen[cursorRow]
         val cells = line.cells
@@ -343,6 +523,7 @@ internal class Vt100TerminalBuffer(
             scrollUpRegion(1)
         } else if (cursorRow < rows - 1) {
             cursorRow++
+            activeScreen[cursorRow].wrappedFromPrev = false
         }
     }
 
@@ -365,6 +546,9 @@ internal class Vt100TerminalBuffer(
             }
             screen.add(scrollBottom, ScreenLine(nextLineId++))
         }
+        if (scrollTop in screen.indices) {
+            screen[scrollTop].wrappedFromPrev = false
+        }
     }
 
     private fun scrollDownRegion(count: Int) {
@@ -373,6 +557,10 @@ internal class Vt100TerminalBuffer(
         repeat(n) {
             screen.removeAt(scrollBottom)
             screen.add(scrollTop, ScreenLine(nextLineId++))
+        }
+        val firstShifted = (scrollTop + n).coerceAtMost(scrollBottom)
+        if (firstShifted in screen.indices) {
+            screen[firstShifted].wrappedFromPrev = false
         }
     }
 
@@ -549,6 +737,10 @@ internal class Vt100TerminalBuffer(
                         screen.removeAt(scrollBottom)
                         screen.add(cursorRow, ScreenLine(nextLineId++))
                     }
+                    val afterInserted = cursorRow + n
+                    if (afterInserted <= scrollBottom && afterInserted in screen.indices) {
+                        screen[afterInserted].wrappedFromPrev = false
+                    }
                     cursorCol = 0
                     pendingWrap = false
                 }
@@ -560,6 +752,9 @@ internal class Vt100TerminalBuffer(
                     repeat(n) {
                         screen.removeAt(cursorRow)
                         screen.add(scrollBottom, ScreenLine(nextLineId++))
+                    }
+                    if (cursorRow in screen.indices) {
+                        screen[cursorRow].wrappedFromPrev = false
                     }
                     cursorCol = 0
                     pendingWrap = false
@@ -654,15 +849,36 @@ internal class Vt100TerminalBuffer(
                 eraseInLine(1)
             }
             2 -> {
-                for (r in 0 until rows) {
-                    screen[r].clear()
+                if (!isAlternateScreen) {
+                    // Preserve existing non-blank primary content into scrollback and assign fresh
+                    // monotonic line IDs so commandMarkers remain strictly ordered after `clear`.
+                    val lastNonBlank = screen.indexOfLast { line ->
+                        line.cells.any { it.ch != ' ' || it.bg != null || it.inverse }
+                    }
+                    for (r in 0..lastNonBlank) {
+                        pushScrollback(screen[r])
+                    }
+                    for (r in 0 until rows) {
+                        screen[r] = ScreenLine(nextLineId++)
+                    }
+                } else {
+                    for (r in 0 until rows) {
+                        screen[r].clear()
+                    }
                 }
             }
             3 -> {
-                for (r in 0 until rows) {
-                    screen[r].clear()
+                if (!isAlternateScreen) {
+                    scrollback.clear()
+                    commandMarkers.clear()
+                    for (r in 0 until rows) {
+                        screen[r] = ScreenLine(nextLineId++)
+                    }
+                } else {
+                    for (r in 0 until rows) {
+                        screen[r].clear()
+                    }
                 }
-                if (!isAlternateScreen) scrollback.clear()
             }
         }
     }
@@ -672,12 +888,16 @@ internal class Vt100TerminalBuffer(
         val cells = line.cells
         when (mode) {
             0 -> {
+                if (cursorCol == 0) {
+                    line.wrappedFromPrev = false
+                }
                 if (cursorCol < cells.size) {
                     cells.subList(cursorCol, cells.size).clear()
                     line.invalidate()
                 }
             }
             1 -> {
+                line.wrappedFromPrev = false
                 val end = (cursorCol + 1).coerceAtMost(cells.size)
                 for (i in 0 until end) {
                     cells[i] = Cell(bg = currentBg)
@@ -781,5 +1001,10 @@ internal class Vt100TerminalBuffer(
                 Color(gray, gray, gray)
             }
         }
+    }
+
+    private companion object {
+        const val MAX_COMMAND_MARKERS = 30
+        val IDLE_PROMPT_REGEX = Regex("""^(?:[\w.-]+@[\w.-]+:[^#$%>]*|[~/][^#$%>]*|\[\S+\]|(?:sh|bash|ash|zsh)-\d+(?:\.\d+)*)\s*[#$%>]\s*$""")
     }
 }
