@@ -4,6 +4,22 @@
 
 ---
 
+## [v1.8.0] - 2026-12-18
+
+### 全新重磅功能
+- **全 Registry 非固定版本镜像更新检测（全面支持 `ghcr.io` 等第三方镜像源）**：
+  - 内置纯 KMP **OCI Distribution Spec（Registry HTTP API v2）** 检测客户端，全面覆盖 `ghcr.io`、`lscr.io`、`quay.io`、`gcr.io`、`docker.io` 及自定义私有仓库；自动处理匿名 Bearer Token 鉴权、跳过多架构 attestation 清单并按 NAS 架构匹配远端 `config.digest` 与本地 `Image ID`，彻底补齐 DSM Container Manager 无法检测 `ghcr.io` 更新的短板；
+  - 默认聚焦浮动 Tag（`latest`、`stable`、`main`、`v1`、`alpine` 等），支持一键切换「包含固定版本号」；Docker Hub 镜像若已被 DSM 原生标记 `upgradable=true` 则直接快速命中，不浪费拉取配额。
+- **类似 Container Manager 的「一键无感更新镜像并自动重建容器 / Compose」**：
+  - 点击镜像页「一键更新 / 全部更新」或容器/Compose 卡片上的「有更新」徽章后，自动并发反查并展示受影响的 **Compose 项目** 与 **普通单容器** 清单，可选勾选更新后清理旧 `<none>` 悬空镜像；
+  - 先通过 `SYNO.Docker.Image` `pull_start / pull_status` 后台拉取新镜像（拉取期间旧容器全程不停机并实时展示已下载大小），随后按需调用 `SYNO.Docker.Project` `build_stream` 增量重建 Compose 项目，以及读取并清洗原生 Container Profile 原地重建普通单容器（100% 保留卷、端口、环境变量与网络，仅恢复原运行状态；自动保护系统套件容器与 `dsmgr-host-shell` 托管容器）；
+  - 拉取阶段支持随时取消，重建阶段支持隐藏弹窗至顶部进度横幅后台执行。
+- **终端单条/超屏命令输出一键复制**：
+  - `Vt100TerminalBuffer` 扩展回滚缓冲至 `2500` 行，自动追踪每次提交命令的逻辑输出区间（`clear` 后仍严格有序），并在复制提取时自动还原终端自动折行（超宽 JSON/日志不再出现多余换行）；
+  - 终端顶栏新增复制入口，支持 **一键复制最近一条命令的完整输出（跨屏无截断）**、**一键复制全部历史输出**，以及按最近命令逐条复制或打开「查看/框选」分块懒加载预览自由局部选段复制。
+
+---
+
 ## [v1.7.4] - 2026-12-14
 
 ### 安装包瘦身与构建优化
