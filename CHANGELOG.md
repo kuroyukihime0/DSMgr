@@ -4,6 +4,20 @@
 
 ---
 
+## [v1.8.3] - 2026-12-18
+
+### 问题修复与上传协议加固
+- **彻底修复文件上传、文本创建/编辑、AI `write_text_file` 与相册上传触发 `Server returned error (code 101)` 的问题**：
+  - 根因定位：Ktor 3.1.2 `MultiPartFormDataContent` 默认输出不带双引号的 `name=api` 且为每个子 part 注入非标 `Content-Length`，同时 multipart 上传请求 URL 缺少 `api`/`version`/`method` query 参数，导致 Synology DSM `entry.cgi` 无法解析路由参数并直接返回错误码 `101`；
+  - 在 `SynologyApiClient` 新增标准 RFC 7578 `buildMultipartFormBody`，使用纯字母数字 boundary（`DSMgrBoundary` + 24 位十六进制）、无 `charset` 外层 `Content-Type`、精确外层 `Content-Length`、全字段双引号 `name="..."`（无子 part `Content-Length`）、保留键去重（`api`/`version`/`method`/`file`）且严格将 `file` 置于末尾，并在 `uploadAuthenticatedMultipart` URL query 显式携带 `api`/`version`/`method`，一次性修复 FileStation（本地上传、新建/编辑文本、AI 写入文件）与 Photos（时间线/文件夹/共享空间上传）全链路上传；
+  - 同步为大文件流式下载与 multipart 上传显式设置 `socketTimeoutMillis = 300_000L`，避免在长传输或服务端落盘期间误触全局 30 秒超时。
+- **路径规范化与文件名校验一致性加固**：
+  - 抽取公共 `normalizeDsmFolderPath` 统一供 `FileStationApi` 与 `TransferRepository` 复用，自动折叠连续斜杠 `//`、裁剪首尾空白并拦截空路径、根目录 `/`、空白路径段及 `.`/`..` 遍历段；
+  - 统一 `FilesScreen` 与 `DsmFileTools` 文件名规则（新增禁止双引号 `"` 与 `0x7F` 控制字符），在「新建并上传文本文件」弹窗补齐非法文件名错误提示，并同步更新 5 种语言提示文案；
+  - 补齐 `FileStationApiTest` 与 `PhotosApiTest` 线级（wire-level）multipart 协议回归测试（覆盖普通文件、0 字节文件、UTF-8 中文文件名、鉴权头、`119` 会话过期及异常路径拦截）。
+
+---
+
 ## [v1.8.2] - 2026-12-18
 
 ### AI 运维助手体验升级与问题修复
