@@ -4,6 +4,18 @@
 
 ---
 
+## [v1.8.4] - 2026-12-18
+
+### 桌面端应用内更新下载与安装
+- **桌面端（macOS / Windows / Linux）全面支持应用内下载并直接唤起系统安装器**：
+  - 统一全平台安装包后缀判定（Android `.apk`、iOS `.ipa`、macOS `.dmg`、Windows `.msi`、Linux `.deb`），桌面端检测新版本后可直接在更新弹窗内流式下载安装包并展示实时进度条，下载完成后自动拉起对应系统安装程序（macOS `open` 挂载打开 `.dmg`、Windows `msiexec /i` 启动 `.msi` 向导、Linux `xdg-open` 唤起软件安装器并在无关联时打开所在目录提示路径）；
+  - 全链路安全与健壮性加固：强制 HTTPS 下载与合法 URL scheme 校验、`socketTimeoutMillis = 300_000L` 防大包超时、`Content-Length` 下载完整性防截断校验、`.part` 原子落盘与 Windows 文件锁退避重命名、所有子进程重定向 stdout/stderr 至 `DISCARD` 防管道阻塞；
+  - 将 `~/.dsmgr/cache/updates` 接入桌面端本地缓存大小统计与一键清理，全程不跟随符号链接安全删除（`LinkOption.NOFOLLOW_LINKS`），并对下载中与刚拉起安装器的安装包提供并发清理保护；
+  - 优化更新弹窗状态机：安装器拉起后（`ReadyToInstall`）确认按钮自动切换为「关闭」，杜绝误触二次重复下载；外部浏览器打开重试成功自动清除历史错误状态；
+  - 为 Windows `nativeDistributions` 补齐固定 `upgradeUuid`，支持后续 `.msi` 安装包原地覆盖升级；同步补齐全平台与桌面端更新单元测试。
+
+---
+
 ## [v1.8.3] - 2026-12-18
 
 ### 问题修复与上传协议加固
