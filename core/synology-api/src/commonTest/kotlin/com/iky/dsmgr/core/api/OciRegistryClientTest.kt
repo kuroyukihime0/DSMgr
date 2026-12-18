@@ -183,14 +183,33 @@ class OciRegistryClientTest {
         assertEquals("registry.local:5000/team/app", privateRef.rawRepositoryWithoutTag)
         assertEquals("latest", privateRef.tag)
 
-        // Compose container_name extraction
+        // Compose container_name and service name extraction (including first-service comments, anchors, quotes, empty map)
         val yaml = """
-            services:
-              web:
+            services: # top-level comment
+              web: # inline comment on first service must still lock serviceIndent=2
                 image: ghcr.io/iky002/ambra:latest
                 container_name: my-ambra-web
+                ports:
+                  - "8080:8080"
+              api: &api_anchor
+                image: ghcr.io/iky002/ambra:latest
+              "db":
+                image: postgres:16-alpine
+              'cache':
+                image: redis:7-alpine
+              worker-bg: {}
+            volumes:
+              data: {}
         """.trimIndent()
         assertEquals(setOf("my-ambra-web"), DockerImageRefUtils.extractComposeContainerNames(yaml))
+        assertEquals(setOf("web", "api", "db", "cache", "worker-bg"), DockerImageRefUtils.extractComposeServiceNames(yaml))
+
+        // Tightened Compose default container naming match (must not false-match unrelated suffix)
+        assertTrue(DockerImageRefUtils.matchesComposeDefaultName("myapp-web-1", "myapp", "web"))
+        assertTrue(DockerImageRefUtils.matchesComposeDefaultName("myapp_web_2", "myapp", "web"))
+        assertTrue(DockerImageRefUtils.matchesComposeDefaultName("myapp-web", "myapp", "web"))
+        assertFalse(DockerImageRefUtils.matchesComposeDefaultName("myapp-web-test", "myapp", "web"))
+        assertFalse(DockerImageRefUtils.matchesComposeDefaultName("myapp-web-staging-1", "myapp", "web"))
 
         // Invalid/missing local image id must return CHECK_FAILED, never false UPDATE_AVAILABLE
         val mockEngine = MockEngine { error("Should fail fast before network call") }

@@ -44,6 +44,9 @@ object DockerImageRefUtils {
     private val VALID_SHA256_REGEX = Regex("""^sha256:[0-9a-f]{64}$""")
     private val COMPOSE_IMAGE_LINE_REGEX = Regex("""(?m)^\s*image\s*:\s*["']?([^"'\s#]+)["']?""")
     private val COMPOSE_CONTAINER_NAME_REGEX = Regex("""(?m)^\s*container_name\s*:\s*["']?([^"'\s#]+)["']?""")
+    private val COMPOSE_SERVICES_HEADER_REGEX = Regex("""^(?:"services"|'services'|services)\s*:(?:\s*(?:#.*|\{\s*\}))?$""")
+    private val COMPOSE_SERVICE_KEY_REGEX = Regex("""^(?:"([^"]+)"|'([^']+)'|([^\s:#]+))\s*:(?:\s*(?:#.*|&.*|\{.*\}))?$""")
+    private val COMPOSE_DEFAULT_SUFFIX_REGEX = Regex("""^\d+$""")
 
     /**
      * Parses a Docker image reference (`repository` + optional `tag`) into canonical
@@ -152,6 +155,62 @@ object DockerImageRefUtils {
             .map { it.groupValues[1].trim().lowercase() }
             .filter { it.isNotEmpty() && !it.contains("\${") }
             .toSet()
+    }
+
+    /** Extracts top-level service names under `services:` in a Docker Compose YAML file. */
+    fun extractComposeServiceNames(yamlContent: String): Set<String> {
+        if (yamlContent.isBlank()) return emptySet()
+        val result = mutableSetOf<String>()
+        var inServices = false
+        var serviceIndent: Int? = null
+        for (rawLine in yamlContent.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val indent = rawLine.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+            if (indent == 0) {
+                inServices = COMPOSE_SERVICES_HEADER_REGEX.matches(trimmed)
+                serviceIndent = null
+                continue
+            }
+            if (!inServices) continue
+            // Lock serviceIndent on the very first non-empty, non-comment line under `services:`
+            // so an inline comment or anchor on the first service can never sink into child keys.
+            if (serviceIndent == null) {
+                serviceIndent = indent
+            }
+            if (indent == serviceIndent) {
+                val match = COMPOSE_SERVICE_KEY_REGEX.matchEntire(trimmed) ?: continue
+                val key = (match.groupValues[1].ifBlank { match.groupValues[2] }.ifBlank { match.groupValues[3] })
+                    .trim()
+                    .lowercase()
+                if (key.isNotEmpty() && !key.startsWith("x-")) {
+                    result.add(key)
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Checks whether [containerName] matches Docker Compose's default auto-generated naming
+     * (`<project>-<service>-<replica>` / `<project>_<service>_<replica>` or exact `<project>[-_]<service>`),
+     * avoiding false positives on unrelated standalone containers like `<project>-<service>-test`.
+     */
+    fun matchesComposeDefaultName(containerName: String, projectName: String, serviceName: String): Boolean {
+        val c = containerName.trim().lowercase()
+        val p = projectName.trim().lowercase()
+        val s = serviceName.trim().lowercase()
+        if (c.isEmpty() || p.isEmpty() || s.isEmpty()) return false
+        for (sep in charArrayOf('-', '_')) {
+            val base = "$p$sep$s"
+            if (c == base) return true
+            val prefix = "$base$sep"
+            if (c.startsWith(prefix)) {
+                val suffix = c.removePrefix(prefix)
+                if (COMPOSE_DEFAULT_SUFFIX_REGEX.matches(suffix)) return true
+            }
+        }
+        return false
     }
 
     fun normalizeDigest(digest: String): String {

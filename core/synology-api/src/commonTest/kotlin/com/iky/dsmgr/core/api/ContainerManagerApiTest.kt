@@ -4,6 +4,7 @@ import com.iky.dsmgr.core.model.ApiDescriptor
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -129,8 +130,9 @@ class ContainerManagerApiTest {
                     HttpStatusCode.OK,
                     headers,
                 )
-                "start" -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
                 "start_stream" -> respond("""{"success": true, "data": {}}""", HttpStatusCode.OK, headers)
+                "clean_stream" -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
+                "clean" -> respond("""{"success": true, "data": {}}""", HttpStatusCode.OK, headers)
                 else -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
             }
         }
@@ -144,7 +146,8 @@ class ContainerManagerApiTest {
         assertEquals("immich", projects[1].name)
 
         assertIs<DsmResult.Success<Unit>>(api.startProject("11223344-aaaa-bbbb-cccc-ddddeeeeffff"))
-        assertEquals(listOf("list", "start", "start_stream"), methods)
+        assertIs<DsmResult.Success<Unit>>(api.cleanProject("11223344-aaaa-bbbb-cccc-ddddeeeeffff"))
+        assertEquals(listOf("list", "start_stream", "clean_stream", "clean"), methods)
     }
 
     @Test
@@ -220,5 +223,156 @@ class ContainerManagerApiTest {
         assertEquals(12.6, jellyfin.cpuPercent)
         assertEquals(1073741824L, jellyfin.memoryBytes)
         assertEquals(12.5, jellyfin.memoryPercent)
+    }
+
+    @Test
+    fun decodeStreamUnitDetectsNdjsonErrorsAndPlainComposeOutput() {
+        val api = ContainerManagerApi(
+            SynologyApiClient("https://nas.local:5001", HttpClient(MockEngine { error("unused") }), registry),
+        )
+
+        // NDJSON envelope with non-zero exit_code must fail
+        val ndjsonErr = """
+            {"success":true,"data":{"stream":"Stopping dpanel...\n"}}
+            {"success":true,"data":{"exit_code":1}}
+        """.trimIndent()
+        assertIs<DsmResult.Failure>(api.decodeStreamUnit("SYNO.Docker.Project", ndjsonErr))
+
+        // Multi-line NDJSON without `success` key must succeed without throwing SerializationException
+        val ndjsonPlainOk = """
+            {"stream":"Container dpanel Stopping\n"}
+            {"stream":"Container dpanel Removed\n"}
+        """.trimIndent()
+        assertIs<DsmResult.Success<Unit>>(api.decodeStreamUnit("SYNO.Docker.Project", ndjsonPlainOk))
+
+        // Multi-line NDJSON without `success` key reporting error must fail
+        val ndjsonPlainFail = """
+            {"stream":"Pulling...\n"}
+            {"exit_code":1,"error":"port already allocated"}
+        """.trimIndent()
+        assertIs<DsmResult.Failure>(api.decodeStreamUnit("SYNO.Docker.Project", ndjsonPlainFail))
+
+        // False/zero error primitives must NOT cause false-positive failures
+        assertIs<DsmResult.Success<Unit>>(
+            api.decodeStreamUnit("SYNO.Docker.Project", """{"success":true,"data":{"error":false,"err_msg":0}}"""),
+        )
+        // Non-empty JsonObject error without `success` key must fail
+        assertIs<DsmResult.Failure>(
+            api.decodeStreamUnit("SYNO.Docker.Project", """{"error":{"code":500,"message":"daemon failed"}}"""),
+        )
+
+        // Plain compose text with Exit Code: 0 succeeds (even if earlier log mentioned daemon error);
+        // non-zero & negative Exit Code fails
+        assertIs<DsmResult.Success<Unit>>(
+            api.decodeStreamUnit("SYNO.Docker.Project", "Error response from daemon: transient\nContainer dpanel Started\nExit Code: 0"),
+        )
+        assertIs<DsmResult.Failure>(
+            api.decodeStreamUnit("SYNO.Docker.Project", "Error response from daemon: conflict\nExit Code: 1"),
+        )
+        assertIs<DsmResult.Failure>(
+            api.decodeStreamUnit("SYNO.Docker.Project", "Container failed\nExit Code: -1"),
+        )
+
+        // SSE `data:` prefix with error envelope maps cleanly to ApiUnsupported (103)
+        val sseErr = """data: {"success":false,"error":{"code":103}}"""
+        val sseRes = assertIs<DsmResult.Failure>(api.decodeStreamUnit("SYNO.Docker.Project", sseErr))
+        assertIs<DsmError.ApiUnsupported>(sseRes.error)
+
+        // Pretty-printed single JSON error envelope with error keywords preserves mapped ApiUnsupported (103)
+        val prettyErr = """
+            {
+              "success": false,
+              "error": {
+                "code": 103,
+                "message": "Error response from daemon: Exit Code: 1"
+              }
+            }
+        """.trimIndent()
+        val prettyRes = assertIs<DsmResult.Failure>(api.decodeStreamUnit("SYNO.Docker.Project", prettyErr))
+        assertIs<DsmError.ApiUnsupported>(prettyRes.error)
+    }
+
+    @Test
+    fun streamActionDoesNotFallbackOnNonUnsupportedFailureAndGetProjectMatchesRunningStatus() = runTest {
+        val methods = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            methods.add(method)
+            when (method) {
+                "build_stream" -> respond("Error response from daemon: port busy\nExit Code: 1", HttpStatusCode.OK, headers)
+                "get" -> respond(
+                    """{"success":true,"data":{"id":"p1","name":"stack","status":"PARTIAL","content":"services:\n  web:\n    image: nginx:latest"}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                else -> error("Should NOT fall back to non-stream method $method")
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        assertIs<DsmResult.Failure>(api.buildProject("p1"))
+        val proj = assertIs<DsmResult.Success<DockerProject>>(api.getProject("p1")).data
+        assertTrue(proj.isRunning)
+        assertEquals(listOf("build_stream", "get"), methods)
+    }
+
+    @Test
+    fun recreateContainerFromProfileRefusesComposeManagedContainerWithoutMutating() = runTest {
+        val methods = mutableListOf<String>()
+        var payloadMode = 0
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            methods.add(method)
+            when (method) {
+                "get" -> {
+                    val body = when (payloadMode) {
+                        // Empty details.Config.Labels must NOT short-circuit before checking profile.labels
+                        0 -> """
+                            {
+                              "success": true,
+                              "data": {
+                                "profile": {
+                                  "name": "dpanel-web-1",
+                                  "image": "dpanel/dpanel:lite",
+                                  "labels": {
+                                    "com.docker.compose.project": "dpanel-8860"
+                                  }
+                                },
+                                "details": {
+                                  "Config": {
+                                    "Labels": {}
+                                  }
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                        else -> """
+                            {
+                              "success": true,
+                              "data": {
+                                "project_name": "dpanel-8860",
+                                "profile": {
+                                  "name": "dpanel-web-2",
+                                  "image": "dpanel/dpanel:lite"
+                                }
+                              }
+                            }
+                        """.trimIndent()
+                    }
+                    respond(body, HttpStatusCode.OK, headers)
+                }
+                else -> error("Unexpected mutating call $method for Compose-managed container")
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        assertIs<DsmResult.Failure>(api.recreateContainerFromProfile("dpanel-web-1", wasRunning = true))
+        payloadMode = 1
+        assertIs<DsmResult.Failure>(api.recreateContainerFromProfile("dpanel-web-2", wasRunning = true))
+        assertEquals(listOf("get", "get"), methods)
     }
 }

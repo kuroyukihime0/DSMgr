@@ -88,6 +88,7 @@ import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
 import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -120,6 +121,11 @@ private data class PendingImageUpdate(
     val tag: String,
     val affectedProjects: List<DockerProject>,
     val affectedContainers: List<DockerContainer>,
+)
+
+private data class UpdatePlanSnapshot(
+    val containers: List<DockerContainer>,
+    val projectYamls: List<Pair<DockerProject, String>>,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -358,16 +364,22 @@ fun DockerScreen(
         }
     }
 
-    suspend fun resolveUpdatePlan(image: DockerImage, tag: String): PendingImageUpdate {
+    suspend fun loadUpdatePlanSnapshot(): UpdatePlanSnapshot? {
         // Always refresh containers & projects before building an update plan so running state
-        // and project membership are never stale.
+        // and project membership are never stale. Abort safely if required metadata cannot be loaded.
         val allContainers = when (val res = containerRepository.listContainers()) {
             is DsmResult.Success -> {
                 containers = res.data
                 loadedTabs = loadedTabs + DockerTab.CONTAINERS
                 res.data
             }
-            is DsmResult.Failure -> containers
+            is DsmResult.Failure -> {
+                if (DockerTab.CONTAINERS !in loadedTabs) {
+                    errorText = s.dockerLoadFailed(s.errorMessage(res.error))
+                    return null
+                }
+                containers
+            }
         }
         val allProjects = when (val res = containerRepository.listProjects()) {
             is DsmResult.Success -> {
@@ -375,59 +387,98 @@ fun DockerScreen(
                 loadedTabs = loadedTabs + DockerTab.PROJECTS
                 res.data
             }
-            is DsmResult.Failure -> projects
+            is DsmResult.Failure -> {
+                if (DockerTab.PROJECTS !in loadedTabs) {
+                    errorText = s.dockerLoadFailed(s.errorMessage(res.error))
+                    return null
+                }
+                projects
+            }
         }
 
-        val targetRef = "${image.repository}:$tag"
-        val matchingContainers = allContainers.filter { DockerImageRefUtils.sameImageRef(it.image, targetRef) }
-
-        // Concurrently fetch missing project YAMLs so Compose matching is fast and accurate.
+        // Concurrently fetch missing project YAMLs; fail safely if any YAML fetch errors so
+        // Compose-managed containers are never misclassified as standalone containers.
+        var yamlError: DsmError? = null
         val projectYamls = coroutineScope {
             allProjects.map { project ->
                 async {
-                    val yaml = project.content.ifBlank {
-                        (containerRepository.getProject(project.id) as? DsmResult.Success)?.data?.content.orEmpty()
+                    if (project.content.isNotBlank()) {
+                        project to project.content
+                    } else {
+                        when (val detail = containerRepository.getProject(project.id)) {
+                            is DsmResult.Success -> project to detail.data.content
+                            is DsmResult.Failure -> {
+                                if (yamlError == null) yamlError = detail.error
+                                project to ""
+                            }
+                        }
                     }
-                    project to yaml
                 }
             }.awaitAll()
         }
+        yamlError?.let { err ->
+            errorText = s.dockerLoadFailed(s.errorMessage(err))
+            return null
+        }
+        return UpdatePlanSnapshot(containers = allContainers, projectYamls = projectYamls)
+    }
+
+    fun buildUpdatePlan(
+        image: DockerImage,
+        tag: String,
+        snapshot: UpdatePlanSnapshot,
+    ): PendingImageUpdate {
+        val targetRef = "${image.repository}:$tag"
+        val matchingContainers = snapshot.containers.filter { DockerImageRefUtils.sameImageRef(it.image, targetRef) }
 
         val affectedProjects = mutableListOf<DockerProject>()
-        val affectedProjectIds = mutableSetOf<String>()
-        val affectedProjectNames = mutableSetOf<String>()
-        val composeDeclaredContainerNames = mutableSetOf<String>()
+        val allComposeContainerNames = mutableSetOf<String>()
+        val allComposeProjectServices = mutableListOf<Pair<String, String>>()
 
-        for ((project, yaml) in projectYamls) {
+        for ((project, yaml) in snapshot.projectYamls) {
             val explicitNames = DockerImageRefUtils.extractComposeContainerNames(yaml)
+            val serviceNames = DockerImageRefUtils.extractComposeServiceNames(yaml)
+            allComposeContainerNames.addAll(explicitNames)
+            serviceNames.forEach { svc -> allComposeProjectServices.add(project.name to svc) }
+
             val matchedByContainer = matchingContainers.any { c ->
+                val cLower = c.name.lowercase()
                 (c.projectId.isNotBlank() && c.projectId == project.id) ||
                     (c.projectName.isNotBlank() && c.projectName.equals(project.name, ignoreCase = true)) ||
-                    c.name.lowercase() in explicitNames
+                    cLower in explicitNames ||
+                    serviceNames.any { svc ->
+                        DockerImageRefUtils.matchesComposeDefaultName(c.name, project.name, svc)
+                    }
             }
             val composeImages = DockerImageRefUtils.extractComposeImages(yaml)
             val matchedByYaml = composeImages.any { DockerImageRefUtils.sameImageRef(it, targetRef) }
             if (matchedByContainer || matchedByYaml) {
                 affectedProjects.add(project)
-                affectedProjectIds.add(project.id)
-                affectedProjectNames.add(project.name.lowercase())
-                composeDeclaredContainerNames.addAll(explicitNames)
             }
         }
 
         val standaloneContainers = matchingContainers.filterNot { c ->
+            val cLower = c.name.lowercase()
             HostShellSpec.isManagedContainerName(c.name) ||
-                (c.projectId.isNotBlank() && c.projectId in affectedProjectIds) ||
-                (c.projectName.isNotBlank() && c.projectName.lowercase() in affectedProjectNames) ||
-                c.name.lowercase() in composeDeclaredContainerNames
+                c.projectId.isNotBlank() ||
+                c.projectName.isNotBlank() ||
+                cLower in allComposeContainerNames ||
+                allComposeProjectServices.any { (projName, svc) ->
+                    DockerImageRefUtils.matchesComposeDefaultName(c.name, projName, svc)
+                }
         }
 
         return PendingImageUpdate(
             image = image,
             tag = tag,
-            affectedProjects = affectedProjects,
+            affectedProjects = affectedProjects.filter { it.isRunning },
             affectedContainers = standaloneContainers,
         )
+    }
+
+    suspend fun resolveUpdatePlan(image: DockerImage, tag: String): PendingImageUpdate? {
+        val snapshot = loadUpdatePlanSnapshot() ?: return null
+        return buildUpdatePlan(image, tag, snapshot)
     }
 
     fun openImageUpdateDialog(image: DockerImage, tag: String) {
@@ -481,6 +532,14 @@ fun DockerScreen(
                     is DsmResult.Failure -> {
                         statusText = null
                         errorText = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
+                        // Refresh server state even on failure so any partial clean/delete is visible immediately.
+                        reload(DockerTab.IMAGES)
+                        if (DockerTab.CONTAINERS in loadedTabs || plan.affectedContainers.isNotEmpty() || plan.affectedProjects.isNotEmpty()) {
+                            reload(DockerTab.CONTAINERS)
+                        }
+                        if (DockerTab.PROJECTS in loadedTabs || plan.affectedProjects.isNotEmpty()) {
+                            reload(DockerTab.PROJECTS)
+                        }
                     }
                 }
             } finally {
@@ -499,38 +558,84 @@ fun DockerScreen(
             isUpdatingImage = true
             var updatedCount = 0
             var lastError: String? = null
-            val rebuiltProjectIds = mutableSetOf<String>()
             val recreatedContainerNames = mutableSetOf<String>()
+            val pendingProjectsToRebuild = LinkedHashMap<String, DockerProject>()
             try {
-                // Phase 1: resolve plans for all targets upfront and deduplicate projects/containers
-                val resolvedPlans = targets.map { (img, tag) -> resolveUpdatePlan(img, tag) }
-                // Phase 2: pull & rebuild without duplicating the same project or container
+                // Phase 1: load a single snapshot of containers + projects + YAMLs (indeterminate progress)
+                activeUpdateTitle = s.dockerUpdateAll(targets.size)
+                activeUpdateProgress = DockerUpdateProgress(
+                    phase = DockerUpdatePhase.PULLING_IMAGE,
+                    detail = activeUpdateTitle,
+                    currentStep = 0,
+                    totalSteps = 0,
+                )
+                val snapshot = loadUpdatePlanSnapshot() ?: return@launch
+                val resolvedPlans = targets.map { (img, tag) -> buildUpdatePlan(img, tag, snapshot) }
+
+                // Phase 2: pull or run DSM native upgrade per image.
+                // Any non-native image (including native fallback on ApiUnsupported) registers its
+                // running Compose projects dynamically into `pendingProjectsToRebuild` so each
+                // shared stack is rebuilt cleanly ONCE in Phase 3 even if another image fails.
                 resolvedPlans.forEachIndexed { idx, plan ->
                     val displayRef = "${plan.image.repository}:${plan.tag}"
                     activeUpdateTitle = "${idx + 1}/${resolvedPlans.size} · $displayRef"
-                    val uniqueProjects = plan.affectedProjects.filter { it.id !in rebuiltProjectIds }
                     val uniqueContainers = plan.affectedContainers.filter { it.name !in recreatedContainerNames }
                     val res = containerRepository.updateImageAndRestart(
                         image = plan.image,
                         tag = plan.tag,
-                        affectedProjects = uniqueProjects,
+                        affectedProjects = plan.affectedProjects,
                         affectedContainers = uniqueContainers,
-                        pruneOldImages = pruneOldAfterUpdate && idx == resolvedPlans.lastIndex,
+                        pruneOldImages = false,
                         onProgress = { progress -> activeUpdateProgress = progress },
+                        onProjectsNeedRebuild = { projs ->
+                            projs.forEach { proj -> pendingProjectsToRebuild[proj.id] = proj }
+                        },
                     )
                     when (res) {
                         is DsmResult.Success -> {
                             updatedCount++
-                            rebuiltProjectIds.addAll(uniqueProjects.map { it.id })
                             recreatedContainerNames.addAll(uniqueContainers.map { it.name })
                         }
                         is DsmResult.Failure -> lastError = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
                     }
                 }
+
+                // Phase 3: rebuild all dynamically registered Compose projects once via clean_stream -> build_stream
+                val projectsList = pendingProjectsToRebuild.values.toList()
+                projectsList.forEachIndexed { idx, project ->
+                    activeUpdateTitle = "${idx + 1}/${projectsList.size} · ${project.name}"
+                    activeUpdateProgress = DockerUpdateProgress(
+                        phase = DockerUpdatePhase.REBUILDING_PROJECTS,
+                        detail = project.name,
+                        currentStep = idx + 1,
+                        totalSteps = projectsList.size,
+                    )
+                    val rebuildRes = containerRepository.rebuildProjectCleanly(project.id, project.name)
+                    if (rebuildRes is DsmResult.Failure) {
+                        lastError = s.dockerActionFailed(s.dockerUpdateAction, project.name, s.errorMessage(rebuildRes.error))
+                    }
+                }
+
+                // Phase 4: optionally prune replaced dangling images after all rebuilds complete
+                if (pruneOldAfterUpdate && updatedCount > 0) {
+                    activeUpdateTitle = s.dockerUpdatePhasePruning
+                    activeUpdateProgress = DockerUpdateProgress(
+                        phase = DockerUpdatePhase.PRUNING_IMAGES,
+                        detail = "",
+                        currentStep = 1,
+                        totalSteps = 1,
+                    )
+                    try {
+                        containerRepository.pruneImages()
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                    }
+                }
+
                 imageUpdates = containerRepository.getCachedImageUpdates()
                 reload(DockerTab.IMAGES)
                 reload(DockerTab.CONTAINERS)
-                if (DockerTab.PROJECTS in loadedTabs) {
+                if (DockerTab.PROJECTS in loadedTabs || projectsList.isNotEmpty()) {
                     reload(DockerTab.PROJECTS)
                 }
                 if (lastError != null) {
@@ -1654,8 +1759,9 @@ fun DockerScreen(
             DockerUpdatePhase.PRUNING_IMAGES -> s.dockerUpdatePhasePruning
             DockerUpdatePhase.COMPLETED -> s.dockerUpdateSucceeded(progress.detail)
         }
-        val canSafelyCancel = progress.phase == DockerUpdatePhase.PULLING_IMAGE ||
-            progress.phase == DockerUpdatePhase.UPGRADING_NATIVE
+        // Only PULLING_IMAGE is safe to cancel client-side; UPGRADING_NATIVE runs container
+        // recreation on DSM's backend where cancelling polling would prematurely release our lock.
+        val canSafelyCancel = progress.phase == DockerUpdatePhase.PULLING_IMAGE
         AlertDialog(
             onDismissRequest = { hideUpdateDialog = true },
             title = { Text(s.dockerUpdateProgressTitle) },
