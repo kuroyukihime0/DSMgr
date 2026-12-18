@@ -9,6 +9,8 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -438,8 +440,7 @@ class ContainerManagerApi(
                     val name = obj.str("name").ifBlank { id }
                     val status = obj.str("status").ifBlank { obj.str("state").ifBlank { "unknown" } }
                     val path = obj.str("path").ifBlank { obj.str("share_path") }
-                    val running = status.equals("RUNNING", ignoreCase = true) ||
-                        status.startsWith("up", ignoreCase = true)
+                    val running = isProjectRunningStatus(status)
                     DockerProject(
                         id = id,
                         name = name,
@@ -481,7 +482,7 @@ class ContainerManagerApi(
                         name = obj.str("name").ifBlank { id },
                         status = status,
                         path = obj.str("path").ifBlank { obj.str("share_path") },
-                        isRunning = status.equals("RUNNING", ignoreCase = true),
+                        isRunning = isProjectRunningStatus(status),
                         content = yaml,
                     ),
                 )
@@ -725,6 +726,16 @@ class ContainerManagerApi(
             if (isPackage) {
                 return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "System package container cannot be recreated automatically"))
             }
+            // Hard safety net: never delete & recreate a Compose-managed container via Container.create,
+            // as doing so can duplicate work or detach the container from SYNO.Docker.Project.
+            if (isComposeManagedContainer(rootObj, rawProfileObj)) {
+                return@safeCall DsmResult.Failure(
+                    DsmError.ServerError(
+                        code = -1,
+                        rawMessage = "Container '$name' is managed by a Compose project; skipped standalone recreate to prevent orphaned containers",
+                    ),
+                )
+            }
             val profileName = rawProfileObj.str("name")
             val profileImage = rawProfileObj.str("image")
             if (profileName.isBlank() || profileImage.isBlank()) {
@@ -757,18 +768,22 @@ class ContainerManagerApi(
             }
 
             var createRes: DsmResult<Unit> = DsmResult.Failure(DsmError.ServerError(-1, "Container create not attempted"))
-            for (attempt in 1..2) {
-                val createRaw = client.postAuthenticatedForm(
-                    endpoint = endpoint,
-                    method = "create",
-                    extraParams = mapOf(
-                        "profile" to profileJson,
-                        "is_run_instantly" to wasRunning.toString(),
-                    ),
-                    requestTimeoutMillis = 120_000L,
-                )
-                createRes = decodeUnit(CoreApiSpecs.DockerContainer.apiName, createRaw)
-                if (createRes is DsmResult.Success) break
+            // Once the old container is deleted, protect recreation from UI scope cancellation
+            // so switching tabs mid-recreate cannot leave the container deleted.
+            withContext(NonCancellable) {
+                for (attempt in 1..2) {
+                    val createRaw = client.postAuthenticatedForm(
+                        endpoint = endpoint,
+                        method = "create",
+                        extraParams = mapOf(
+                            "profile" to profileJson,
+                            "is_run_instantly" to wasRunning.toString(),
+                        ),
+                        requestTimeoutMillis = 120_000L,
+                    )
+                    createRes = decodeUnit(CoreApiSpecs.DockerContainer.apiName, createRaw)
+                    if (createRes is DsmResult.Success) break
+                }
             }
             if (createRes is DsmResult.Failure) {
                 return@safeCall DsmResult.Failure(
@@ -834,7 +849,7 @@ class ContainerManagerApi(
         val obj = envelope.data as? JsonObject
             ?: return DsmResult.Success(DockerTaskProgress(taskId = taskId, finished = false))
         val msg = obj.str("status").ifBlank { obj.str("state") }
-        val errText = obj.str("error").ifBlank { obj.str("err_msg") }
+        val errText = extractJsonErrorMessage(obj).orEmpty()
         if (errText.isNotBlank() || msg.equals("error", ignoreCase = true) || msg.equals("failed", ignoreCase = true)) {
             return DsmResult.Failure(DsmError.ServerError(-1, errText.ifBlank { "Docker task failed ($msg)" }))
         }
@@ -853,12 +868,15 @@ class ContainerManagerApi(
             else -> false
         }
         val downloaded = (obj["downloaded"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val current = (obj["current"] as? JsonPrimitive)?.longOrNull
+        val total = (obj["total"] as? JsonPrimitive)?.longOrNull
+        val stepSuffix = if (current != null && total != null && total > 0L) " ($current/$total)" else ""
         return DsmResult.Success(
             DockerTaskProgress(
                 taskId = taskId,
                 finished = finished,
                 downloadedBytes = downloaded,
-                message = msg,
+                message = (msg + stepSuffix).trim(),
             ),
         )
     }
@@ -882,47 +900,208 @@ class ContainerManagerApi(
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerProject.apiName))
 
         return safeCall(CoreApiSpecs.DockerProject.apiName) {
-            val raw = client.postAuthenticatedForm(
-                endpoint = endpoint,
-                method = method,
-                extraParams = mapOf("id" to id),
-            )
-            val first = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
-            if (first.success) {
-                return@safeCall DsmResult.Success(Unit)
-            }
-            // DSM 7.2+ Container Manager exposes stream variants (start_stream, stop_stream, build_stream, etc.)
-            // which return newline-delimited JSON (NDJSON) events rather than a single JSON envelope.
-            if (first.error?.code == 103 && !method.endsWith("_stream")) {
+            // DSM 7.2+ Container Manager UI always uses `*_stream` variants (build_stream,
+            // clean_stream, start_stream, stop_stream, restart_stream, delete_stream) so the
+            // HTTP request waits until docker-compose finishes cleanly. Fall back to non-stream
+            // only if the server reports method unsupported (error 103).
+            if (!method.endsWith("_stream")) {
                 val streamRaw = client.postAuthenticatedForm(
                     endpoint = endpoint,
                     method = "${method}_stream",
                     extraParams = mapOf("id" to id),
                     requestTimeoutMillis = 180_000L,
                 )
-                return@safeCall decodeStreamUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
+                val streamResult = decodeStreamUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
+                if (streamResult is DsmResult.Success) {
+                    return@safeCall streamResult
+                }
+                val err = (streamResult as DsmResult.Failure).error
+                if (err !is DsmError.ApiUnsupported) {
+                    return@safeCall streamResult
+                }
             }
-            DsmResult.Failure(SynoErrorMapper.map(CoreApiSpecs.DockerProject.apiName, first.error))
+
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = method,
+                extraParams = mapOf("id" to id),
+                requestTimeoutMillis = 180_000L,
+            )
+            decodeUnit(CoreApiSpecs.DockerProject.apiName, raw)
         }
     }
 
-    private fun decodeStreamUnit(apiName: String, raw: String): DsmResult<Unit> {
-        val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (lines.isEmpty()) return DsmResult.Success(Unit)
-        var sawValidEvent = false
-        for (line in lines) {
-            val env = runCatching {
-                DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), line)
-            }.getOrNull() ?: continue
-            sawValidEvent = true
-            if (!env.success) {
-                return DsmResult.Failure(SynoErrorMapper.map(apiName, env.error))
+    internal fun decodeStreamUnit(apiName: String, raw: String): DsmResult<Unit> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return DsmResult.Success(Unit)
+
+        // 1. Try parsing the entire response as a single JSON object first (handles both compact
+        // and pretty-printed JSON envelopes without letting line heuristics swallow error codes like 103).
+        if (trimmed.startsWith("{")) {
+            val wholeObj = runCatching {
+                DsmJson.decodeFromString(JsonElement.serializer(), trimmed) as? JsonObject
+            }.getOrNull()
+            if (wholeObj != null) {
+                if ("success" in wholeObj) {
+                    val singleEnv = runCatching {
+                        DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), trimmed)
+                    }.getOrNull()
+                    if (singleEnv != null) {
+                        return if (singleEnv.success) {
+                            extractStreamErrorFromJson(singleEnv.data)?.let {
+                                DsmResult.Failure(DsmError.ServerError(-1, it.take(400)))
+                            } ?: DsmResult.Success(Unit)
+                        } else {
+                            DsmResult.Failure(SynoErrorMapper.map(apiName, singleEnv.error))
+                        }
+                    }
+                } else {
+                    return extractStreamErrorFromJson(wholeObj)?.let {
+                        DsmResult.Failure(DsmError.ServerError(-1, it.take(400)))
+                    } ?: DsmResult.Success(Unit)
+                }
             }
         }
-        return if (sawValidEvent) {
-            DsmResult.Success(Unit)
-        } else {
-            decodeUnit(apiName, raw)
+
+        // 2. Otherwise inspect line-by-line (NDJSON, SSE `data: {...}`, or plain docker-compose stream output).
+        val lines = trimmed.lineSequence()
+            .map { it.trim().removePrefix("data:").trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        var streamErrorText: String? = null
+
+        for (line in lines) {
+            if (line.startsWith("{")) {
+                val obj = runCatching {
+                    DsmJson.decodeFromString(JsonElement.serializer(), line) as? JsonObject
+                }.getOrNull()
+                if (obj != null) {
+                    if ("success" in obj) {
+                        val env = runCatching {
+                            DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), line)
+                        }.getOrNull()
+                        if (env != null) {
+                            if (!env.success) {
+                                return DsmResult.Failure(SynoErrorMapper.map(apiName, env.error))
+                            }
+                            val dataObj = env.data as? JsonObject
+                            if (dataObj != null && extractExplicitExitCode(dataObj) == 0L) {
+                                streamErrorText = null
+                            } else {
+                                extractStreamErrorFromJson(env.data)?.let { streamErrorText = it }
+                            }
+                            continue
+                        }
+                    } else {
+                        if (extractExplicitExitCode(obj) == 0L) {
+                            streamErrorText = null
+                        } else {
+                            extractStreamErrorFromJson(obj)?.let { streamErrorText = it }
+                        }
+                        continue
+                    }
+                }
+            }
+            if (STREAM_ZERO_EXIT_REGEX.containsMatchIn(line)) {
+                streamErrorText = null
+            } else if (looksLikeStreamFailureLine(line)) {
+                streamErrorText = line
+            }
+        }
+
+        if (streamErrorText != null) {
+            return DsmResult.Failure(DsmError.ServerError(-1, streamErrorText!!.take(400)))
+        }
+        return DsmResult.Success(Unit)
+    }
+
+    private fun extractExplicitExitCode(obj: JsonObject): Long? =
+        (obj["exit_code"] as? JsonPrimitive)?.longOrNull
+            ?: (obj["exitCode"] as? JsonPrimitive)?.longOrNull
+
+    private fun extractJsonErrorMessage(obj: JsonObject): String? {
+        for (key in listOf("error", "err_msg")) {
+            val elem = obj[key] ?: continue
+            when (elem) {
+                is JsonPrimitive -> {
+                    if (elem.isString) {
+                        val s = elem.content.trim()
+                        if (s.isNotEmpty()) return s
+                    } else if (elem.booleanOrNull == true) {
+                        return "true"
+                    } else {
+                        val num = elem.longOrNull
+                        if (num != null && num != 0L) return "error code $num"
+                    }
+                }
+                is JsonObject -> {
+                    if (elem.isNotEmpty()) {
+                        val msg = elem.str("message").ifBlank { elem.str("msg") }
+                        val code = (elem["code"] as? JsonPrimitive)?.longOrNull
+                        return when {
+                            msg.isNotBlank() && code != null -> "$msg (code $code)"
+                            msg.isNotBlank() -> msg
+                            code != null && code != 0L -> "error code $code"
+                            else -> elem.toString()
+                        }
+                    }
+                }
+                is JsonArray -> {
+                    if (elem.isNotEmpty()) return elem.toString()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractStreamErrorFromJson(element: JsonElement?): String? {
+        val obj = element as? JsonObject ?: return null
+        val exitCode = extractExplicitExitCode(obj)
+        if (exitCode != null && exitCode != 0L) {
+            return extractJsonErrorMessage(obj)
+                ?: obj.str("stream").ifBlank { "Exit Code: $exitCode" }
+        }
+        val errField = extractJsonErrorMessage(obj)
+        if (errField != null) return errField
+        val streamText = obj.str("stream").ifBlank { obj.str("msg") }.ifBlank { obj.str("text") }
+        if (streamText.isNotBlank() && !STREAM_ZERO_EXIT_REGEX.containsMatchIn(streamText) && looksLikeStreamFailureLine(streamText)) {
+            return streamText
+        }
+        return null
+    }
+
+    private fun looksLikeStreamFailureLine(text: String): Boolean {
+        val lower = text.lowercase()
+        return STREAM_NONZERO_EXIT_REGEX.containsMatchIn(text) ||
+            lower.contains("error response from daemon")
+    }
+
+    private fun isProjectRunningStatus(status: String): Boolean =
+        status.equals("RUNNING", ignoreCase = true) ||
+            status.equals("PARTIAL", ignoreCase = true) ||
+            status.equals("UNHEALTHY", ignoreCase = true) ||
+            status.startsWith("up", ignoreCase = true)
+
+    private fun isComposeManagedContainer(rootObj: JsonObject, profileObj: JsonObject): Boolean {
+        val projectKeys = listOf("project_id", "projectId", "project", "project_name", "projectName")
+        if (projectKeys.any { profileObj.str(it).isNotBlank() || rootObj.str(it).isNotBlank() }) {
+            return true
+        }
+        val details = rootObj["details"] as? JsonObject
+        val detailConfig = details?.get("Config") as? JsonObject
+        val rootConfig = rootObj["config"] as? JsonObject
+        val labelCandidates = listOfNotNull(
+            detailConfig?.get("Labels") as? JsonObject,
+            rootConfig?.get("Labels") as? JsonObject,
+            rootConfig?.get("labels") as? JsonObject,
+            profileObj["labels"] as? JsonObject,
+            profileObj["Labels"] as? JsonObject,
+            rootObj["labels"] as? JsonObject,
+            rootObj["Labels"] as? JsonObject,
+        )
+        return labelCandidates.any { labels ->
+            labels.str("com.docker.compose.project").isNotBlank() ||
+                labels.str("com.docker.compose.service").isNotBlank()
         }
     }
 
@@ -1009,6 +1188,12 @@ class ContainerManagerApi(
         )
         val URL_CREDENTIALS_REGEX = Regex(
             "(?i)([a-z][a-z0-9+.-]*://[^/\\s:@]+:)([^/\\s@]+)(@)",
+        )
+        val STREAM_NONZERO_EXIT_REGEX = Regex(
+            """(?i)exit\s+(?:code|status)\s*[:=]?\s*-?[1-9]\d*""",
+        )
+        val STREAM_ZERO_EXIT_REGEX = Regex(
+            """(?i)exit\s+(?:code|status)\s*[:=]?\s*0(?:\b|$)""",
         )
     }
 

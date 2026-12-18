@@ -4,6 +4,20 @@
 
 ---
 
+## [v1.8.1] - 2026-12-18
+
+### 问题修复与稳定性加固
+- **彻底修复 Docker Compose 镜像一键更新与 DSM Container Manager 官方行为不一致的问题**：
+  - 对齐 DSM 7.2+ Container Manager 官方前端实现：项目操作优先调用 `*_stream`（`clean_stream` / `build_stream` / `start_stream` / `stop_stream` / `restart_stream`），仅在旧版服务端返回 `ApiUnsupported`（102/103/104）时回退非流式接口；
+  - 放开 DSM 原生 `SYNO.Docker.Image` `upgrade_start / upgrade_status` 一键更新快路径，所有已被 DSM 标记可更新且单 Tag 匹配的镜像（含 Compose 项目内镜像）直接复用官方更新能力并展示 `current/total` 进度，且不再在已启动任务超时/失败时并发发起冲突重建；
+  - 对 `ghcr.io` 等非原生镜像，拉取完成后改为仅对运行中的受影响 Compose 项目按 **`clean_stream`（清理旧容器与网络、保留数据卷与 YAML）→ `build_stream`（原地重建启动）** 顺序执行，彻底根治固定 `container_name` 下出现 `<12位hash>_<name>` 残留容器及 DSM 网页端报错「容器 undefined 不存在」的问题；已停止的 Compose 项目不再被误启动。
+- **Compose 归属识别、流式响应解码与批量更新编排全面加固**：
+  - `DockerImageRefUtils` 新增 `extractComposeServiceNames` 与 `matchesComposeDefaultName`，支持带注释、锚点、引号与空映射的 YAML 并精确匹配默认命名规则；`recreateContainerFromProfile` 增加多字段及全量 `Labels` 的 Compose 容器硬性安全网，绝不对 Compose 托管容器误执行单容器删除重建；
+  - 重构 `executeUpdateAll` 批量更新为单次快照 + 动态登记待重建项目模式，解决同一 Compose 项目多镜像部分失败或原生更新运行期回退导致的漏重建问题；并对 `clean -> build` 与 `delete -> create` 后半段增加 `NonCancellable` 防中断保护，同时收紧 `UPGRADING_NATIVE` 阶段取消按钮防止锁提前释放；
+  - 加固 `decodeStreamUnit` / `decodeTaskProgress`，修复 `"error": false/0` 误报、非空 JSON 错误对象漏报、美化 JSON 吞掉错误码 `103`、负退出码与 SSE `data:` 前缀解析问题，并补齐三模块回归单元测试。
+
+---
+
 ## [v1.8.0] - 2026-12-18
 
 ### 全新重磅功能

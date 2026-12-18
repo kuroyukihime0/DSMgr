@@ -21,6 +21,7 @@ import com.iky.dsmgr.core.network.createPlatformHttpClient
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -29,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
 interface ContainerRepository {
@@ -56,6 +58,8 @@ interface ContainerRepository {
     suspend fun restartProject(id: String): DsmResult<Unit>
     suspend fun buildProject(id: String): DsmResult<Unit>
     suspend fun cleanProject(id: String): DsmResult<Unit>
+    suspend fun rebuildProjectCleanly(id: String, name: String = id): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Project"))
     suspend fun deleteProject(id: String): DsmResult<Unit>
 
     suspend fun listImages(): DsmResult<List<DockerImage>>
@@ -80,6 +84,7 @@ interface ContainerRepository {
         affectedContainers: List<DockerContainer>,
         pruneOldImages: Boolean = false,
         onProgress: (DockerUpdateProgress) -> Unit = {},
+        onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)? = null,
     ): DsmResult<Unit> = DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
 }
 
@@ -172,6 +177,11 @@ class DefaultContainerRepository(
 
     override suspend fun cleanProject(id: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).cleanProject(id) }
+
+    override suspend fun rebuildProjectCleanly(id: String, name: String): DsmResult<Unit> =
+        authRepository.withActiveClient { client ->
+            rebuildProjectCleanlyInternal(ContainerManagerApi(client), id, name)
+        }
 
     override suspend fun deleteProject(id: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).deleteProject(id) }
@@ -283,21 +293,24 @@ class DefaultContainerRepository(
         affectedContainers: List<DockerContainer>,
         pruneOldImages: Boolean,
         onProgress: (DockerUpdateProgress) -> Unit,
+        onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)?,
     ): DsmResult<Unit> = authRepository.withActiveClient { client ->
         val startNamespace = currentNamespace()
         cacheMutex.withLock { ensureCacheNamespaceLocked(startNamespace) }
         val api = ContainerManagerApi(client)
         val imageKey = DockerImageRefUtils.imageKey(image.repository, tag)
         val displayRef = "${image.repository}:$tag"
-        val totalSteps = 1 + affectedProjects.size + affectedContainers.size + if (pruneOldImages) 1 else 0
+        val projectsToRebuild = affectedProjects.filter { it.isRunning }
+        val inlineProjectsCount = if (onProjectsNeedRebuild == null) projectsToRebuild.size else 0
+        val totalSteps = 1 + inlineProjectsCount + affectedContainers.size + if (pruneOldImages) 1 else 0
         var completedSteps = 0
 
-        // Fast-path: DSM native one-shot upgrade ONLY when DSM itself flagged the image upgradable,
-        // the repo has a single exact matching tag (since upgrade_start takes repository only),
-        // and no Compose projects need `build_stream` orchestration.
+        // Fast-path: DSM native one-shot upgrade (`SYNO.Docker.Image` `upgrade_start`) matches
+        // DSM Container Manager's official UI button whenever DSM itself marked the image upgradable
+        // and the repo has a single exact matching tag (since `upgrade_start` takes `repository` only).
         val validTags = image.tags.filter { it.isNotBlank() && it != "<none>" }
         var usedNativeUpgrade = false
-        if (image.dsmUpgradable && affectedProjects.isEmpty() && validTags.size == 1 && validTags.first() == tag) {
+        if (image.dsmUpgradable && validTags.size == 1 && validTags.first() == tag) {
             onProgress(
                 DockerUpdateProgress(
                     phase = DockerUpdatePhase.UPGRADING_NATIVE,
@@ -309,29 +322,48 @@ class DefaultContainerRepository(
             when (val startRes = api.upgradeImageStart(image.repository)) {
                 is DsmResult.Success -> {
                     val taskId = startRes.data
-                    if (taskId.isNotBlank()) {
-                        val pollRes = pollUntilFinished(
-                            poll = { api.getUpgradeImageStatus(taskId) },
-                            onTick = { progress ->
-                                onProgress(
-                                    DockerUpdateProgress(
-                                        phase = DockerUpdatePhase.UPGRADING_NATIVE,
-                                        detail = displayRef,
-                                        downloadedBytes = progress.downloadedBytes,
-                                        currentStep = 1,
-                                        totalSteps = totalSteps.coerceAtLeast(1),
-                                    ),
-                                )
-                            },
+                    if (taskId.isBlank()) {
+                        return@withActiveClient DsmResult.Failure(
+                            DsmError.ServerError(-1, "Image upgrade_start returned empty task_id; aborted to avoid concurrent recreate"),
                         )
-                        if (pollRes is DsmResult.Success) {
+                    }
+                    val pollRes = pollUntilFinished(
+                        poll = { api.getUpgradeImageStatus(taskId) },
+                        onTick = { progress ->
+                            val detailText = if (progress.message.isNotBlank()) {
+                                "$displayRef · ${progress.message}"
+                            } else {
+                                displayRef
+                            }
+                            onProgress(
+                                DockerUpdateProgress(
+                                    phase = DockerUpdatePhase.UPGRADING_NATIVE,
+                                    detail = detailText,
+                                    downloadedBytes = progress.downloadedBytes,
+                                    currentStep = 1,
+                                    totalSteps = totalSteps.coerceAtLeast(1),
+                                ),
+                            )
+                        },
+                    )
+                    when (pollRes) {
+                        is DsmResult.Success -> {
                             usedNativeUpgrade = true
-                            completedSteps = 1 + affectedContainers.size
+                            completedSteps = 1 + inlineProjectsCount + affectedContainers.size
+                        }
+                        is DsmResult.Failure -> {
+                            // Once DSM started an upgrade task, do NOT silently fall through and launch
+                            // a competing pull/clean/recreate against the same containers.
+                            return@withActiveClient pollRes
                         }
                     }
                 }
                 is DsmResult.Failure -> {
-                    // Fall back seamlessly to pull_start + profile recreate
+                    // Only fall back to pull_start when the server explicitly reports `upgrade_start`
+                    // unsupported. Network timeouts or server errors may mean DSM already accepted the job.
+                    if (startRes.error !is DsmError.ApiUnsupported) {
+                        return@withActiveClient startRes
+                    }
                 }
             }
         }
@@ -370,18 +402,25 @@ class DefaultContainerRepository(
             )
             if (pullDone is DsmResult.Failure) return@withActiveClient pullDone
 
-            // Step 2: Rebuild affected Compose projects (`build_stream`)
-            for (project in affectedProjects) {
-                onProgress(
-                    DockerUpdateProgress(
-                        phase = DockerUpdatePhase.REBUILDING_PROJECTS,
-                        detail = project.name,
-                        currentStep = ++completedSteps,
-                        totalSteps = totalSteps,
-                    ),
-                )
-                val buildRes = api.buildProject(project.id)
-                if (buildRes is DsmResult.Failure) return@withActiveClient buildRes
+            // Step 2: Rebuild running affected Compose projects via `clean_stream` -> `build_stream`
+            // (or defer to batch orchestrator via `onProjectsNeedRebuild` so multi-image stacks rebuild once).
+            if (onProjectsNeedRebuild != null) {
+                if (projectsToRebuild.isNotEmpty()) {
+                    onProjectsNeedRebuild(projectsToRebuild)
+                }
+            } else {
+                for (project in projectsToRebuild) {
+                    onProgress(
+                        DockerUpdateProgress(
+                            phase = DockerUpdatePhase.REBUILDING_PROJECTS,
+                            detail = project.name,
+                            currentStep = ++completedSteps,
+                            totalSteps = totalSteps,
+                        ),
+                    )
+                    val rebuildRes = rebuildProjectCleanlyInternal(api, project.id, project.name)
+                    if (rebuildRes is DsmResult.Failure) return@withActiveClient rebuildRes
+                }
             }
 
             // Step 3: Recreate affected standalone containers from their full DSM profile
@@ -435,6 +474,37 @@ class DefaultContainerRepository(
             ),
         )
         DsmResult.Success(Unit)
+    }
+
+    /**
+     * Rebuilds a running Compose project via `clean_stream` (`docker compose down`, preserves volumes & YAML)
+     * followed by `build_stream` (`docker compose up -d`). Once `clean` succeeds, `build` is protected with
+     * [NonCancellable] so leaving the screen mid-rebuild cannot strand the project in a cleaned state.
+     */
+    private suspend fun rebuildProjectCleanlyInternal(
+        api: ContainerManagerApi,
+        projectId: String,
+        projectName: String,
+    ): DsmResult<Unit> {
+        val cleanRes = api.cleanProject(projectId)
+        if (cleanRes is DsmResult.Failure) return cleanRes
+        val buildRes = withContext(NonCancellable) {
+            api.buildProject(projectId)
+        }
+        if (buildRes is DsmResult.Failure) {
+            val detail = when (val err = buildRes.error) {
+                is DsmError.ServerError -> err.rawMessage?.takeIf { it.isNotBlank() } ?: "code ${err.code}"
+                is DsmError.Network -> err.message
+                else -> err.toString()
+            }
+            return DsmResult.Failure(
+                DsmError.ServerError(
+                    code = -1,
+                    rawMessage = "Project '$projectName' was cleaned but build failed ($detail). Run Build manually in Projects tab to restore.",
+                ),
+            )
+        }
+        return DsmResult.Success(Unit)
     }
 
     private suspend fun pollUntilFinished(
