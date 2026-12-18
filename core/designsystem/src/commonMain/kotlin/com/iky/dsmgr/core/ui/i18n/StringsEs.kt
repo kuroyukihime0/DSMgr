@@ -700,4 +700,37 @@ object StringsEs : DsmgrStrings {
             }
         }
     }
+
+    override val dockerCheckUpdates = "Buscar actualizaciones"
+    override val dockerCheckingUpdates = "Comprobando actualizaciones…"
+    override val dockerUpdateAvailableBadge = "Actualizar"
+    override val dockerUpdateAction = "Actualizar"
+    override val dockerUpdateAll: (Int) -> String = { "Actualizar todo ($it)" }
+    override val dockerUpdatesFoundSummary: (Int) -> String = { "$it imagen(es) con actualización" }
+    override val dockerAllUpToDate = "Todas las imágenes flotantes están al día"
+    override val dockerIncludePinnedTags = "Incluir versiones fijas"
+    override val dockerUpdateDialogTitle = "Actualizar imagen y recrear"
+    override val dockerUpdateAffectedProjects = "Proyectos Compose a reconstruir"
+    override val dockerUpdateAffectedContainers = "Contenedores a recrear (mantiene estado)"
+    override val dockerUpdateNoAffected = "Sin contenedores ni proyectos asociados; solo se descargará la imagen."
+    override val dockerUpdatePruneOld = "Limpiar imágenes antiguas (<none>) al finalizar"
+    override val dockerUpdateStart = "Iniciar actualización"
+    override val dockerUpdateProgressTitle = "Actualizando imagen"
+    override val dockerUpdatePhasePulling: (String) -> String = { "Descargando imagen: $it" }
+    override val dockerUpdatePhaseUpgrading: (String) -> String = { "Actualizando mediante DSM: $it" }
+    override val dockerUpdatePhaseRebuilding: (String) -> String = { "Reconstruyendo proyecto Compose: $it" }
+    override val dockerUpdatePhaseRecreating: (String) -> String = { "Recreando contenedor: $it" }
+    override val dockerUpdatePhasePruning = "Limpiando imágenes huérfanas…"
+    override val dockerUpdateSucceeded: (String) -> String = { "Actualizado: $it" }
+
+    override val terminalCopyAction = "Copiar"
+    override val terminalCopyDialogTitle = "Copiar salida del terminal"
+    override val terminalCopyLastOutput = "Copiar última salida"
+    override val terminalCopyAllOutput = "Copiar todo el historial"
+    override val terminalCopyRecentCommands = "Copiar por comando (salida completa)"
+    override val terminalCopyViewFull = "Ver"
+    override val terminalCopyLinesCount: (Int) -> String = { "$it líneas" }
+    override val terminalCopyCopiedNotice: (Int) -> String = { "$it línea(s) copiadas" }
+    override val terminalCopyEmpty = "Aún no hay salida del terminal"
+    override val terminalCopyFullOutputTitle = "Salida completa (selección libre)"
 }

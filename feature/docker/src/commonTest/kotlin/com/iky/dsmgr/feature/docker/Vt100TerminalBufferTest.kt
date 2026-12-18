@@ -86,4 +86,62 @@ class Vt100TerminalBufferTest {
         assertTrue(text.contains("OKDONE"))
         assertFalse(text.contains("544e"))
     }
+
+    @Test
+    fun capturesMultiScreenSingleCommandOutputAndRejoinsSoftWrappedLines() {
+        val buf = Vt100TerminalBuffer(initialRows = 8, initialCols = 30)
+        buf.append("root@Hush:/# ")
+        buf.recordCommandSent("seq 1 40")
+        buf.append("seq 1 40\r\n")
+        for (i in 1..40) {
+            buf.append("row_$i\r\n")
+        }
+        buf.append("root@Hush:/# ")
+
+        val firstCmd = buf.lastCommandOutput()!!
+        assertEquals("seq 1 40", firstCmd.command)
+        assertEquals(40, firstCmd.lineCount)
+        assertTrue(firstCmd.output.startsWith("row_1\n"))
+        assertTrue(firstCmd.output.endsWith("\nrow_40"))
+        assertFalse(firstCmd.output.contains("root@Hush:/#"))
+
+        // Second command prints a 72-char JSON line that soft-wraps across 3 terminal rows (cols=30)
+        val longJson = """{"repository":"ghcr.io/iky002/ambra","tags":["latest"],"upgradable":false}"""
+        buf.recordCommandSent("cat image.json")
+        buf.append("cat image.json\r\n")
+        buf.append("$longJson\r\n")
+        buf.append("root@Hush:/# ")
+
+        val secondCmd = buf.lastCommandOutput()!!
+        assertEquals("cat image.json", secondCmd.command)
+        assertEquals(longJson, secondCmd.output)
+        assertEquals(1, secondCmd.lineCount)
+        assertEquals(2, buf.commandOutputs().size)
+    }
+
+    @Test
+    fun keepsCommandOutputsOrderedAfterClearAndResetsWrapFlags() {
+        val buf = Vt100TerminalBuffer(initialRows = 6, initialCols = 20)
+        buf.append("root@Hush:/# ")
+        buf.recordCommandSent("echo first")
+        buf.append("echo first\r\nfirst_out\r\n")
+        // Execute `clear` (CSI H + CSI 2J)
+        buf.append("\u001b[H\u001b[2J")
+        buf.append("root@Hush:/# ")
+        buf.recordCommandSent("echo second")
+        buf.append("echo second\r\nsecond_out\r\nroot@Hush:/# ")
+
+        val outputs = buf.commandOutputs()
+        assertEquals(2, outputs.size)
+        assertEquals("echo second", outputs[0].command)
+        assertEquals("second_out", outputs[0].output)
+        assertEquals("echo first", outputs[1].command)
+        assertEquals("first_out", outputs[1].output)
+
+        // Verify eraseInLine(0) at col 0 resets wrappedFromPrev so rewritten line stays separate
+        val wrapBuf = Vt100TerminalBuffer(initialRows = 6, initialCols = 20)
+        wrapBuf.append("12345678901234567890abc") // soft-wraps row 0 (20 cols) -> row 1
+        wrapBuf.append("\r\u001b[KNEWLINE") // erase row 1 from col 0 and rewrite
+        assertEquals("12345678901234567890\nNEWLINE", wrapBuf.allPlainText())
+    }
 }

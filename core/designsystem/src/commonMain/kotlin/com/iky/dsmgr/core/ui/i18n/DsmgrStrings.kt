@@ -685,6 +685,41 @@ interface DsmgrStrings {
     val terminalAiHostPrompt: (question: String, recentOutput: String) -> String
     val terminalAiContainerPrompt: (container: String, question: String, recentOutput: String) -> String
 
+    // Docker image update detection & one-click update
+    val dockerCheckUpdates: String
+    val dockerCheckingUpdates: String
+    val dockerUpdateAvailableBadge: String
+    val dockerUpdateAction: String
+    val dockerUpdateAll: (Int) -> String
+    val dockerUpdatesFoundSummary: (Int) -> String
+    val dockerAllUpToDate: String
+    val dockerIncludePinnedTags: String
+    val dockerUpdateDialogTitle: String
+    val dockerUpdateAffectedProjects: String
+    val dockerUpdateAffectedContainers: String
+    val dockerUpdateNoAffected: String
+    val dockerUpdatePruneOld: String
+    val dockerUpdateStart: String
+    val dockerUpdateProgressTitle: String
+    val dockerUpdatePhasePulling: (String) -> String
+    val dockerUpdatePhaseUpgrading: (String) -> String
+    val dockerUpdatePhaseRebuilding: (String) -> String
+    val dockerUpdatePhaseRecreating: (String) -> String
+    val dockerUpdatePhasePruning: String
+    val dockerUpdateSucceeded: (String) -> String
+
+    // Terminal output copy & history viewer
+    val terminalCopyAction: String
+    val terminalCopyDialogTitle: String
+    val terminalCopyLastOutput: String
+    val terminalCopyAllOutput: String
+    val terminalCopyRecentCommands: String
+    val terminalCopyViewFull: String
+    val terminalCopyLinesCount: (Int) -> String
+    val terminalCopyCopiedNotice: (Int) -> String
+    val terminalCopyEmpty: String
+    val terminalCopyFullOutputTitle: String
+
     fun themeLabel(mode: AppThemeMode): String = when (mode) {
         AppThemeMode.SYSTEM -> themeFollowSystem
         AppThemeMode.LIGHT -> themeLight
