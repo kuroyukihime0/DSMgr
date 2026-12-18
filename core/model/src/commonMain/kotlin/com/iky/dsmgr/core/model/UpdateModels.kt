@@ -45,6 +45,14 @@ enum class AppPlatform {
     LINUX,
 }
 
+fun AppPlatform.inAppInstallerExtension(): String = when (this) {
+    AppPlatform.ANDROID -> ".apk"
+    AppPlatform.IOS -> ".ipa"
+    AppPlatform.MACOS -> ".dmg"
+    AppPlatform.WINDOWS -> ".msi"
+    AppPlatform.LINUX -> ".deb"
+}
+
 data class AppUpdateInfo(
     val versionTag: String,
     val versionName: String,
@@ -53,7 +61,10 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val assetName: String?,
     val assetSizeBytes: Long,
-)
+) {
+    fun supportsInAppAssetFor(platform: AppPlatform): Boolean =
+        assetName?.endsWith(platform.inAppInstallerExtension(), ignoreCase = true) == true
+}
 
 sealed interface UpdateCheckResult {
     data class UpToDate(val currentVersion: String) : UpdateCheckResult

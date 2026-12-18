@@ -75,6 +75,7 @@ import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.UpdateRepository
 import com.iky.dsmgr.core.data.coreDataModule
+import com.iky.dsmgr.core.data.currentPlatform
 import com.iky.dsmgr.core.model.AppThemeMode
 import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.UpdateInstallState
@@ -268,9 +269,7 @@ private fun ThemedRoot(
                 }
             }
             availableUpdate?.let { update ->
-                val isSupportedInAppAsset = update.assetName?.let { name ->
-                    name.endsWith(".apk", ignoreCase = true) || name.endsWith(".ipa", ignoreCase = true)
-                } == true
+                val isSupportedInAppAsset = update.supportsInAppAssetFor(currentPlatform())
                 UpdateAvailableDialog(
                     info = update,
                     installState = installState,
@@ -357,13 +356,21 @@ private fun UpdateAvailableDialog(
             }
         },
         confirmButton = {
+            val isReady = installState is UpdateInstallState.ReadyToInstall
             TextButton(
                 enabled = !isDownloading,
-                onClick = { scope.launch { onInstallOrDownload() } },
+                onClick = {
+                    if (isReady) {
+                        onDismiss()
+                    } else {
+                        scope.launch { onInstallOrDownload() }
+                    }
+                },
             ) {
                 val isIpa = info.assetName?.endsWith(".ipa", ignoreCase = true) == true
                 Text(
                     when {
+                        isReady -> s.commonClose
                         !supportsInAppInstall -> s.updateGoToDownload
                         isIpa -> s.updateDownloadAndExport
                         else -> s.updateDownloadAndInstall
@@ -372,18 +379,20 @@ private fun UpdateAvailableDialog(
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
-                    enabled = !isDownloading,
-                    onClick = onIgnore,
-                ) {
-                    Text(s.updateIgnoreVersion)
-                }
-                TextButton(
-                    enabled = !isDownloading,
-                    onClick = onDismiss,
-                ) {
-                    Text(s.updateLater)
+            if (installState !is UpdateInstallState.ReadyToInstall) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = !isDownloading,
+                        onClick = onIgnore,
+                    ) {
+                        Text(s.updateIgnoreVersion)
+                    }
+                    TextButton(
+                        enabled = !isDownloading,
+                        onClick = onDismiss,
+                    ) {
+                        Text(s.updateLater)
+                    }
                 }
             }
         },

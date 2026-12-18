@@ -1,8 +1,10 @@
 package com.iky.dsmgr.core.data
 
 import com.iky.dsmgr.core.model.AppPlatform
+import com.iky.dsmgr.core.model.AppUpdateInfo
 import com.iky.dsmgr.core.model.SemVer
 import com.iky.dsmgr.core.model.UpdateCheckResult
+import com.iky.dsmgr.core.model.UpdateInstallState
 import com.iky.dsmgr.core.security.KeyValueStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -13,6 +15,7 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -109,5 +112,163 @@ class UpdateRepositoryTest {
         val manual = assertIs<UpdateCheckResult.UpdateAvailable>(repo.checkForUpdates(manual = true))
         assertEquals("v0.4.0", manual.info.versionTag)
         assertEquals("v0.4.0", repo.availableUpdate.value?.versionTag)
+    }
+
+    @Test
+    fun desktopPlatformsInstallSupportedAssetsInAppAndFallbackOtherwise() = runTest {
+        val platformAssets = listOf(
+            AppPlatform.MACOS to "DSMgr-1.8.4.dmg",
+            AppPlatform.WINDOWS to "DSMgr-1.8.4.msi",
+            AppPlatform.LINUX to "DSMgr-1.8.4.deb",
+        )
+
+        for ((platform, fileName) in platformAssets) {
+            val prefs = DefaultPreferencesRepository(InMemoryStore())
+            var downloadedFileName: String? = null
+            var openedExternally = false
+            val repo = DefaultUpdateRepository(
+                preferencesRepository = prefs,
+                httpClientFactory = {
+                    HttpClient(MockEngine { respond("ok", HttpStatusCode.OK) })
+                },
+                platformProvider = { platform },
+                inAppInstallSupportedProvider = { true },
+                externalUrlOpener = {
+                    openedExternally = true
+                    true
+                },
+                updateDownloader = { _, _, name, onProgress ->
+                    downloadedFileName = name
+                    onProgress(512L, 1024L)
+                    onProgress(1024L, 1024L)
+                    Result.success(Unit)
+                },
+            )
+            val info = AppUpdateInfo(
+                versionTag = "v1.8.4",
+                versionName = "v1.8.4",
+                releaseNotes = "Desktop update",
+                releaseUrl = "https://github.com/kuroyukihime0/DSMgr/releases/tag/v1.8.4",
+                downloadUrl = "https://example.com/$fileName",
+                assetName = fileName,
+                assetSizeBytes = 1024L,
+            )
+            assertTrue(info.supportsInAppAssetFor(platform))
+
+            repo.installOrOpenUpdate(info)
+            assertEquals(fileName, downloadedFileName)
+            assertFalse(openedExternally)
+            assertIs<UpdateInstallState.ReadyToInstall>(repo.installState.value)
+
+            // Mismatched asset suffix falls back to opening browser
+            val mismatched = info.copy(assetName = "DSMgr-1.8.4.apk", downloadUrl = info.releaseUrl)
+            assertFalse(mismatched.supportsInAppAssetFor(platform))
+            repo.resetInstallState()
+            downloadedFileName = null
+            repo.installOrOpenUpdate(mismatched)
+            assertNull(downloadedFileName)
+            assertTrue(openedExternally)
+            assertIs<UpdateInstallState.Idle>(repo.installState.value)
+        }
+    }
+
+    @Test
+    fun externalBrowserRetrySuccessClearsPreviousErrorAndChecksDesktopAssetMatching() = runTest {
+        val releaseJson = """
+            {
+              "tag_name": "v1.8.4",
+              "name": "v1.8.4",
+              "body": "Desktop updater",
+              "html_url": "https://github.com/kuroyukihime0/DSMgr/releases/tag/v1.8.4",
+              "draft": false,
+              "assets": [
+                {"name": "DSMgr-1.8.4.dmg", "browser_download_url": "https://example.com/DSMgr-1.8.4.dmg", "size": 100},
+                {"name": "DSMgr-1.8.4.msi", "browser_download_url": "https://example.com/DSMgr-1.8.4.msi", "size": 200},
+                {"name": "DSMgr-1.8.4.deb", "browser_download_url": "https://example.com/DSMgr-1.8.4.deb", "size": 300}
+              ]
+            }
+        """.trimIndent()
+
+        for ((platform, expectedAsset) in listOf(
+            AppPlatform.MACOS to "DSMgr-1.8.4.dmg",
+            AppPlatform.WINDOWS to "DSMgr-1.8.4.msi",
+            AppPlatform.LINUX to "DSMgr-1.8.4.deb",
+        )) {
+            val prefs = DefaultPreferencesRepository(InMemoryStore())
+            var openShouldSucceed = false
+            val repo = DefaultUpdateRepository(
+                preferencesRepository = prefs,
+                httpClientFactory = {
+                    HttpClient(
+                        MockEngine {
+                            respond(
+                                releaseJson,
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType to listOf("application/json")),
+                            )
+                        },
+                    )
+                },
+                platformProvider = { platform },
+                versionProvider = { "1.8.3" },
+                inAppInstallSupportedProvider = { false },
+                externalUrlOpener = { openShouldSucceed },
+            )
+            val checked = assertIs<UpdateCheckResult.UpdateAvailable>(repo.checkForUpdates(manual = true))
+            assertEquals(expectedAsset, checked.info.assetName)
+
+            // First open fails -> Error state
+            repo.installOrOpenUpdate(checked.info)
+            assertIs<UpdateInstallState.Error>(repo.installState.value)
+
+            // Retry open succeeds -> clears Error back to Idle
+            openShouldSucceed = true
+            repo.installOrOpenUpdate(checked.info)
+            assertIs<UpdateInstallState.Idle>(repo.installState.value)
+        }
+    }
+
+    @Test
+    fun downloadFailureAllowsRetryAndCancellationResetsToIdle() = runTest {
+        val prefs = DefaultPreferencesRepository(InMemoryStore())
+        var attempt = 0
+        val repo = DefaultUpdateRepository(
+            preferencesRepository = prefs,
+            httpClientFactory = { HttpClient(MockEngine { respond("ok", HttpStatusCode.OK) }) },
+            platformProvider = { AppPlatform.MACOS },
+            inAppInstallSupportedProvider = { true },
+            updateDownloader = { _, _, _, _ ->
+                attempt++
+                when (attempt) {
+                    1 -> Result.failure(IllegalStateException("network reset"))
+                    2 -> throw kotlinx.coroutines.CancellationException("cancelled")
+                    else -> Result.success(Unit)
+                }
+            },
+        )
+        val info = AppUpdateInfo(
+            versionTag = "v1.8.4",
+            versionName = "v1.8.4",
+            releaseNotes = "",
+            releaseUrl = "https://example.com/release",
+            downloadUrl = "https://example.com/DSMgr-1.8.4.dmg",
+            assetName = "DSMgr-1.8.4.dmg",
+            assetSizeBytes = 100L,
+        )
+
+        repo.installOrOpenUpdate(info)
+        assertIs<UpdateInstallState.Error>(repo.installState.value)
+
+        var caughtCancel = false
+        try {
+            repo.installOrOpenUpdate(info)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue(caughtCancel)
+        assertIs<UpdateInstallState.Idle>(repo.installState.value)
+
+        repo.installOrOpenUpdate(info)
+        assertIs<UpdateInstallState.ReadyToInstall>(repo.installState.value)
     }
 }

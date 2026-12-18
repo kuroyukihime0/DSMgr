@@ -6,6 +6,7 @@ import com.iky.dsmgr.core.model.SemVer
 import com.iky.dsmgr.core.model.SslPolicy
 import com.iky.dsmgr.core.model.UpdateCheckResult
 import com.iky.dsmgr.core.model.UpdateInstallState
+import com.iky.dsmgr.core.model.inAppInstallerExtension
 import com.iky.dsmgr.core.network.DsmJson
 import com.iky.dsmgr.core.network.createPlatformHttpClient
 import io.ktor.client.HttpClient
@@ -64,13 +65,21 @@ class DefaultUpdateRepository(
     private val versionProvider: () -> String = ::currentAppVersion,
     private val clockProvider: () -> Long = ::currentEpochMillis,
     private val latestReleaseUrl: String = GITHUB_LATEST_RELEASE_URL,
+    private val inAppInstallSupportedProvider: () -> Boolean = { supportsInAppUpdateInstall },
+    private val externalUrlOpener: (String) -> Boolean = ::openExternalUrl,
+    private val updateDownloader: suspend (
+        HttpClient,
+        String,
+        String,
+        (Long, Long) -> Unit,
+    ) -> Result<Unit> = ::downloadAndInstallUpdate,
 ) : UpdateRepository {
 
     override val currentVersion: String
         get() = versionProvider()
 
     override val supportsInAppInstall: Boolean
-        get() = supportsInAppUpdateInstall
+        get() = inAppInstallSupportedProvider()
 
     private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     override val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
@@ -159,14 +168,13 @@ class DefaultUpdateRepository(
     override suspend fun installOrOpenUpdate(info: AppUpdateInfo) {
         val assetName = info.assetName
         val platform = platformProvider()
-        val canHandleInApp = supportsInAppInstall && assetName != null && (
-            (platform == AppPlatform.ANDROID && assetName.endsWith(".apk", ignoreCase = true)) ||
-                (platform == AppPlatform.IOS && assetName.endsWith(".ipa", ignoreCase = true))
-            )
+        val canHandleInApp = supportsInAppInstall && info.supportsInAppAssetFor(platform)
         if (!canHandleInApp) {
-            val opened = openExternalUrl(info.downloadUrl)
-            if (!opened) {
-                _installState.value = UpdateInstallState.Error("Failed to open browser")
+            val opened = externalUrlOpener(info.downloadUrl)
+            _installState.value = if (opened) {
+                UpdateInstallState.Idle
+            } else {
+                UpdateInstallState.Error("Failed to open browser")
             }
             return
         }
@@ -177,15 +185,14 @@ class DefaultUpdateRepository(
         _installState.value = UpdateInstallState.Downloading(0L, info.assetSizeBytes)
         try {
             val activeClient = httpClientFactory().also { client = it }
-            val result = downloadAndInstallUpdate(
-                httpClient = activeClient,
-                downloadUrl = info.downloadUrl,
-                fileName = fileName,
-                onProgress = { downloaded, total ->
-                    val effectiveTotal = if (total > 0L) total else info.assetSizeBytes
-                    _installState.value = UpdateInstallState.Downloading(downloaded, effectiveTotal)
-                },
-            )
+            val result = updateDownloader(
+                activeClient,
+                info.downloadUrl,
+                fileName,
+            ) { downloaded, total ->
+                val effectiveTotal = if (total > 0L) total else info.assetSizeBytes
+                _installState.value = UpdateInstallState.Downloading(downloaded, effectiveTotal)
+            }
             _installState.value = result.fold(
                 onSuccess = { UpdateInstallState.ReadyToInstall },
                 onFailure = { UpdateInstallState.Error(it.message ?: "Download failed") },
@@ -233,13 +240,7 @@ class DefaultUpdateRepository(
             assets: List<GithubAssetDto>,
             platform: AppPlatform,
         ): GithubAssetDto? {
-            val suffix = when (platform) {
-                AppPlatform.ANDROID -> ".apk"
-                AppPlatform.IOS -> ".ipa"
-                AppPlatform.MACOS -> ".dmg"
-                AppPlatform.WINDOWS -> ".msi"
-                AppPlatform.LINUX -> ".deb"
-            }
+            val suffix = platform.inAppInstallerExtension()
             return assets.firstOrNull { it.name.endsWith(suffix, ignoreCase = true) }
         }
     }

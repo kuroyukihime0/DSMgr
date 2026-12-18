@@ -155,6 +155,7 @@ compose.desktop {
             }
             windows {
                 iconFile.set(project.file("src/desktopMain/resources/icon.ico"))
+                upgradeUuid = "7e4f2c91-6b3d-4a8e-9c12-5d8f0a3e6b41"
             }
             linux {
                 iconFile.set(project.file("src/desktopMain/resources/icon.png"))
