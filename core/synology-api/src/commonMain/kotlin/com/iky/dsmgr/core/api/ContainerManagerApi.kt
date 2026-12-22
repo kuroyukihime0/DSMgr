@@ -1,5 +1,6 @@
 package com.iky.dsmgr.core.api
 
+import com.iky.dsmgr.core.model.CreateContainerRequest
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
@@ -18,12 +19,15 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 private data class ContainerStatsSample(
     val cpuPercent: Double = 0.0,
@@ -303,6 +307,174 @@ class ContainerManagerApi(
             )
             decodeUnit(CoreApiSpecs.DockerContainer.apiName, raw)
         }
+    }
+
+    suspend fun createContainer(request: CreateContainerRequest): DsmResult<Unit> {
+        val validationError = validateCreateContainerRequest(request)
+        if (validationError != null) {
+            return DsmResult.Failure(DsmError.ServerError(-1, validationError))
+        }
+        val endpoint = client.registry.resolve(CoreApiSpecs.DockerContainer)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerContainer.apiName))
+
+        val profileJson = buildCreateContainerProfileJson(request)
+        return safeCall(CoreApiSpecs.DockerContainer.apiName) {
+            val raw = client.postAuthenticatedForm(
+                endpoint = endpoint,
+                method = "create",
+                extraParams = mapOf(
+                    "profile" to profileJson,
+                    "is_run_instantly" to request.startImmediately.toString(),
+                ),
+                requestTimeoutMillis = 120_000L,
+            )
+            decodeUnit(CoreApiSpecs.DockerContainer.apiName, raw)
+        }
+    }
+
+    internal fun validateCreateContainerRequest(request: CreateContainerRequest): String? {
+        val name = request.name.trim()
+        if (!CONTAINER_NAME_REGEX.matches(name)) {
+            return "Invalid container name '$name': must start with alphanumeric and contain only [a-zA-Z0-9_.-] (max 128 chars)."
+        }
+        if (name.equals("dsmgr-host-shell", ignoreCase = true) ||
+            name.startsWith("dsmgr-host-shell-", ignoreCase = true)
+        ) {
+            return "Reserved managed container name '$name' cannot be created directly."
+        }
+        val image = request.image.trim()
+        validateDockerImageRef(image)?.let { return it }
+        val networkMode = request.networkMode.trim().ifBlank { "bridge" }
+        if (networkMode.any { it.isWhitespace() || it.code < 0x20 || it == '\u007F' }) {
+            return "Invalid network mode: '$networkMode'."
+        }
+        if (request.memoryLimitBytes < 0L) {
+            return "memoryLimitBytes cannot be negative."
+        }
+        for (port in request.ports) {
+            if (port.hostPort !in 0..65535) {
+                return "Invalid host port ${port.hostPort}: must be in 0..65535 (0 for auto)."
+            }
+            if (port.containerPort !in 1..65535) {
+                return "Invalid container port ${port.containerPort}: must be in 1..65535."
+            }
+            val proto = port.protocol.trim().lowercase()
+            if (proto != "tcp" && proto != "udp") {
+                return "Invalid port protocol '${port.protocol}': must be 'tcp' or 'udp'."
+            }
+        }
+        for (vol in request.volumes) {
+            val hostPath = vol.hostPath.trim()
+            if (
+                !hostPath.startsWith("/") ||
+                hostPath.contains('\\') ||
+                hostPath.any { it.code < 0x20 || it == '\u007F' } ||
+                normalizeDsmFolderPath(hostPath) == null
+            ) {
+                return "Invalid host volume path '${vol.hostPath}': must be a valid absolute NAS path inside a shared folder."
+            }
+            validateContainerMountPoint(vol.mountPoint)?.let { return it }
+            val mode = vol.mode.trim().lowercase()
+            if (mode != "rw" && mode != "ro") {
+                return "Invalid volume mode '${vol.mode}': must be 'rw' or 'ro'."
+            }
+        }
+        for (env in request.envVars) {
+            val key = env.key.trim()
+            if (key.isEmpty() || key.contains('=') || key.any { it.code < 0x20 || it == '\u007F' }) {
+                return "Invalid environment variable key '${env.key}'."
+            }
+        }
+        return null
+    }
+
+    internal fun buildCreateContainerProfileJson(request: CreateContainerRequest): String {
+        val name = request.name.trim()
+        val rawImage = request.image.trim()
+        val hasExplicitTagOrDigest = rawImage.contains('@') ||
+            rawImage.lastIndexOf(':') > rawImage.lastIndexOf('/')
+        val effectiveImage = if (hasExplicitTagOrDigest) rawImage else "$rawImage:latest"
+        val effectiveNetwork = request.networkMode.trim().ifBlank { "bridge" }
+        val useHostNetwork = effectiveNetwork.equals("host", ignoreCase = true)
+        val networkDriver = when (effectiveNetwork.lowercase()) {
+            "host" -> "host"
+            "none" -> "null"
+            else -> "bridge"
+        }
+        val effectiveNetworkName = when (effectiveNetwork.lowercase()) {
+            "host" -> "host"
+            "none" -> "none"
+            "bridge" -> "bridge"
+            else -> effectiveNetwork
+        }
+        val profile = buildJsonObject {
+            put("name", name)
+            put("image", effectiveImage)
+            put("enable_restart_policy", request.enableRestartPolicy)
+            put("use_host_network", useHostNetwork)
+            put("network_mode", effectiveNetworkName)
+            put("enable_publish_all_ports", false)
+            put("is_privileged", request.isPrivileged)
+            put("cpu_priority", request.cpuPriority.coerceIn(1, 99))
+            put("memory_limit", request.memoryLimitBytes.coerceAtLeast(0L))
+            put("cmd", request.command.trim())
+            put(
+                "port_bindings",
+                buildJsonArray {
+                    if (!useHostNetwork) {
+                        request.ports.forEach { port ->
+                            add(
+                                buildJsonObject {
+                                    put("host_port", port.hostPort)
+                                    put("container_port", port.containerPort)
+                                    put("type", port.protocol.trim().lowercase().ifBlank { "tcp" })
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+            put(
+                "volume_bindings",
+                buildJsonArray {
+                    request.volumes.forEach { vol ->
+                        val normalizedHost = normalizeDsmFolderPath(vol.hostPath) ?: vol.hostPath.trim()
+                        add(
+                            buildJsonObject {
+                                put("host_volume_file", normalizedHost)
+                                put("mount_point", vol.mountPoint.trim())
+                                put("type", vol.mode.trim().lowercase().ifBlank { "rw" })
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "env_variables",
+                buildJsonArray {
+                    request.envVars.forEach { env ->
+                        add(
+                            buildJsonObject {
+                                put("key", env.key.trim())
+                                put("value", env.value)
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                "network",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("driver", networkDriver)
+                            put("name", effectiveNetworkName)
+                        },
+                    )
+                },
+            )
+        }
+        return DsmJson.encodeToString(JsonObject.serializer(), profile)
     }
 
     suspend fun fetchContainerDetail(name: String): DsmResult<String> {
@@ -1171,8 +1343,9 @@ class ContainerManagerApi(
         return URL_CREDENTIALS_REGEX.replace(value) { m -> "${m.groupValues[1]}***REDACTED***${m.groupValues[3]}" }
     }
 
-    private companion object {
-        val READ_ONLY_PROFILE_KEYS = setOf(
+    companion object {
+        private val CONTAINER_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$""")
+        private val READ_ONLY_PROFILE_KEYS = setOf(
             "id",
             "status",
             "state",
@@ -1183,18 +1356,75 @@ class ContainerManagerApi(
             "is_ddsm",
             "is_package",
         )
-        val SENSITIVE_ENV_KEY_REGEX = Regex(
+        private val SENSITIVE_ENV_KEY_REGEX = Regex(
             "(?i)(PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|DSN|CERT|SIGNATURE)",
         )
-        val URL_CREDENTIALS_REGEX = Regex(
+        private val URL_CREDENTIALS_REGEX = Regex(
             "(?i)([a-z][a-z0-9+.-]*://[^/\\s:@]+:)([^/\\s@]+)(@)",
         )
-        val STREAM_NONZERO_EXIT_REGEX = Regex(
+        private val STREAM_NONZERO_EXIT_REGEX = Regex(
             """(?i)exit\s+(?:code|status)\s*[:=]?\s*-?[1-9]\d*""",
         )
-        val STREAM_ZERO_EXIT_REGEX = Regex(
+        private val STREAM_ZERO_EXIT_REGEX = Regex(
             """(?i)exit\s+(?:code|status)\s*[:=]?\s*0(?:\b|$)""",
         )
+
+        fun validateDockerImageRef(raw: String): String? {
+            val image = raw.trim()
+            if (image.isEmpty() || image.any { it.isWhitespace() || it.code < 0x20 || it == '\u007F' }) {
+                return "Invalid Docker image reference: '$raw'."
+            }
+            if (image.startsWith(':') || image.endsWith(':') || image.startsWith('@') || image.endsWith('@') ||
+                image.startsWith('/') || image.endsWith('/')
+            ) {
+                return "Invalid Docker image reference: '$raw'."
+            }
+            val atIdx = image.indexOf('@')
+            if (atIdx >= 0) {
+                if (image.indexOf('@', atIdx + 1) >= 0) {
+                    return "Invalid Docker image reference (multiple '@' digests): '$raw'."
+                }
+                val beforeAt = image.substring(0, atIdx)
+                val digest = image.substring(atIdx + 1)
+                if (beforeAt.isEmpty() || beforeAt.endsWith(':') || beforeAt.endsWith('/')) {
+                    return "Invalid Docker image reference: '$raw'."
+                }
+                if (!DockerImageRefUtils.isValidSha256Digest(digest)) {
+                    return "Invalid Docker image digest '$digest' in '$raw' (expected sha256:<64 hex chars>)."
+                }
+            }
+            val withoutDigest = if (atIdx >= 0) image.substring(0, atIdx) else image
+            val lastColon = withoutDigest.lastIndexOf(':')
+            val lastSlash = withoutDigest.lastIndexOf('/')
+            if (lastColon > lastSlash) {
+                val tag = withoutDigest.substring(lastColon + 1)
+                if (tag.isEmpty() || tag.contains(':') || tag.contains('/')) {
+                    return "Invalid Docker image tag in '$raw'."
+                }
+            }
+            if (DockerImageRefUtils.parse(image) == null) {
+                return "Invalid Docker image reference: '$raw'."
+            }
+            return null
+        }
+
+        fun validateContainerMountPoint(raw: String): String? {
+            val mount = raw.trim()
+            if (!mount.startsWith("/") || mount.contains('\\') || mount.contains("//") ||
+                mount.any { it.code < 0x20 || it == '\u007F' }
+            ) {
+                return "Invalid container mount point '$raw': must be a clean absolute path starting with '/'."
+            }
+            val normalized = mount.trimEnd('/')
+            if (normalized.isEmpty()) {
+                return "Invalid container mount point '$raw': cannot mount directly onto container root '/'."
+            }
+            val segments = normalized.removePrefix("/").split('/')
+            if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+                return "Invalid container mount point '$raw': must not contain '.' or '..' segments."
+            }
+            return null
+        }
     }
 
     private fun JsonObject.str(key: String): String =
