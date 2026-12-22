@@ -5,6 +5,7 @@ import com.iky.dsmgr.core.api.ContainerTerminalSession
 import com.iky.dsmgr.core.api.DockerImageRefUtils
 import com.iky.dsmgr.core.api.OciRegistryClient
 import com.iky.dsmgr.core.api.SynologyContainerTerminalSession
+import com.iky.dsmgr.core.model.CreateContainerRequest
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
@@ -40,6 +41,8 @@ interface ContainerRepository {
     suspend fun restart(name: String): DsmResult<Unit>
     suspend fun forceStop(name: String): DsmResult<Unit>
     suspend fun deleteContainer(name: String): DsmResult<Unit>
+    suspend fun createContainer(request: CreateContainerRequest): DsmResult<Unit> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Container"))
     suspend fun fetchContainerDetail(name: String): DsmResult<String>
     suspend fun fetchLogs(name: String, limit: Int = 100): DsmResult<List<DockerLogEntry>>
 
@@ -65,6 +68,8 @@ interface ContainerRepository {
     suspend fun listImages(): DsmResult<List<DockerImage>>
     suspend fun deleteImage(repository: String, tag: String): DsmResult<Unit>
     suspend fun pullImage(repository: String, tag: String): DsmResult<Unit>
+    suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> =
+        pullImage(repository, tag)
 
     suspend fun pruneImages(): DsmResult<Unit> =
         DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
@@ -131,6 +136,9 @@ class DefaultContainerRepository(
     override suspend fun deleteContainer(name: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).deleteContainer(name) }
 
+    override suspend fun createContainer(request: CreateContainerRequest): DsmResult<Unit> =
+        authRepository.withActiveClient { ContainerManagerApi(it).createContainer(request) }
+
     override suspend fun fetchContainerDetail(name: String): DsmResult<String> =
         authRepository.withActiveClient { ContainerManagerApi(it).fetchContainerDetail(name) }
 
@@ -194,6 +202,24 @@ class DefaultContainerRepository(
 
     override suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).pullImage(repository, tag) }
+
+    override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> =
+        authRepository.withActiveClient { client ->
+            val api = ContainerManagerApi(client)
+            val taskId = when (val start = api.pullImageStart(repository, tag)) {
+                is DsmResult.Success -> start.data
+                is DsmResult.Failure -> return@withActiveClient start
+            }
+            if (taskId.isBlank()) {
+                return@withActiveClient DsmResult.Failure(
+                    DsmError.ServerError(-1, "DSM did not return a pull task_id for '$repository:$tag'"),
+                )
+            }
+            pollUntilFinished(
+                poll = { api.getPullImageStatus(taskId) },
+                onTick = {},
+            )
+        }
 
     override suspend fun pruneImages(): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).pruneImages() }

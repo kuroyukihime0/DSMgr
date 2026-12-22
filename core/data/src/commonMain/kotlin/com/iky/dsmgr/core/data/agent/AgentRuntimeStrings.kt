@@ -144,6 +144,7 @@ internal object AgentToolLocalizer {
                 "$it (${args.intOr("limit", 60)})"
             }
             "get_container_detail" -> args.str("name").ifBlank { args.str("container_name") }
+            "create_container" -> "${args.str("name")} (${args.str("image")})".trim()
             "control_container" -> "${args.str("action").lowercase()} ${args.str("name").ifBlank { args.str("container_name") }}".trim()
             "get_compose_project", "update_compose_project" -> args.str("project_id")
             "create_compose_project" -> "${args.str("name")} (${args.str("share_path")})".trim()
@@ -219,6 +220,7 @@ internal object AgentToolLocalizer {
         "list_containers" to "列出 Docker 容器",
         "get_container_logs" to "檢視容器日誌",
         "get_container_detail" to "檢視容器詳細設定",
+        "create_container" to "建立 Docker 容器",
         "control_container" to "控制 Docker 容器",
         "list_compose_projects" to "列出 Compose 專案",
         "get_compose_project" to "讀取 Compose 專案設定",
@@ -265,6 +267,7 @@ internal object AgentToolLocalizer {
         "list_containers" to "List Docker Containers",
         "get_container_logs" to "Read Container Logs",
         "get_container_detail" to "Inspect Container Details",
+        "create_container" to "Create Docker Container",
         "control_container" to "Control Docker Container",
         "list_compose_projects" to "List Compose Projects",
         "get_compose_project" to "Read Compose YAML",
@@ -311,6 +314,7 @@ internal object AgentToolLocalizer {
         "list_containers" to "Listar contenedores Docker",
         "get_container_logs" to "Ver registros del contenedor",
         "get_container_detail" to "Detalles del contenedor",
+        "create_container" to "Crear contenedor Docker",
         "control_container" to "Controlar contenedor Docker",
         "list_compose_projects" to "Listar proyectos Compose",
         "get_compose_project" to "Leer YAML de Compose",
@@ -357,6 +361,7 @@ internal object AgentToolLocalizer {
         "list_containers" to "Docker-Container auflisten",
         "get_container_logs" to "Container-Logs lesen",
         "get_container_detail" to "Container-Details prüfen",
+        "create_container" to "Docker-Container erstellen",
         "control_container" to "Docker-Container steuern",
         "list_compose_projects" to "Compose-Projekte auflisten",
         "get_compose_project" to "Compose-YAML lesen",

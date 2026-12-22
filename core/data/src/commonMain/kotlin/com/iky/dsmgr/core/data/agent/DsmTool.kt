@@ -2,6 +2,7 @@ package com.iky.dsmgr.core.data.agent
 
 import com.iky.dsmgr.core.model.AgentToolRisk
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -133,6 +134,17 @@ internal fun boolProp(description: String): JsonObject = buildJsonObject {
     put("description", description)
 }
 
+internal fun stringArrayProp(description: String): JsonObject = buildJsonObject {
+    put("type", "array")
+    put("description", description)
+    put(
+        "items",
+        buildJsonObject {
+            put("type", "string")
+        },
+    )
+}
+
 internal fun JsonObject.str(key: String): String =
     (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
@@ -163,6 +175,58 @@ internal fun JsonObject.longOrNull(key: String): Long? {
 
 internal fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
+
+internal fun JsonObject.strList(key: String): List<String> =
+    (this[key] as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        .orEmpty()
+
+internal fun JsonObject.strictStrList(key: String): Result<List<String>> {
+    val raw = this[key] ?: return Result.success(emptyList())
+    if (raw is JsonNull) return Result.success(emptyList())
+    val arr = raw as? JsonArray
+        ?: return Result.failure(IllegalArgumentException("Parameter '$key' must be an array of strings."))
+    val out = ArrayList<String>(arr.size)
+    for ((idx, item) in arr.withIndex()) {
+        val prim = item as? JsonPrimitive
+        if (prim == null || !prim.isString || prim.content.trim().isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("Parameter '$key[$idx]' must be a non-empty string."),
+            )
+        }
+        out += prim.content.trim()
+    }
+    return Result.success(out)
+}
+
+internal fun JsonObject.strictInt(key: String, default: Int): Result<Int> {
+    val raw = this[key] ?: return Result.success(default)
+    if (raw is JsonNull) return Result.success(default)
+    val prim = raw as? JsonPrimitive
+        ?: return Result.failure(IllegalArgumentException("Parameter '$key' must be an integer."))
+    if (prim.isString) {
+        return Result.failure(IllegalArgumentException("Parameter '$key' must be an integer, got string '${prim.content}'."))
+    }
+    prim.intOrNull?.let { return Result.success(it) }
+    val dbl = prim.doubleOrNull
+    if (dbl != null && dbl.isFinite() && dbl % 1.0 == 0.0 && dbl in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) {
+        return Result.success(dbl.toInt())
+    }
+    return Result.failure(IllegalArgumentException("Parameter '$key' must be a valid 32-bit integer."))
+}
+
+internal fun JsonObject.strictBool(key: String, default: Boolean): Result<Boolean> {
+    val raw = this[key] ?: return Result.success(default)
+    if (raw is JsonNull) return Result.success(default)
+    val prim = raw as? JsonPrimitive
+        ?: return Result.failure(IllegalArgumentException("Parameter '$key' must be a boolean (true/false)."))
+    if (prim.isString) {
+        return Result.failure(IllegalArgumentException("Parameter '$key' must be a boolean, got string '${prim.content}'."))
+    }
+    val value = prim.booleanOrNull
+        ?: return Result.failure(IllegalArgumentException("Parameter '$key' must be a boolean (true/false)."))
+    return Result.success(value)
+}
 
 internal fun truncateOutput(text: String, maxChars: Int = 600_000): String {
     if (text.length <= maxChars) return text

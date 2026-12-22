@@ -14,12 +14,14 @@ import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.AppLanguage
+import com.iky.dsmgr.core.model.CreateContainerRequest
 import com.iky.dsmgr.core.model.DashboardSnapshot
 import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DownloadTask
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.FileEntry
@@ -50,6 +52,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.Test
@@ -107,12 +111,19 @@ class DsmNewToolsTest {
         }
     }
 
-    private class FakeFileRepo : FileStationRepository {
+    private class FakeFileRepo(
+        private val createFolderHandler: ((parentPath: String, name: String) -> DsmResult<Unit>)? = null,
+        private val listDirectoryHandler: ((path: String?) -> DsmResult<List<FileEntry>>)? = null,
+    ) : FileStationRepository {
         val invalidated = mutableListOf<String?>()
+        val createdFolders = mutableListOf<Pair<String, String>>()
         override fun invalidateDirectory(path: String?) { invalidated += path }
         override suspend fun listDirectory(path: String?, sortBy: FileSortBy, sortDirection: SortDirection) =
-            DsmResult.Success(emptyList<FileEntry>())
-        override suspend fun createFolder(parentPath: String, name: String) = DsmResult.Success(Unit)
+            listDirectoryHandler?.invoke(path) ?: DsmResult.Success(emptyList<FileEntry>())
+        override suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit> {
+            createdFolders += parentPath to name
+            return createFolderHandler?.invoke(parentPath, name) ?: DsmResult.Success(Unit)
+        }
         override suspend fun rename(path: String, newName: String) = DsmResult.Success(Unit)
         override suspend fun delete(path: String) = DsmResult.Success(Unit)
         override suspend fun listSharingLinks() = DsmResult.Success(emptyList<SharedLink>())
@@ -348,7 +359,7 @@ class DsmNewToolsTest {
             },
             photosRepository = FakePhotosRepo(),
         )
-        assertEquals(42, tools.size)
+        assertEquals(43, tools.size)
         val registry = DsmToolRegistry(tools)
         val procTool = registry.find("list_system_processes")!!
 
@@ -361,4 +372,351 @@ class DsmNewToolsTest {
         assertFalse(byMem.content.contains("ffmpeg"))
         assertTrue(procTool.execute(buildJsonObject { put("sort_by", "pid") }).isError)
     }
+
+    @Test
+    fun createContainerAutoPullsMissingImageRedactsPreviewAndValidates() = runTest {
+        val pulledImages = mutableListOf<Pair<String, String>>()
+        val createdRequests = mutableListOf<CreateContainerRequest>()
+        val localImages = mutableListOf(
+            DockerImage(id = "sha256:111", repository = "nginx", tags = listOf("latest")),
+        )
+        val fakeContainerRepo = object : ContainerRepository {
+            override suspend fun listContainers() = DsmResult.Success(emptyList<DockerContainer>())
+            override suspend fun start(name: String) = DsmResult.Success(Unit)
+            override suspend fun stop(name: String) = DsmResult.Success(Unit)
+            override suspend fun restart(name: String) = DsmResult.Success(Unit)
+            override suspend fun forceStop(name: String) = DsmResult.Success(Unit)
+            override suspend fun deleteContainer(name: String) = DsmResult.Success(Unit)
+            override suspend fun createContainer(request: CreateContainerRequest): DsmResult<Unit> {
+                createdRequests += request
+                return DsmResult.Success(Unit)
+            }
+            override suspend fun fetchContainerDetail(name: String) = DsmResult.Success("")
+            override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<DockerLogEntry>())
+            override suspend fun listProjects() = DsmResult.Success(emptyList<DockerProject>())
+            override suspend fun getProject(id: String) = DsmResult.Success(DockerProject(id, id, "", ""))
+            override suspend fun createProject(name: String, sharePath: String, content: String) = DsmResult.Success(Unit)
+            override suspend fun updateProject(id: String, content: String) = DsmResult.Success(Unit)
+            override suspend fun startProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun stopProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun restartProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun buildProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun cleanProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun deleteProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun listImages() = DsmResult.Success(localImages.toList())
+            override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
+            override suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
+                DsmResult.Failure(DsmError.ServerError(-1, "create_container must call pullImageAndWait, not async pullImage"))
+            override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> {
+                pulledImages += repository to tag
+                localImages += DockerImage(id = "sha256:222", repository = repository, tags = listOf(tag))
+                return DsmResult.Success(Unit)
+            }
+        }
+        val tool = createBuiltinDsmToolsForTest(containerRepo = fakeContainerRepo).first { it.name == "create_container" }
+        val args = buildJsonObject {
+            put("name", "my-redis")
+            put("image", "redis:7-alpine")
+            put("ports", buildJsonArray { add(JsonPrimitive("6379:6379")); add(JsonPrimitive("5353/udp")) })
+            put("volumes", buildJsonArray { add(JsonPrimitive("/docker/redis/data:/data:rw")) })
+            put(
+                "env",
+                buildJsonArray {
+                    add(JsonPrimitive("TZ=Asia/Shanghai"))
+                    add(JsonPrimitive("REDIS_PASSWORD=topsecret"))
+                    add(JsonPrimitive("DATABASE_URL=postgres://admin:dbpass99@db:5432/app"))
+                },
+            )
+            put("cmd", "redis-server --replicaof redis://user:cmdpass@master:6379")
+            put("memory_limit_mb", 256)
+        }
+        assertEquals(AgentToolRisk.DANGEROUS, tool.riskFor(args))
+        val preview = tool.previewFor(args)
+        assertTrue(preview.contains("TZ=Asia/Shanghai"))
+        assertTrue(preview.contains("REDIS_PASSWORD=***"))
+        assertTrue(preview.contains("DATABASE_URL=postgres://admin:***@db:5432/app"))
+        assertTrue(preview.contains("redis://user:***@master:6379"))
+        assertFalse(preview.contains("topsecret"))
+        assertFalse(preview.contains("dbpass99"))
+        assertFalse(preview.contains("cmdpass"))
+
+        // Verify all 5 locale titles for create_container
+        assertEquals("创建 Docker 容器", AgentToolLocalizer.titleFor(tool, AppLanguage.ZH_HANS))
+        assertEquals("建立 Docker 容器", AgentToolLocalizer.titleFor(tool, AppLanguage.ZH_HANT))
+        assertEquals("Create Docker Container", AgentToolLocalizer.titleFor(tool, AppLanguage.EN))
+        assertEquals("Crear contenedor Docker", AgentToolLocalizer.titleFor(tool, AppLanguage.ES))
+        assertEquals("Docker-Container erstellen", AgentToolLocalizer.titleFor(tool, AppLanguage.DE))
+        assertEquals("Create Docker Container · my-redis (redis:7-alpine)", AgentToolLocalizer.summaryFor(tool, args, AppLanguage.EN))
+
+        val res = tool.execute(args)
+        assertFalse(res.isError, res.content)
+        assertEquals(listOf("redis" to "7-alpine"), pulledImages)
+        assertEquals(1, createdRequests.size)
+        assertEquals(2, createdRequests[0].ports.size)
+        assertEquals(0, createdRequests[0].ports[1].hostPort)
+        assertEquals("udp", createdRequests[0].ports[1].protocol)
+        assertEquals(256L * 1024L * 1024L, createdRequests[0].memoryLimitBytes)
+
+        // Existing local image (nginx -> nginx:latest) skips pullImageAndWait
+        val existingRes = tool.execute(buildJsonObject {
+            put("name", "web-1")
+            put("image", "nginx")
+        })
+        assertFalse(existingRes.isError, existingRes.content)
+        assertEquals(1, pulledImages.size)
+        assertEquals("nginx:latest", createdRequests[1].image)
+
+        // Strict type & edge-case rejections (no silent degradation)
+        assertTrue(tool.execute(buildJsonObject { put("name", "dsmgr-host-shell"); put("image", "alpine") }).isError)
+        assertTrue(tool.execute(buildJsonObject { put("name", "bad-img"); put("image", "nginx:") }).isError)
+        assertTrue(tool.execute(buildJsonObject { put("name", "bad-img2"); put("image", "nginx@") }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-port")
+            put("image", "nginx")
+            put("ports", buildJsonArray { add(JsonPrimitive("99999:80")) })
+        }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-ports-type")
+            put("image", "nginx")
+            put("ports", "8080:80")
+        }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-ports-elem")
+            put("image", "nginx")
+            put("ports", buildJsonArray { add(buildJsonObject { put("host_port", 8080) }) })
+        }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-mem")
+            put("image", "nginx")
+            put("memory_limit_mb", "512MB")
+        }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-bool")
+            put("image", "nginx")
+            put("start_immediately", "false")
+        }).isError)
+        assertTrue(tool.execute(buildJsonObject {
+            put("name", "bad-mount-root")
+            put("image", "nginx")
+            put("volumes", buildJsonArray { add(JsonPrimitive("/docker/app:/")) })
+        }).isError)
+    }
+
+    @Test
+    fun createAndControlComposeProjectSupportsAutoFolderAutoBuildCleanDeleteAndProtectsHostShell() = runTest {
+        val fileRepo = FakeFileRepo()
+        val projects = mutableListOf(
+            DockerProject(id = "host-id", name = "dsmgr-host-shell", status = "RUNNING", path = "/docker/dsmgr-host-shell"),
+        )
+        val actions = mutableListOf<String>()
+        var failNextBuild = false
+        val fakeContainerRepo = object : ContainerRepository {
+            override suspend fun listContainers() = DsmResult.Success(emptyList<DockerContainer>())
+            override suspend fun start(name: String) = DsmResult.Success(Unit)
+            override suspend fun stop(name: String) = DsmResult.Success(Unit)
+            override suspend fun restart(name: String) = DsmResult.Success(Unit)
+            override suspend fun forceStop(name: String) = DsmResult.Success(Unit)
+            override suspend fun deleteContainer(name: String) = DsmResult.Success(Unit)
+            override suspend fun fetchContainerDetail(name: String) = DsmResult.Success("")
+            override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<DockerLogEntry>())
+            override suspend fun listProjects() = DsmResult.Success(projects.toList())
+            override suspend fun getProject(id: String) =
+                projects.firstOrNull { it.id == id }?.let { DsmResult.Success(it) }
+                    ?: DsmResult.Failure(DsmError.ServerError(-1, "not found"))
+            override suspend fun createProject(name: String, sharePath: String, content: String): DsmResult<Unit> {
+                actions += "create:$name@$sharePath"
+                projects += DockerProject(id = "proj-$name", name = name, status = "STOPPED", path = sharePath, content = content)
+                return DsmResult.Success(Unit)
+            }
+            override suspend fun updateProject(id: String, content: String) = DsmResult.Success(Unit)
+            override suspend fun startProject(id: String) = DsmResult.Success(Unit).also { actions += "start:$id" }
+            override suspend fun stopProject(id: String) = DsmResult.Success(Unit).also { actions += "stop:$id" }
+            override suspend fun restartProject(id: String) = DsmResult.Success(Unit).also { actions += "restart:$id" }
+            override suspend fun buildProject(id: String): DsmResult<Unit> {
+                actions += "build:$id"
+                return if (failNextBuild) DsmResult.Failure(DsmError.ServerError(-1, "port busy")) else DsmResult.Success(Unit)
+            }
+            override suspend fun cleanProject(id: String) = DsmResult.Success(Unit).also { actions += "clean:$id" }
+            override suspend fun deleteProject(id: String) = DsmResult.Success(Unit).also { actions += "delete:$id" }
+            override suspend fun listImages() = DsmResult.Success(emptyList<DockerImage>())
+            override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
+            override suspend fun pullImage(repository: String, tag: String) = DsmResult.Success(Unit)
+        }
+
+        val tools = createBuiltinDsmToolsForTest(containerRepo = fakeContainerRepo, fileRepo = fileRepo)
+        val createCompose = tools.first { it.name == "create_compose_project" }
+        val controlCompose = tools.first { it.name == "control_compose_project" }
+
+        // Auto-create nested subfolders + create + auto-build
+        val okRes = createCompose.execute(buildJsonObject {
+            put("name", "my-stack")
+            put("share_path", "/docker/apps/my-stack/")
+            put("yaml_content", "services:\n  web:\n    image: nginx:latest\n")
+        })
+        assertFalse(okRes.isError, okRes.content)
+        assertEquals(listOf("/docker" to "apps", "/docker/apps" to "my-stack"), fileRepo.createdFolders)
+        assertEquals(listOf("create:my-stack@/docker/apps/my-stack", "build:proj-my-stack"), actions)
+
+        // auto_build = false skips build
+        val noBuildRes = createCompose.execute(buildJsonObject {
+            put("name", "draft-stack")
+            put("share_path", "/docker/draft")
+            put("yaml_content", "services:\n  app:\n    image: alpine\n")
+            put("auto_create_folder", false)
+            put("auto_build", false)
+        })
+        assertFalse(noBuildRes.isError, noBuildRes.content)
+        assertEquals("create:draft-stack@/docker/draft", actions.last())
+
+        // Build failure clearly states project was created
+        failNextBuild = true
+        val buildFailRes = createCompose.execute(buildJsonObject {
+            put("name", "fail-build")
+            put("share_path", "/docker/fail-build")
+            put("yaml_content", "services:\n  app:\n    image: alpine\n")
+        })
+        assertTrue(buildFailRes.isError)
+        assertTrue(buildFailRes.content.contains("was created"))
+
+        // control_compose_project clean & delete risk and execution
+        val cleanArgs = buildJsonObject { put("project_id", "proj-my-stack"); put("action", "clean") }
+        val deleteArgs = buildJsonObject { put("project_id", "proj-my-stack"); put("action", "delete") }
+        val startArgs = buildJsonObject { put("project_id", "proj-my-stack"); put("action", "start") }
+        assertEquals(AgentToolRisk.DANGEROUS, controlCompose.riskFor(cleanArgs))
+        assertEquals(AgentToolRisk.DANGEROUS, controlCompose.riskFor(deleteArgs))
+        assertEquals(AgentToolRisk.MUTATION, controlCompose.riskFor(startArgs))
+        assertFalse(controlCompose.execute(cleanArgs).isError)
+        assertFalse(controlCompose.execute(deleteArgs).isError)
+        assertTrue(actions.contains("clean:proj-my-stack"))
+        assertTrue(actions.contains("delete:proj-my-stack"))
+
+        // Managed Host Shell Compose project cannot be cleaned or deleted via Agent
+        assertTrue(controlCompose.execute(buildJsonObject { put("project_id", "host-id"); put("action", "delete") }).isError)
+        assertTrue(controlCompose.execute(buildJsonObject { put("project_id", "host-id"); put("action", "clean") }).isError)
+        assertTrue(createCompose.execute(buildJsonObject {
+            put("name", "dsmgr-host-shell")
+            put("share_path", "/docker/dsmgr-host-shell")
+            put("yaml_content", "services: {}")
+        }).isError)
+        assertTrue(createCompose.execute(buildJsonObject {
+            put("name", "sneaky-stack")
+            put("share_path", "/docker/sneaky")
+            put("yaml_content", "services:\n  sh:\n    image: alpine\n    container_name: dsmgr-host-shell\n")
+        }).isError)
+
+        // Fail-closed protection when getProject fails: fallback to listProjects blocks Host Shell, unknown ID rejected
+        var forceGetProjectFailure = true
+        val fallbackRepo = object : ContainerRepository by fakeContainerRepo {
+            override suspend fun getProject(id: String): DsmResult<DockerProject> =
+                if (forceGetProjectFailure) DsmResult.Failure(DsmError.Network("timeout")) else fakeContainerRepo.getProject(id)
+        }
+        val fallbackControl = createBuiltinDsmToolsForTest(containerRepo = fallbackRepo, fileRepo = fileRepo)
+            .first { it.name == "control_compose_project" }
+        // Host Shell still blocked via listProjects fallback even when getProject fails
+        val hostBlocked = fallbackControl.execute(buildJsonObject { put("project_id", "host-id"); put("action", "delete") })
+        assertTrue(hostBlocked.isError)
+        assertTrue(hostBlocked.content.contains("Host Shell"))
+        // Unknown project ID rejected fail-closed without calling deleteProject
+        val actionsBeforeUnknown = actions.size
+        val unknownBlocked = fallbackControl.execute(buildJsonObject { put("project_id", "unknown-uuid"); put("action", "delete") })
+        assertTrue(unknownBlocked.isError)
+        assertTrue(unknownBlocked.content.contains("fail-closed"))
+        assertEquals(actionsBeforeUnknown, actions.size)
+
+        // ensureNasSubfoldersExist propagates permission error and missing parent share, while tolerating already-existing folder
+        val permDeniedFileRepo = FakeFileRepo(
+            createFolderHandler = { _, _ -> DsmResult.Failure(DsmError.PermissionDenied(105)) },
+        )
+        val createWithPermErr = createBuiltinDsmToolsForTest(containerRepo = fakeContainerRepo, fileRepo = permDeniedFileRepo)
+            .first { it.name == "create_compose_project" }
+        val permRes = createWithPermErr.execute(buildJsonObject {
+            put("name", "perm-test")
+            put("share_path", "/docker/perm-test")
+            put("yaml_content", "services:\n  a:\n    image: alpine\n")
+        })
+        assertTrue(permRes.isError)
+        assertTrue(permRes.content.contains("Failed to create folder"))
+
+        val existingFolderFileRepo = FakeFileRepo(
+            createFolderHandler = { _, _ -> DsmResult.Failure(DsmError.ServerError(1100, "Folder already exists")) },
+            listDirectoryHandler = { DsmResult.Success(emptyList()) },
+        )
+        val createWithExistingFolder = createBuiltinDsmToolsForTest(containerRepo = fakeContainerRepo, fileRepo = existingFolderFileRepo)
+            .first { it.name == "create_compose_project" }
+        val existingFolderRes = createWithExistingFolder.execute(buildJsonObject {
+            put("name", "existing-dir")
+            put("share_path", "/docker/existing-dir")
+            put("yaml_content", "services:\n  a:\n    image: alpine\n")
+            put("auto_build", false)
+        })
+        assertFalse(existingFolderRes.isError, existingFolderRes.content)
+
+        val missingShareFileRepo = FakeFileRepo(
+            createFolderHandler = { _, _ -> DsmResult.Failure(DsmError.ServerError(408, "No such file or directory")) },
+            listDirectoryHandler = { DsmResult.Failure(DsmError.ServerError(408, "No such file or directory")) },
+        )
+        val createWithMissingShare = createBuiltinDsmToolsForTest(containerRepo = fakeContainerRepo, fileRepo = missingShareFileRepo)
+            .first { it.name == "create_compose_project" }
+        val missingShareRes = createWithMissingShare.execute(buildJsonObject {
+            put("name", "missing-share")
+            put("share_path", "/nonexistent/app")
+            put("yaml_content", "services:\n  a:\n    image: alpine\n")
+        })
+        assertTrue(missingShareRes.isError)
+        assertTrue(missingShareRes.content.contains("Failed to ensure folder"))
+    }
+
+    private fun createBuiltinDsmToolsForTest(
+        containerRepo: ContainerRepository,
+        fileRepo: FileStationRepository = FakeFileRepo(),
+    ): List<DsmTool> = createBuiltinDsmTools(
+        authRepository = DefaultAuthRepository(
+            NasProfileStore(
+                object : KeyValueStore {
+                    private val m = mutableMapOf<String, String>()
+                    override fun getString(key: String) = m[key]
+                    override fun putString(key: String, value: String) { m[key] = value }
+                    override fun remove(key: String) { m.remove(key) }
+                },
+            ),
+        ),
+        dashboardRepository = FakeDashboardRepo(),
+        containerRepository = containerRepo,
+        fileStationRepository = fileRepo,
+        transferRepository = FakeTransferRepo(),
+        storageRepository = object : StorageRepository {
+            override suspend fun loadOverview() = DsmResult.Success(StorageOverviewSnapshot())
+        },
+        packageRepository = object : PackageRepository {
+            override suspend fun listInstalled() = DsmResult.Success(emptyList<InstalledPackage>())
+            override suspend fun start(packageId: String) = DsmResult.Success(Unit)
+            override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
+        },
+        logCenterRepository = object : LogCenterRepository {
+            override suspend fun listLogs(limit: Int) = DsmResult.Success(emptyList<SystemLogEntry>())
+        },
+        controlPanelRepository = object : ControlPanelRepository {
+            override suspend fun listTasks() = DsmResult.Success(emptyList<ScheduledTask>())
+            override suspend fun runTask(taskId: Int) = DsmResult.Success(Unit)
+            override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean) = DsmResult.Success(Unit)
+            override suspend fun listSharedFolders() = DsmResult.Success(emptyList<SharedFolderInfo>())
+            override suspend fun listUsers() = DsmResult.Success(emptyList<DsmUserInfo>())
+            override suspend fun getSshSettings() = DsmResult.Success(SshSettings(false, 22, false))
+            override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
+        },
+        vmmRepository = object : VmmRepository {
+            override suspend fun listGuests() = DsmResult.Success(emptyList<VmmGuest>())
+            override suspend fun powerOn(guestId: String) = DsmResult.Success(Unit)
+            override suspend fun shutdown(guestId: String) = DsmResult.Success(Unit)
+            override suspend fun forcePowerOff(guestId: String) = DsmResult.Success(Unit)
+        },
+        downloadStationRepository = object : DownloadStationRepository {
+            override suspend fun listTasks() = DsmResult.Success(emptyList<DownloadTask>())
+            override suspend fun createTask(uri: String, destination: String?) = DsmResult.Success(Unit)
+            override suspend fun pause(taskId: String) = DsmResult.Success(Unit)
+            override suspend fun resume(taskId: String) = DsmResult.Success(Unit)
+            override suspend fun delete(taskId: String) = DsmResult.Success(Unit)
+        },
+        photosRepository = FakePhotosRepo(),
+    )
 }

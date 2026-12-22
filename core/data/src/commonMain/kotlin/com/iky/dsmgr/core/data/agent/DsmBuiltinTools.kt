@@ -1,5 +1,7 @@
 package com.iky.dsmgr.core.data.agent
 
+import com.iky.dsmgr.core.api.ContainerManagerApi
+import com.iky.dsmgr.core.api.DockerImageRefUtils
 import com.iky.dsmgr.core.api.TerminalConnectionState
 import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.ContainerRepository
@@ -19,6 +21,11 @@ import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.data.currentEpochMillis
 import com.iky.dsmgr.core.model.AgentToolRisk
+import com.iky.dsmgr.core.model.CreateContainerRequest
+import com.iky.dsmgr.core.model.DockerEnvVariable
+import com.iky.dsmgr.core.model.DockerPortBinding
+import com.iky.dsmgr.core.model.DockerVolumeBinding
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.CancellationException
@@ -58,10 +65,11 @@ fun createBuiltinDsmTools(
     add(ListContainersTool(containerRepository))
     add(GetContainerLogsTool(containerRepository))
     add(GetContainerDetailTool(containerRepository))
+    add(CreateContainerTool(containerRepository))
     add(ControlContainerTool(containerRepository))
     add(ListComposeProjectsTool(containerRepository))
     add(GetComposeProjectTool(containerRepository))
-    add(CreateComposeProjectTool(containerRepository))
+    add(CreateComposeProjectTool(containerRepository, fileStationRepository))
     add(UpdateComposeProjectTool(containerRepository))
     add(ControlComposeProjectTool(containerRepository))
     add(ListDockerImagesTool(containerRepository))
@@ -315,6 +323,279 @@ private class GetContainerDetailTool(
     }
 }
 
+private val DOCKER_ENTITY_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$""")
+private val SENSITIVE_CONTAINER_ENV_REGEX = Regex(
+    "(?i)(PASS|PWD|SECRET|TOKEN|KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|DSN|CERT|SIGNATURE)",
+)
+private val PREVIEW_URL_CREDENTIALS_REGEX = Regex(
+    "(?i)([a-z][a-z0-9+.-]*://[^/\\s:@]+:)([^/\\s@]+)(@)",
+)
+
+private fun redactPreviewUrls(text: String): String =
+    PREVIEW_URL_CREDENTIALS_REGEX.replace(text) { m -> "${m.groupValues[1]}***${m.groupValues[3]}" }
+
+private fun isReservedHostShellName(name: String): Boolean {
+    val trimmed = name.trim()
+    return trimmed.equals(HostShellSpec.CONTAINER_NAME, ignoreCase = true) ||
+        trimmed.startsWith("${HostShellSpec.CONTAINER_NAME}-", ignoreCase = true) ||
+        trimmed.equals(HostShellSpec.PROJECT_NAME, ignoreCase = true) ||
+        trimmed.startsWith("${HostShellSpec.PROJECT_NAME}-", ignoreCase = true)
+}
+
+private fun parsePortBindingSpec(raw: String): Result<DockerPortBinding> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Empty port binding"))
+    val protoSplit = trimmed.split('/', limit = 2)
+    val portPart = protoSplit[0].trim()
+    val protocol = if (protoSplit.size == 2) protoSplit[1].trim().lowercase() else "tcp"
+    if (protocol != "tcp" && protocol != "udp") {
+        return Result.failure(IllegalArgumentException("Unsupported protocol '$protocol' in port '$raw' (use tcp or udp)."))
+    }
+    val parts = portPart.split(':')
+    return when (parts.size) {
+        1 -> {
+            val containerPort = parts[0].trim().toIntOrNull()
+                ?: return Result.failure(IllegalArgumentException("Invalid container port in '$raw'."))
+            if (containerPort !in 1..65535) {
+                return Result.failure(IllegalArgumentException("Container port out of range (1-65535) in '$raw'."))
+            }
+            Result.success(DockerPortBinding(hostPort = 0, containerPort = containerPort, protocol = protocol))
+        }
+        2 -> {
+            val hostPort = parts[0].trim().toIntOrNull()
+                ?: return Result.failure(IllegalArgumentException("Invalid host port in '$raw'."))
+            val containerPort = parts[1].trim().toIntOrNull()
+                ?: return Result.failure(IllegalArgumentException("Invalid container port in '$raw'."))
+            if (hostPort !in 0..65535) {
+                return Result.failure(IllegalArgumentException("Host port out of range (0-65535) in '$raw'."))
+            }
+            if (containerPort !in 1..65535) {
+                return Result.failure(IllegalArgumentException("Container port out of range (1-65535) in '$raw'."))
+            }
+            Result.success(DockerPortBinding(hostPort = hostPort, containerPort = containerPort, protocol = protocol))
+        }
+        else -> Result.failure(
+            IllegalArgumentException("Invalid port format '$raw'. Expected 'hostPort:containerPort[/tcp|udp]' or 'containerPort[/tcp|udp]'."),
+        )
+    }
+}
+
+private fun parseVolumeBindingSpec(raw: String): Result<DockerVolumeBinding> {
+    val trimmed = raw.trim()
+    val parts = trimmed.split(':')
+    if (parts.size !in 2..3) {
+        return Result.failure(
+            IllegalArgumentException("Invalid volume format '$raw'. Expected '/nas/path:/container/path[:rw|ro]'."),
+        )
+    }
+    val hostPath = parts[0].trim()
+    val mountPoint = parts[1].trim()
+    val mode = if (parts.size == 3) parts[2].trim().lowercase() else "rw"
+    validateNasAbsolutePath(hostPath, minSegments = 1)?.let { err ->
+        return Result.failure(IllegalArgumentException("Invalid host volume path '$hostPath': $err"))
+    }
+    ContainerManagerApi.validateContainerMountPoint(mountPoint)?.let { err ->
+        return Result.failure(IllegalArgumentException(err))
+    }
+    if (mode != "rw" && mode != "ro") {
+        return Result.failure(IllegalArgumentException("Invalid volume mode '$mode' in '$raw' (use rw or ro)."))
+    }
+    return Result.success(
+        DockerVolumeBinding(
+            hostPath = hostPath.trimEnd('/'),
+            mountPoint = mountPoint,
+            mode = mode,
+        ),
+    )
+}
+
+private fun parseEnvVarSpec(raw: String): Result<DockerEnvVariable> {
+    val eqIdx = raw.indexOf('=')
+    if (eqIdx <= 0) {
+        return Result.failure(IllegalArgumentException("Invalid env format '$raw'. Expected 'KEY=VALUE'."))
+    }
+    val key = raw.substring(0, eqIdx).trim()
+    val value = raw.substring(eqIdx + 1)
+    if (key.isEmpty() || key.any { it.isWhitespace() || it.code < 0x20 || it == '\u007F' }) {
+        return Result.failure(IllegalArgumentException("Invalid env key '$key' in '$raw'."))
+    }
+    return Result.success(DockerEnvVariable(key = key, value = value))
+}
+
+private class CreateContainerTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "create_container"
+    override val displayTitle = "创建 Docker 容器"
+    override val description = "Create a standalone Docker container in Synology Container Manager (automatically pulls the image if missing locally by default). Prefer create_compose_project for multi-service stacks."
+    override val inputSchema = jsonSchema(
+        required = listOf("name", "image"),
+        properties = mapOf(
+            "name" to stringProp("Unique container name (alphanumeric/dash/underscore/dot, e.g. my-redis)"),
+            "image" to stringProp("Docker image reference, e.g. redis:7-alpine, nginx:latest, or ghcr.io/org/app:latest"),
+            "ports" to stringArrayProp("Optional port mappings as strings: 'hostPort:containerPort[/tcp|udp]' or 'containerPort[/tcp|udp]' (hostPort=0 for auto-assign), e.g. ['8080:80', '5353:5353/udp']"),
+            "volumes" to stringArrayProp("Optional NAS volume mounts as strings using shared-folder paths (without /volume1 prefix): '/nas/share/path:/container/path[:rw|ro]', e.g. ['/docker/redis/data:/data']"),
+            "env" to stringArrayProp("Optional environment variables as 'KEY=VALUE' strings, e.g. ['TZ=Asia/Shanghai']"),
+            "network_mode" to stringProp("Network mode: 'bridge' (default), 'host', 'none', or custom network name"),
+            "restart_policy" to boolProp("Enable automatic restart on crash/reboot (default: true)"),
+            "privileged" to boolProp("Run container in privileged mode (default: false)"),
+            "memory_limit_mb" to intProp("Memory limit in MB (0 = unlimited, default: 0)"),
+            "cmd" to stringProp("Optional command override string"),
+            "start_immediately" to boolProp("Start the container immediately after creation (default: true)"),
+            "auto_pull_image" to boolProp("Pull the image first if not already present locally (default: true)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+
+    override fun summaryFor(args: JsonObject) = "创建容器 ${args.str("name")} (${args.str("image")})"
+
+    override fun previewFor(args: JsonObject) = buildString {
+        appendLine("容器名: ${args.str("name")}")
+        appendLine("镜像: ${args.str("image")}")
+        val net = args.str("network_mode").ifBlank { "bridge" }
+        appendLine("网络: $net")
+        val ports = args.strList("ports")
+        if (ports.isNotEmpty()) {
+            val hostNote = if (net.equals("host", ignoreCase = true)) " (host 模式下将忽略)" else ""
+            appendLine("端口: ${ports.joinToString(", ")}$hostNote")
+        }
+        val volumes = args.strList("volumes")
+        if (volumes.isNotEmpty()) appendLine("挂载卷: ${volumes.joinToString(", ")}")
+        val envs = args.strList("env")
+        if (envs.isNotEmpty()) {
+            val safeEnvs = envs.map { entry ->
+                val idx = entry.indexOf('=')
+                if (idx > 0) {
+                    val k = entry.substring(0, idx).trim()
+                    val v = entry.substring(idx + 1)
+                    if (SENSITIVE_CONTAINER_ENV_REGEX.containsMatchIn(k) && v.isNotBlank()) {
+                        "$k=***"
+                    } else {
+                        "$k=${redactPreviewUrls(v)}"
+                    }
+                } else {
+                    redactPreviewUrls(entry)
+                }
+            }
+            appendLine("环境变量: ${safeEnvs.joinToString(", ")}")
+        }
+        val memMb = args.intOrNull("memory_limit_mb") ?: 0
+        if (memMb > 0) appendLine("内存限制: $memMb MB")
+        if (args.boolOrNull("privileged") == true) appendLine("高权限模式: true")
+        val cmd = args.str("cmd")
+        if (cmd.isNotBlank()) appendLine("启动命令: ${redactPreviewUrls(cmd)}")
+        appendLine("自动重启: ${args.boolOrNull("restart_policy") ?: true} | 立即启动: ${args.boolOrNull("start_immediately") ?: true} | 缺失自动拉取镜像: ${args.boolOrNull("auto_pull_image") ?: true}")
+    }.trim()
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val name = args.str("name")
+        val rawImage = args.str("image")
+        if (name.isEmpty() || rawImage.isEmpty()) {
+            return DsmToolResult.error("Missing required parameters: name, image")
+        }
+        if (!DOCKER_ENTITY_NAME_REGEX.matches(name)) {
+            return DsmToolResult.error("Invalid container name '$name': must start with alphanumeric and contain only [a-zA-Z0-9_.-].")
+        }
+        if (isReservedHostShellName(name)) {
+            return DsmToolResult.error("Refused: '$name' is reserved for DSMgr Host Shell.")
+        }
+
+        ContainerManagerApi.validateDockerImageRef(rawImage)?.let {
+            return DsmToolResult.error(it)
+        }
+        val parsedImage = DockerImageRefUtils.parse(rawImage)
+            ?: return DsmToolResult.error("Invalid Docker image reference: '$rawImage'.")
+        val hasExplicitTagOrDigest = rawImage.contains('@') ||
+            rawImage.lastIndexOf(':') > rawImage.lastIndexOf('/')
+        val effectiveImage = if (hasExplicitTagOrDigest) rawImage else "$rawImage:latest"
+
+        val networkMode = args.str("network_mode").ifBlank { "bridge" }
+        val rawPorts = args.strictStrList("ports").getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'ports'") }
+        val ports = mutableListOf<DockerPortBinding>()
+        for (rawPort in rawPorts) {
+            val parsed = parsePortBindingSpec(rawPort)
+            if (parsed.isFailure) return DsmToolResult.error(parsed.exceptionOrNull()?.message ?: "Invalid port: $rawPort")
+            ports += parsed.getOrThrow()
+        }
+        val rawVolumes = args.strictStrList("volumes").getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'volumes'") }
+        val volumes = mutableListOf<DockerVolumeBinding>()
+        for (rawVol in rawVolumes) {
+            val parsed = parseVolumeBindingSpec(rawVol)
+            if (parsed.isFailure) return DsmToolResult.error(parsed.exceptionOrNull()?.message ?: "Invalid volume: $rawVol")
+            volumes += parsed.getOrThrow()
+        }
+        val rawEnvs = args.strictStrList("env").getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'env'") }
+        val envVars = mutableListOf<DockerEnvVariable>()
+        for (rawEnv in rawEnvs) {
+            val parsed = parseEnvVarSpec(rawEnv)
+            if (parsed.isFailure) return DsmToolResult.error(parsed.exceptionOrNull()?.message ?: "Invalid env: $rawEnv")
+            envVars += parsed.getOrThrow()
+        }
+
+        val memoryLimitMb = args.strictInt("memory_limit_mb", 0)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'memory_limit_mb'") }
+        if (memoryLimitMb < 0) {
+            return DsmToolResult.error("Parameter 'memory_limit_mb' cannot be negative.")
+        }
+        val restartPolicy = args.strictBool("restart_policy", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'restart_policy'") }
+        val privileged = args.strictBool("privileged", false)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'privileged'") }
+        val cmd = args.str("cmd")
+        val startImmediately = args.strictBool("start_immediately", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'start_immediately'") }
+        val autoPullImage = args.strictBool("auto_pull_image", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'auto_pull_image'") }
+
+        var pulledImage = false
+        if (autoPullImage && !parsedImage.isDigestPinned) {
+            val localImagesRes = containerRepository.listImages()
+            val alreadyPresent = (localImagesRes as? DsmResult.Success)?.data?.any { img ->
+                img.tags.any { t ->
+                    DockerImageRefUtils.parse(img.repository, t)?.canonicalKey == parsedImage.canonicalKey
+                }
+            } == true
+            if (!alreadyPresent) {
+                val pullRepo = parsedImage.rawRepositoryWithoutTag.ifBlank { parsedImage.repositoryPath }
+                when (val pullRes = containerRepository.pullImageAndWait(pullRepo, parsedImage.tag)) {
+                    is DsmResult.Failure -> {
+                        return DsmToolResult.error("Failed to pull image '$effectiveImage' before creating container: ${pullRes.error.toLocalizedMessage()}")
+                    }
+                    is DsmResult.Success -> pulledImage = true
+                }
+            }
+        }
+
+        val request = CreateContainerRequest(
+            name = name,
+            image = effectiveImage,
+            networkMode = networkMode,
+            ports = ports,
+            volumes = volumes,
+            envVars = envVars,
+            enableRestartPolicy = restartPolicy,
+            isPrivileged = privileged,
+            memoryLimitBytes = memoryLimitMb.toLong() * 1024L * 1024L,
+            command = cmd,
+            startImmediately = startImmediately,
+        )
+        return when (val res = containerRepository.createContainer(request)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                val extras = buildList {
+                    if (pulledImage) add("image pulled")
+                    if (startImmediately) add("started") else add("created stopped")
+                    if (networkMode.equals("host", ignoreCase = true) && ports.isNotEmpty()) {
+                        add("ports ignored in host network mode")
+                    }
+                }.joinToString(", ")
+                DsmToolResult.ok("Container '$name' (image=$effectiveImage) created successfully ($extras).")
+            }
+        }
+    }
+}
+
 private class ControlContainerTool(
     private val containerRepository: ContainerRepository,
 ) : DsmTool {
@@ -386,16 +667,19 @@ private class ListComposeProjectsTool(
 
 private class CreateComposeProjectTool(
     private val containerRepository: ContainerRepository,
+    private val fileStationRepository: FileStationRepository,
 ) : DsmTool {
     override val name = "create_compose_project"
     override val displayTitle = "创建 Compose 项目"
-    override val description = "Create a new Docker Compose project in Synology Container Manager with a docker-compose.yml definition."
+    override val description = "Create a new Docker Compose project in Synology Container Manager with a docker-compose.yml definition. Automatically ensures target subfolders exist and builds/starts the project by default."
     override val inputSchema = jsonSchema(
         required = listOf("name", "share_path", "yaml_content"),
         properties = mapOf(
-            "name" to stringProp("Project name (alphanumeric/dash/underscore)"),
+            "name" to stringProp("Project name (alphanumeric/dash/underscore/dot)"),
             "share_path" to stringProp("Target shared folder path on NAS, e.g. /docker/my-app"),
             "yaml_content" to stringProp("Complete docker-compose.yml YAML content"),
+            "auto_create_folder" to boolProp("Automatically create missing subfolders under the shared folder before creating the project (default: true)"),
+            "auto_build" to boolProp("Automatically build and start the project immediately after creation (default: true)"),
         ),
     )
 
@@ -404,6 +688,7 @@ private class CreateComposeProjectTool(
     override fun previewFor(args: JsonObject) = buildString {
         appendLine("项目名: ${args.str("name")}")
         appendLine("路径: ${args.str("share_path")}")
+        appendLine("自动创建目录: ${args.boolOrNull("auto_create_folder") ?: true} | 创建后自动构建启动: ${args.boolOrNull("auto_build") ?: true}")
         appendLine("--- docker-compose.yml ---")
         append(args.str("yaml_content").take(1200))
     }
@@ -412,16 +697,104 @@ private class CreateComposeProjectTool(
         val name = args.str("name")
         val sharePath = args.str("share_path")
         val yaml = args.str("yaml_content")
+        val autoCreateFolder = args.strictBool("auto_create_folder", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'auto_create_folder'") }
+        val autoBuild = args.strictBool("auto_build", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'auto_build'") }
         if (name.isEmpty() || sharePath.isEmpty() || yaml.isEmpty()) {
             return DsmToolResult.error("Missing required parameters: name, share_path, yaml_content")
+        }
+        if (!DOCKER_ENTITY_NAME_REGEX.matches(name)) {
+            return DsmToolResult.error("Invalid project name '$name': must start with alphanumeric and contain only [a-zA-Z0-9_.-].")
+        }
+        if (isReservedHostShellName(name)) {
+            return DsmToolResult.error("Refused: '$name' is reserved for DSMgr Host Shell.")
+        }
+        if (DockerImageRefUtils.extractComposeContainerNames(yaml).any { isReservedHostShellName(it) }) {
+            return DsmToolResult.error("Refused: docker-compose.yml cannot declare reserved container_name '${HostShellSpec.CONTAINER_NAME}'.")
         }
         validateNasAbsolutePath(sharePath, minSegments = 1)?.let {
             return DsmToolResult.error("Invalid 'share_path': $it")
         }
-        return when (val res = containerRepository.createProject(name, sharePath, yaml)) {
-            is DsmResult.Success -> DsmToolResult.ok("Compose project '$name' created at '$sharePath'.")
-            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+        val normalizedPath = sharePath.trim().trimEnd('/')
+
+        if (autoCreateFolder) {
+            ensureNasSubfoldersExist(normalizedPath)?.let { folderErr ->
+                return DsmToolResult.error(folderErr)
+            }
         }
+
+        when (val createRes = containerRepository.createProject(name, normalizedPath, yaml)) {
+            is DsmResult.Failure -> return DsmToolResult.error(createRes.error.toLocalizedMessage())
+            is DsmResult.Success -> Unit
+        }
+
+        if (!autoBuild) {
+            return DsmToolResult.ok("Compose project '$name' created at '$normalizedPath' (not built yet; call control_compose_project(action='build') to start).")
+        }
+
+        val createdId = findCreatedProjectId(name, normalizedPath)
+            ?: return DsmToolResult.error(
+                "Compose project '$name' was created at '$normalizedPath', but its project ID was not found yet for auto_build. Call list_compose_projects and control_compose_project(action='build').",
+            )
+
+        return when (val buildRes = containerRepository.buildProject(createdId)) {
+            is DsmResult.Success -> DsmToolResult.ok(
+                "Compose project '$name' (id=$createdId) created at '$normalizedPath' and built/started successfully.",
+            )
+            is DsmResult.Failure -> DsmToolResult.error(
+                "Compose project '$name' (id=$createdId) was created at '$normalizedPath', but auto_build failed: ${buildRes.error.toLocalizedMessage()}. You can fix or retry via control_compose_project(action='build').",
+            )
+        }
+    }
+
+    private suspend fun ensureNasSubfoldersExist(fullPath: String): String? {
+        val segments = fullPath.trim('/').split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return null
+        var parent = "/${segments.first()}"
+        for (i in 1 until segments.size) {
+            val folderName = segments[i]
+            val targetPath = "$parent/$folderName"
+            when (val res = fileStationRepository.createFolder(parent, folderName)) {
+                is DsmResult.Success -> Unit
+                is DsmResult.Failure -> {
+                    when (res.error) {
+                        is DsmError.PermissionDenied,
+                        is DsmError.SessionExpired,
+                        is DsmError.Network,
+                        is DsmError.ApiUnsupported,
+                        -> return "Failed to create folder '$targetPath': ${res.error.toLocalizedMessage()}"
+                        else -> {
+                            // May have failed because folder already exists; verify via listDirectory
+                            val verify = fileStationRepository.listDirectory(targetPath)
+                            if (verify is DsmResult.Failure) {
+                                return "Failed to ensure folder '$targetPath' (parent shared folder may not exist or lacks permissions): ${res.error.toLocalizedMessage()}"
+                            }
+                        }
+                    }
+                }
+            }
+            parent = targetPath
+        }
+        return null
+    }
+
+    private suspend fun findCreatedProjectId(projectName: String, normalizedPath: String): String? {
+        repeat(4) { attempt ->
+            val res = containerRepository.listProjects()
+            if (res is DsmResult.Success) {
+                val exactMatch = res.data.firstOrNull {
+                    it.name.equals(projectName, ignoreCase = true) &&
+                        it.path.trimEnd('/').equals(normalizedPath, ignoreCase = true)
+                }
+                val nameMatch = exactMatch ?: res.data.firstOrNull {
+                    it.name.equals(projectName, ignoreCase = true)
+                }
+                if (nameMatch != null) return nameMatch.id
+            }
+            if (attempt < 3) delay(500L)
+        }
+        return null
     }
 }
 
@@ -430,16 +803,21 @@ private class ControlComposeProjectTool(
 ) : DsmTool {
     override val name = "control_compose_project"
     override val displayTitle = "操作 Compose 项目"
-    override val description = "Start, stop, restart, or build an existing Docker Compose project by project ID."
+    override val description = "Start, stop, restart, build, clean (remove containers/networks while keeping YAML & volumes), or delete an existing Docker Compose project by project ID."
     override val inputSchema = jsonSchema(
         required = listOf("project_id", "action"),
         properties = mapOf(
             "project_id" to stringProp("Project ID from list_compose_projects"),
-            "action" to stringProp("Action to execute", listOf("start", "stop", "restart", "build")),
+            "action" to stringProp("Action to execute", listOf("start", "stop", "restart", "build", "clean", "delete")),
         ),
     )
 
-    override fun riskFor(args: JsonObject) = AgentToolRisk.MUTATION
+    override fun riskFor(args: JsonObject): AgentToolRisk =
+        when (args.str("action").lowercase()) {
+            "clean", "delete" -> AgentToolRisk.DANGEROUS
+            else -> AgentToolRisk.MUTATION
+        }
+
     override fun summaryFor(args: JsonObject) = "对 Compose 项目 ${args.str("project_id")} 执行 ${args.str("action")}"
     override fun previewFor(args: JsonObject) = "项目 ID: ${args.str("project_id")}\n操作: ${args.str("action")}"
 
@@ -447,11 +825,30 @@ private class ControlComposeProjectTool(
         val id = args.str("project_id")
         val action = args.str("action").lowercase()
         if (id.isEmpty()) return DsmToolResult.error("Missing required parameter: project_id")
+        if (action == "clean" || action == "delete") {
+            if (isReservedHostShellName(id)) {
+                return DsmToolResult.error("Refused: managed Host Shell Compose project must be removed from Host Shell settings.")
+            }
+            val resolvedProject = when (val getRes = containerRepository.getProject(id)) {
+                is DsmResult.Success -> getRes.data
+                is DsmResult.Failure -> when (val listRes = containerRepository.listProjects()) {
+                    is DsmResult.Success -> listRes.data.firstOrNull { it.id == id }
+                    is DsmResult.Failure -> null
+                }
+            } ?: return DsmToolResult.error(
+                "Refused: unable to verify target Compose project '$id' before '$action' (fail-closed safety check). Call list_compose_projects to confirm the project ID.",
+            )
+            if (isReservedHostShellName(resolvedProject.name)) {
+                return DsmToolResult.error("Refused: managed Host Shell Compose project must be removed from Host Shell settings.")
+            }
+        }
         val res = when (action) {
             "start" -> containerRepository.startProject(id)
             "stop" -> containerRepository.stopProject(id)
             "restart" -> containerRepository.restartProject(id)
             "build" -> containerRepository.buildProject(id)
+            "clean" -> containerRepository.cleanProject(id)
+            "delete" -> containerRepository.deleteProject(id)
             else -> return DsmToolResult.error("Unsupported action: $action")
         }
         return when (res) {

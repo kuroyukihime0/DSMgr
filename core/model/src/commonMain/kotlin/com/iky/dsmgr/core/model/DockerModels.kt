@@ -88,3 +88,39 @@ data class DockerUpdateProgress(
     val currentStep: Int = 0,
     val totalSteps: Int = 0,
 )
+
+@Serializable
+data class DockerPortBinding(
+    val hostPort: Int = 0,
+    val containerPort: Int,
+    val protocol: String = "tcp",
+)
+
+@Serializable
+data class DockerVolumeBinding(
+    val hostPath: String,
+    val mountPoint: String,
+    val mode: String = "rw",
+)
+
+@Serializable
+data class DockerEnvVariable(
+    val key: String,
+    val value: String,
+)
+
+@Serializable
+data class CreateContainerRequest(
+    val name: String,
+    val image: String,
+    val networkMode: String = "bridge",
+    val ports: List<DockerPortBinding> = emptyList(),
+    val volumes: List<DockerVolumeBinding> = emptyList(),
+    val envVars: List<DockerEnvVariable> = emptyList(),
+    val enableRestartPolicy: Boolean = true,
+    val isPrivileged: Boolean = false,
+    val cpuPriority: Int = 50,
+    val memoryLimitBytes: Long = 0L,
+    val command: String = "",
+    val startImmediately: Boolean = true,
+)

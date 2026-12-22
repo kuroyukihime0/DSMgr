@@ -215,4 +215,50 @@ class ContainerRepositoryUpdateTest {
         assertTrue(msg.contains("dpanel-8860"))
         assertTrue(msg.contains("cleaned", ignoreCase = true))
     }
+
+    @Test
+    fun pullImageAndWaitPollsUntilFinishedAndRejectsBlankTaskId() = runTest {
+        val calls = mutableListOf<String>()
+        var statusPollCount = 0
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            calls += "$method:${form["repository"].orEmpty()}:${form["tag"].orEmpty()}:${form["task_id"].orEmpty()}"
+            when (method) {
+                "pull_start" -> {
+                    val repo = form["repository"].orEmpty()
+                    if (repo == "broken/empty") {
+                        respond("""{"success":true,"data":{"task_id":""}}""", HttpStatusCode.OK, headers)
+                    } else {
+                        respond("""{"success":true,"data":{"task_id":"pull-99"}}""", HttpStatusCode.OK, headers)
+                    }
+                }
+                "pull_status" -> {
+                    statusPollCount++
+                    val done = statusPollCount >= 2
+                    respond("""{"success":true,"data":{"finished":$done}}""", HttpStatusCode.OK, headers)
+                }
+                else -> error("Unexpected call $method")
+            }
+        }
+
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { 1_000L },
+        )
+        assertIs<DsmResult.Success<Unit>>(repo.pullImageAndWait("redis", "7-alpine"))
+        assertEquals(2, statusPollCount)
+        assertEquals(
+            listOf(
+                "pull_start:redis:7-alpine:",
+                "pull_status:::pull-99",
+                "pull_status:::pull-99",
+            ),
+            calls,
+        )
+
+        val emptyTaskRes = assertIs<DsmResult.Failure>(repo.pullImageAndWait("broken/empty", "latest"))
+        assertIs<DsmError.ServerError>(emptyTaskRes.error)
+    }
 }

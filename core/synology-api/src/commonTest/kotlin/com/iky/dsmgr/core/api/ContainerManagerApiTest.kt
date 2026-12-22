@@ -1,11 +1,16 @@
 package com.iky.dsmgr.core.api
 
 import com.iky.dsmgr.core.model.ApiDescriptor
+import com.iky.dsmgr.core.model.CreateContainerRequest
 import com.iky.dsmgr.core.model.DockerContainer
+import com.iky.dsmgr.core.model.DockerEnvVariable
 import com.iky.dsmgr.core.model.DockerLogEntry
+import com.iky.dsmgr.core.model.DockerPortBinding
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DockerVolumeBinding
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.network.DsmJson
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -14,6 +19,14 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -374,5 +387,106 @@ class ContainerManagerApiTest {
         payloadMode = 1
         assertIs<DsmResult.Failure>(api.recreateContainerFromProfile("dpanel-web-2", wasRunning = true))
         assertEquals(listOf("get", "get"), methods)
+    }
+
+    @Test
+    fun createContainerBuildsSynologyProfileAndValidatesInputs() = runTest {
+        val capturedForms = mutableListOf<Map<String, String>>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            capturedForms += mapOf(
+                "api" to form["api"].orEmpty(),
+                "method" to form["method"].orEmpty(),
+                "profile" to form["profile"].orEmpty(),
+                "is_run_instantly" to form["is_run_instantly"].orEmpty(),
+            )
+            respond("""{"success":true,"data":{}}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val bridgeReq = CreateContainerRequest(
+            name = "my-redis",
+            image = "redis",
+            networkMode = "bridge",
+            ports = listOf(DockerPortBinding(hostPort = 6379, containerPort = 6379, protocol = "tcp")),
+            volumes = listOf(DockerVolumeBinding(hostPath = "/docker/redis/data/", mountPoint = "/data", mode = "rw")),
+            envVars = listOf(DockerEnvVariable("TZ", "Asia/Shanghai")),
+            enableRestartPolicy = true,
+            isPrivileged = false,
+            memoryLimitBytes = 512L * 1024L * 1024L,
+            command = "redis-server --appendonly yes",
+            startImmediately = true,
+        )
+        assertIs<DsmResult.Success<Unit>>(api.createContainer(bridgeReq))
+        assertEquals(1, capturedForms.size)
+        val form1 = capturedForms[0]
+        assertEquals("SYNO.Docker.Container", form1["api"])
+        assertEquals("create", form1["method"])
+        assertEquals("true", form1["is_run_instantly"])
+        val p1 = DsmJson.parseToJsonElement(form1["profile"]!!).jsonObject
+        assertEquals("my-redis", p1["name"]?.jsonPrimitive?.content)
+        assertEquals("redis:latest", p1["image"]?.jsonPrimitive?.content)
+        assertEquals(false, p1["use_host_network"]?.jsonPrimitive?.boolean)
+        assertEquals("bridge", p1["network_mode"]?.jsonPrimitive?.content)
+        assertEquals(512L * 1024L * 1024L, p1["memory_limit"]?.jsonPrimitive?.long)
+        assertEquals(6379, p1["port_bindings"]?.jsonArray?.get(0)?.jsonObject?.get("host_port")?.jsonPrimitive?.int)
+        assertEquals("/docker/redis/data", p1["volume_bindings"]?.jsonArray?.get(0)?.jsonObject?.get("host_volume_file")?.jsonPrimitive?.content)
+        assertEquals("TZ", p1["env_variables"]?.jsonArray?.get(0)?.jsonObject?.get("key")?.jsonPrimitive?.content)
+
+        // Host network clears port_bindings and sets use_host_network = true
+        val hostReq = CreateContainerRequest(
+            name = "host-app",
+            image = "ghcr.io/org/app:v2",
+            networkMode = "host",
+            ports = listOf(DockerPortBinding(hostPort = 8080, containerPort = 80)),
+            startImmediately = false,
+        )
+        assertIs<DsmResult.Success<Unit>>(api.createContainer(hostReq))
+        val p2 = DsmJson.parseToJsonElement(capturedForms[1]["profile"]!!).jsonObject
+        assertEquals("false", capturedForms[1]["is_run_instantly"])
+        assertEquals("ghcr.io/org/app:v2", p2["image"]?.jsonPrimitive?.content)
+        assertEquals(true, p2["use_host_network"]?.jsonPrimitive?.boolean)
+        assertEquals(0, (p2["port_bindings"] as JsonArray).size)
+        assertEquals("host", (p2["network"] as JsonArray)[0].jsonObject["driver"]?.jsonPrimitive?.content)
+
+        // Private registry with port without tag appends :latest; digest-pinned & network=none preserved
+        val localRegReq = CreateContainerRequest(
+            name = "local-app",
+            image = "localhost:5000/team/app",
+            networkMode = "none",
+            startImmediately = false,
+        )
+        assertIs<DsmResult.Success<Unit>>(api.createContainer(localRegReq))
+        val p3 = DsmJson.parseToJsonElement(capturedForms[2]["profile"]!!).jsonObject
+        assertEquals("localhost:5000/team/app:latest", p3["image"]?.jsonPrimitive?.content)
+        assertEquals("none", p3["network_mode"]?.jsonPrimitive?.content)
+        assertEquals("null", (p3["network"] as JsonArray)[0].jsonObject["driver"]?.jsonPrimitive?.content)
+
+        val validDigest = "sha256:" + "a".repeat(64)
+        val digestReq = CreateContainerRequest(
+            name = "digest-app",
+            image = "ghcr.io/org/app@$validDigest",
+        )
+        assertIs<DsmResult.Success<Unit>>(api.createContainer(digestReq))
+        val p4 = DsmJson.parseToJsonElement(capturedForms[3]["profile"]!!).jsonObject
+        assertEquals("ghcr.io/org/app@$validDigest", p4["image"]?.jsonPrimitive?.content)
+
+        // Invalid requests fail locally without sending HTTP requests
+        val beforeInvalid = capturedForms.size
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(name = "dsmgr-host-shell")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(name = "-bad-name")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(image = "nginx:")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(image = "nginx@")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(image = ":latest")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(image = "ghcr.io/a/b@invalid")))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(ports = listOf(DockerPortBinding(80, 0)))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("relative/path", "/data")))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("/docker/../etc", "/data")))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("/docker/a\tb", "/data")))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("/docker/app", "/")))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("/docker/app", "/data/../etc")))))
+        assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(envVars = listOf(DockerEnvVariable("BAD=KEY", "1")))))
+        assertEquals(beforeInvalid, capturedForms.size)
     }
 }
