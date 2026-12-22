@@ -1280,7 +1280,7 @@ class DefaultDsmAgentService internal constructor(
                                 pendingImages.addAll(attached)
                             }
                             if (attached.size < result.attachedImages.size) {
-                                finalToolContent += "\n[Note: Per-round image limit ($MAX_ATTACHED_IMAGES_PER_ROUND) reached; this image was not attached. Call view_photo again in the next turn if needed.]"
+                                finalToolContent += "\n[Note: Per-round image limit ($MAX_ATTACHED_IMAGES_PER_ROUND) reached; this image was not attached. Call ${tool.name} again in the next turn if needed.]"
                             }
                         }
 
@@ -1733,8 +1733,8 @@ class DefaultDsmAgentService internal constructor(
             appendLine("Connected NAS: $server $model $dsmVer".trim())
             appendLine("Guidelines:")
             appendLine("- Always respond in the same language the user uses (default Simplified Chinese).")
-            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview & processes (list_system_processes), wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/Compose/shell, File Station files (read/write text files, folders, rename/delete) & sharing links, Synology Photos (albums, system albums/categories, folders, photos/videos, EXIF details, view_photo to visually inspect a photo/video preview, delete), DSM packages, Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH), VMM virtual machines, and Download Station tasks.")
-            appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, create_container, control_container, create_compose_project, update_compose_project, control_compose_project, write_text_file, delete_file, delete_photo, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
+            appendLine("- Use available tools to inspect live NAS state instead of guessing: system overview & processes (list_system_processes), wait_seconds (to pause 1-120s after starting/restarting containers, packages, or VMs before checking logs/health), storage pools & per-disk temperatures/SMART (get_storage_health), Docker containers/images/OCI update checks & upgrades/Compose/shell, File Station files (browse, recursive search, view NAS images, read/write text files, copy/move, compress/extract archives, folders, rename/delete, empty recycle bin) & sharing links, Synology Photos (albums, create/add album items, system albums/categories, folders, search/list photos & videos, EXIF details, view_photo to visually inspect a photo/video preview, delete), DSM packages (including upgrade), Log Center system logs, Task Scheduler & Control Panel (shared folders, users, SSH, system notifications), VMM virtual machines, and Download Station tasks.")
+            appendLine("- Before calling mutating or dangerous tools (e.g. exec_container_shell, create_container, control_container, create_compose_project, update_compose_project, control_compose_project, update_docker_image, manage_docker_image, write_text_file, copy_or_move_files, manage_archive, delete_file, empty_recycle_bin, delete_photo, control_package, clear_dsm_notifications, update_ssh_settings, control_vmm_guest), explain briefly why it is needed; the app will ask the user to approve.")
             appendLine("- Keep container/host shell commands strictly non-interactive and concise (avoid top/vi/tail -f), and always provide a brief 1-sentence `description` (in the user's language) explaining what the command does when calling `exec_container_shell` or `exec_host_shell`.")
             appendLine("- Present findings clearly using concise Markdown (headings, bullet lists, tables, and fenced code blocks).")
         }
@@ -2083,7 +2083,7 @@ class DefaultDsmAgentService internal constructor(
                 add(
                     buildJsonObject {
                         put("type", "text")
-                        put("text", "[Attached Synology Photos preview image(s) from tool call: $labels]")
+                        put("text", "[Attached image(s) from tool call: $labels]")
                     },
                 )
                 images.forEach { img ->
@@ -2109,7 +2109,7 @@ class DefaultDsmAgentService internal constructor(
         put("role", "user")
         put(
             "content",
-            "[System notice: The configured model rejected image_url inputs (it does not support vision/multimodal input). Image(s) omitted: $labels. Please inform the user to switch to a vision-capable model (e.g. GPT-4o, Gemini, Claude, or Qwen-VL) to inspect photo contents, and answer using available metadata if helpful.]",
+            "[System notice: The configured model rejected image_url inputs (it does not support vision/multimodal input). Image(s) omitted: $labels. Please inform the user to switch to a vision-capable model (e.g. GPT-4o, Gemini, Claude, or Qwen-VL) to inspect image contents, and answer using available metadata if helpful.]",
         )
     }
 

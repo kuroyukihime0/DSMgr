@@ -3,21 +3,29 @@ package com.iky.dsmgr.core.data.agent
 import com.iky.dsmgr.core.data.FileStationRepository
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.model.AgentToolRisk
+import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 internal fun createFileStationExtraTools(
     fileStationRepository: FileStationRepository,
     transferRepository: TransferRepository,
 ): List<DsmTool> = listOf(
+    SearchFilesTool(fileStationRepository),
+    ViewNasImageTool(fileStationRepository),
     WriteTextFileTool(fileStationRepository, transferRepository),
     CreateFolderTool(fileStationRepository),
     RenameFileTool(fileStationRepository),
+    CopyOrMoveFilesTool(fileStationRepository),
+    ManageArchiveTool(fileStationRepository),
     DeleteFileTool(fileStationRepository),
+    EmptyRecycleBinTool(fileStationRepository),
     ListSharingLinksTool(fileStationRepository),
     ManageSharingLinkTool(fileStationRepository),
 )
@@ -297,5 +305,317 @@ private class ManageSharingLinkTool(
             }
         }
         else -> DsmToolResult.error("Unsupported action. Use 'create' or 'delete'.")
+    }
+}
+
+private class SearchFilesTool(
+    private val fileStationRepository: FileStationRepository,
+) : DsmTool {
+    override val name = "search_files"
+    override val displayTitle = "递归搜索 NAS 文件"
+    override val description = "Recursively search for files and folders inside a Synology File Station directory using a filename pattern or keyword (supports wildcards like *.yml or *error*)."
+    override val inputSchema = jsonSchema(
+        required = listOf("folder_path", "pattern"),
+        properties = mapOf(
+            "folder_path" to stringProp("Absolute NAS directory path to search inside, e.g. /docker or /homes/admin"),
+            "pattern" to stringProp("Filename search pattern or keyword, e.g. *.yml, .env, backup"),
+            "limit" to intProp("Maximum number of results to return (default 100, max 200)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject) = "在 ${args.str("folder_path")} 搜索「${args.str("pattern")}」"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val folderPath = args.str("folder_path")
+        val pattern = args.str("pattern")
+        validateNasAbsolutePath(folderPath, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid 'folder_path': $it")
+        }
+        if (pattern.isEmpty() || pattern.any { it.code < 0x20 || it == '\u007F' }) {
+            return DsmToolResult.error("Parameter 'pattern' must be a non-empty search pattern without control characters.")
+        }
+        val rawLimit = args.strictInt("limit", 100)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'limit'") }
+        val limit = rawLimit.coerceIn(1, 200)
+        val normalizedDir = folderPath.trim().trimEnd('/')
+
+        return when (val res = fileStationRepository.searchRecursive(normalizedDir, pattern, limit)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                if (res.data.isEmpty()) {
+                    DsmToolResult.ok("No files matching '$pattern' found under '$normalizedDir'.")
+                } else {
+                    val text = buildString {
+                        appendLine("Search results for '$pattern' under '$normalizedDir' (${res.data.size}):")
+                        res.data.forEach { entry ->
+                            val kind = if (entry.isDirectory) "DIR " else "FILE"
+                            val size = if (entry.isDirectory) "-" else formatByteSize(entry.sizeBytes)
+                            appendLine("- [$kind] ${entry.path} ($size)")
+                        }
+                    }
+                    DsmToolResult.ok(truncateOutput(text.trim()))
+                }
+            }
+        }
+    }
+}
+
+private class ViewNasImageTool(
+    private val fileStationRepository: FileStationRepository,
+) : DsmTool {
+    override val name = "view_nas_image"
+    override val displayTitle = "查看 NAS 图片文件"
+    override val description = "Read an image file (JPEG, PNG, WebP, GIF, up to 800 KB) from Synology File Station and attach it to the next model turn for visual inspection. Requires a vision-capable model."
+    override val inputSchema = jsonSchema(
+        required = listOf("path"),
+        properties = mapOf(
+            "path" to stringProp("Absolute NAS path to the image file, e.g. /docker/app/error.png"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject) = "读取图片文件：${args.str("path")}"
+
+    @OptIn(ExperimentalEncodingApi::class)
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val path = args.str("path")
+        validateNasAbsolutePath(path, minSegments = 2)?.let {
+            return DsmToolResult.error("Invalid 'path': $it")
+        }
+        val normalizedPath = path.trim().trimEnd('/')
+        val bytes = when (val res = fileStationRepository.readImageBytes(normalizedPath, maxBytes = MAX_VIEW_IMAGE_BYTES)) {
+            is DsmResult.Failure -> {
+                val err = res.error
+                return if (err is DsmError.Network && err.message == "IMAGE_TOO_LARGE") {
+                    DsmToolResult.error("Image file '$normalizedPath' exceeds ${MAX_VIEW_IMAGE_BYTES / 1024} KB vision attachment limit.")
+                } else {
+                    DsmToolResult.error(err.toLocalizedMessage())
+                }
+            }
+            is DsmResult.Success -> res.data
+        }
+        if (bytes.isEmpty()) {
+            return DsmToolResult.error("Image file '$normalizedPath' is empty.")
+        }
+        if (bytes.size > MAX_VIEW_IMAGE_BYTES) {
+            return DsmToolResult.error("Image file '$normalizedPath' exceeds ${MAX_VIEW_IMAGE_BYTES / 1024} KB vision attachment limit.")
+        }
+        val mime = detectAttachedImageMimeType(bytes)
+            ?: return DsmToolResult.error("File '$normalizedPath' is not a supported image format (JPEG/PNG/WebP/GIF).")
+
+        val fileName = normalizedPath.substringAfterLast('/')
+        val attachment = AgentImageAttachment(
+            label = "NAS Image: $fileName (${formatByteSize(bytes.size.toLong())})",
+            mimeType = mime,
+            base64Data = Base64.encode(bytes),
+            detail = "auto",
+        )
+        val text = "Loaded NAS image '$normalizedPath' (${formatByteSize(bytes.size.toLong())}, $mime). The image is attached in the next user message for visual analysis."
+        return DsmToolResult.okWithImages(text, listOf(attachment))
+    }
+
+    companion object {
+        private const val MAX_VIEW_IMAGE_BYTES = 800 * 1024
+    }
+}
+
+private class CopyOrMoveFilesTool(
+    private val fileStationRepository: FileStationRepository,
+) : DsmTool {
+    override val name = "copy_or_move_files"
+    override val displayTitle = "复制/移动 NAS 文件"
+    override val description = "Copy or move one or more files/folders to a target directory in Synology File Station (overwrites existing files with the same name in destination)."
+    override val inputSchema = jsonSchema(
+        required = listOf("action", "paths", "dest_folder_path"),
+        properties = mapOf(
+            "action" to stringProp("Operation type", enumValues = listOf("copy", "move")),
+            "paths" to stringArrayProp("List of source file/folder absolute NAS paths (inside shared folders), e.g. ['/docker/a.txt']"),
+            "dest_folder_path" to stringProp("Destination directory absolute NAS path, e.g. /docker/backup"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject): AgentToolRisk =
+        if (args.str("action").lowercase() == "move") AgentToolRisk.DANGEROUS else AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String {
+        val verb = if (args.str("action").lowercase() == "move") "移动" else "复制"
+        val count = args.strList("paths").size
+        return "${verb} $count 项到 ${args.str("dest_folder_path")}"
+    }
+
+    override fun previewFor(args: JsonObject) = buildString {
+        appendLine("操作: ${args.str("action").lowercase()} (同名文件将被覆盖)")
+        appendLine("目标目录: ${args.str("dest_folder_path")}")
+        val list = args.strList("paths")
+        appendLine("源文件 (${list.size}):")
+        list.take(15).forEach { appendLine("  - $it") }
+        if (list.size > 15) appendLine("  ... (+${list.size - 15} more)")
+    }.trim()
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val action = args.str("action").lowercase()
+        if (action != "copy" && action != "move") {
+            return DsmToolResult.error("Unsupported action '$action'. Use 'copy' or 'move'.")
+        }
+        val rawPaths = args.strictStrList("paths")
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'paths'") }
+        if (rawPaths.isEmpty()) {
+            return DsmToolResult.error("Parameter 'paths' must contain at least one source path.")
+        }
+        val destFolder = args.str("dest_folder_path")
+        validateNasAbsolutePath(destFolder, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid 'dest_folder_path': $it")
+        }
+        val normalizedDest = destFolder.trim().trimEnd('/')
+        val normalizedSources = mutableListOf<String>()
+        for (src in rawPaths) {
+            validateNasAbsolutePath(src, minSegments = 2)?.let { err ->
+                return DsmToolResult.error("Invalid source path '$src': $err")
+            }
+            val cleanSrc = src.trim().trimEnd('/')
+            if (normalizedDest == cleanSrc || normalizedDest.startsWith("$cleanSrc/")) {
+                return DsmToolResult.error("Refused: cannot $action '$cleanSrc' into itself or its subfolder '$normalizedDest'.")
+            }
+            if (action == "move" && cleanSrc.substringBeforeLast('/') == normalizedDest) {
+                return DsmToolResult.error("Refused: '$cleanSrc' is already inside '$normalizedDest' (no-op/in-place move blocked).")
+            }
+            normalizedSources += cleanSrc
+        }
+        val distinctSources = normalizedSources.distinct()
+        return when (val res = fileStationRepository.copyOrMove(distinctSources, normalizedDest, removeSrc = action == "move")) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> DsmToolResult.ok(
+                "${if (action == "move") "Moved" else "Copied"} ${distinctSources.size} item(s) to '$normalizedDest'.",
+            )
+        }
+    }
+}
+
+private class ManageArchiveTool(
+    private val fileStationRepository: FileStationRepository,
+) : DsmTool {
+    override val name = "manage_archive"
+    override val displayTitle = "压缩/解压 NAS 文件"
+    override val description = "Compress files/folders into a ZIP archive or extract an archive (zip/tar/gz/7z/rar) to a target directory in Synology File Station (overwrites existing files with the same name)."
+    override val inputSchema = jsonSchema(
+        required = listOf("action"),
+        properties = mapOf(
+            "action" to stringProp("Archive operation", enumValues = listOf("compress", "extract")),
+            "paths" to stringArrayProp("Source file/folder paths to compress (required when action=compress)"),
+            "dest_file_path" to stringProp("Output .zip absolute NAS file path (required when action=compress), e.g. /docker/backup/app.zip"),
+            "archive_path" to stringProp("Source archive absolute NAS file path (required when action=extract), e.g. /docker/app.zip"),
+            "dest_folder_path" to stringProp("Destination folder absolute NAS path (required when action=extract), e.g. /docker/extracted"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject): AgentToolRisk =
+        if (args.str("action").lowercase() == "extract") AgentToolRisk.DANGEROUS else AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String = when (args.str("action").lowercase()) {
+        "compress" -> "压缩 ${args.strList("paths").size} 项为 ${args.str("dest_file_path")}"
+        "extract" -> "解压 ${args.str("archive_path")} 到 ${args.str("dest_folder_path")}"
+        else -> "压缩/解压文件"
+    }
+
+    override fun previewFor(args: JsonObject): String = when (args.str("action").lowercase()) {
+        "compress" -> buildString {
+            appendLine("操作: compress (若目标压缩包已存在将被覆盖)")
+            appendLine("目标压缩包: ${args.str("dest_file_path")}")
+            val list = args.strList("paths")
+            appendLine("源文件 (${list.size}):")
+            list.take(15).forEach { appendLine("  - $it") }
+            if (list.size > 15) appendLine("  ... (+${list.size - 15} more)")
+        }.trim()
+        "extract" -> "操作: extract (目标目录同名文件将被覆盖)\n压缩包: ${args.str("archive_path")}\n解压目录: ${args.str("dest_folder_path")}"
+        else -> args.toString()
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        return when (args.str("action").lowercase()) {
+            "compress" -> {
+                val rawPaths = args.strictStrList("paths")
+                    .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'paths'") }
+                if (rawPaths.isEmpty()) {
+                    return DsmToolResult.error("Parameter 'paths' is required for action=compress.")
+                }
+                val destFile = args.str("dest_file_path")
+                validateNasAbsolutePath(destFile, minSegments = 2)?.let {
+                    return DsmToolResult.error("Invalid 'dest_file_path': $it")
+                }
+                val normalizedDest = destFile.trim().trimEnd('/')
+                val destName = normalizedDest.substringAfterLast('/')
+                if (!destName.endsWith(".zip", ignoreCase = true) || destName.length <= 4) {
+                    return DsmToolResult.error("Parameter 'dest_file_path' must specify a valid filename ending with '.zip'.")
+                }
+                val normalizedSources = mutableListOf<String>()
+                for (src in rawPaths) {
+                    validateNasAbsolutePath(src, minSegments = 2)?.let { err ->
+                        return DsmToolResult.error("Invalid source path '$src': $err")
+                    }
+                    val cleanSrc = src.trim().trimEnd('/')
+                    if (normalizedDest == cleanSrc || normalizedDest.startsWith("$cleanSrc/")) {
+                        return DsmToolResult.error("Refused: output archive '$normalizedDest' cannot be inside source path '$cleanSrc'.")
+                    }
+                    normalizedSources += cleanSrc
+                }
+                val distinctSources = normalizedSources.distinct()
+                when (val res = fileStationRepository.compressToZip(distinctSources, normalizedDest)) {
+                    is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+                    is DsmResult.Success -> DsmToolResult.ok("Compressed ${distinctSources.size} item(s) into '$normalizedDest'.")
+                }
+            }
+            "extract" -> {
+                val archivePath = args.str("archive_path")
+                val destFolder = args.str("dest_folder_path")
+                validateNasAbsolutePath(archivePath, minSegments = 2)?.let {
+                    return DsmToolResult.error("Invalid 'archive_path': $it")
+                }
+                validateNasAbsolutePath(destFolder, minSegments = 1)?.let {
+                    return DsmToolResult.error("Invalid 'dest_folder_path': $it")
+                }
+                val normalizedArchive = archivePath.trim().trimEnd('/')
+                val normalizedDest = destFolder.trim().trimEnd('/')
+                when (val res = fileStationRepository.extractArchive(normalizedArchive, normalizedDest)) {
+                    is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+                    is DsmResult.Success -> DsmToolResult.ok("Extracted '$normalizedArchive' into '$normalizedDest'.")
+                }
+            }
+            else -> DsmToolResult.error("Unsupported action. Use 'compress' or 'extract'.")
+        }
+    }
+}
+
+private class EmptyRecycleBinTool(
+    private val fileStationRepository: FileStationRepository,
+) : DsmTool {
+    override val name = "empty_recycle_bin"
+    override val displayTitle = "清空共享文件夹回收站"
+    override val description = "Permanently empty the #recycle bin of a top-level Synology shared folder (destructive, requires confirmation)."
+    override val inputSchema = jsonSchema(
+        required = listOf("share_path"),
+        properties = mapOf(
+            "share_path" to stringProp("Top-level shared folder path, e.g. /docker or /video"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+    override fun summaryFor(args: JsonObject) = "清空回收站：${args.str("share_path").trimEnd('/')}"
+    override fun previewFor(args: JsonObject) = "EMPTY RECYCLE BIN: ${args.str("share_path").trimEnd('/')}/#recycle"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val sharePath = args.str("share_path")
+        validateNasAbsolutePath(sharePath, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid 'share_path': $it")
+        }
+        val normalized = sharePath.trim().trimEnd('/')
+        val segments = normalized.removePrefix("/").split('/')
+        if (segments.size != 1 || segments[0].equals("#recycle", ignoreCase = true)) {
+            return DsmToolResult.error("Parameter 'share_path' must be a top-level shared folder (e.g. '/docker'), not a subfolder.")
+        }
+        return when (val res = fileStationRepository.emptyRecycleBin(normalized)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> DsmToolResult.ok("Emptied recycle bin for shared folder '$normalized'.")
+        }
     }
 }

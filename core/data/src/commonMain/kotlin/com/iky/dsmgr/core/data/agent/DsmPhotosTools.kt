@@ -18,6 +18,8 @@ internal fun createPhotosTools(
     ListPhotoAlbumsTool(photosRepository),
     ListPhotoFoldersTool(photosRepository),
     ListPhotosTool(photosRepository),
+    SearchPhotosTool(photosRepository),
+    ManagePhotoAlbumTool(photosRepository),
     GetPhotoDetailTool(photosRepository),
     ViewPhotoTool(photosRepository),
     DeletePhotoTool(photosRepository),
@@ -446,7 +448,7 @@ private class ViewPhotoTool(
                         lastErr = "Empty thumbnail ($size)"
                         continue
                     }
-                    val mime = detectImageMimeType(bytes)
+                    val mime = detectAttachedImageMimeType(bytes)
                     if (mime == null) {
                         lastErr = "Non-image or unsupported thumbnail response ($size)"
                         continue
@@ -499,51 +501,6 @@ private class ViewPhotoTool(
         return DsmToolResult.okWithImages(text, listOf(attachment))
     }
 
-    private fun detectImageMimeType(bytes: ByteArray): String? {
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte()
-        ) {
-            return "image/jpeg"
-        }
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() &&
-            bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() &&
-            bytes[3] == 0x47.toByte() &&
-            bytes[4] == 0x0D.toByte() &&
-            bytes[5] == 0x0A.toByte() &&
-            bytes[6] == 0x1A.toByte() &&
-            bytes[7] == 0x0A.toByte()
-        ) {
-            return "image/png"
-        }
-        if (bytes.size >= 12 &&
-            bytes[0] == 0x52.toByte() &&
-            bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() &&
-            bytes[3] == 0x46.toByte() &&
-            bytes[8] == 0x57.toByte() &&
-            bytes[9] == 0x45.toByte() &&
-            bytes[10] == 0x42.toByte() &&
-            bytes[11] == 0x50.toByte()
-        ) {
-            return "image/webp"
-        }
-        if (bytes.size >= 6 &&
-            bytes[0] == 0x47.toByte() &&
-            bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() &&
-            bytes[3] == 0x38.toByte() &&
-            (bytes[4] == 0x37.toByte() || bytes[4] == 0x39.toByte()) &&
-            bytes[5] == 0x61.toByte()
-        ) {
-            return "image/gif"
-        }
-        return null
-    }
-
     companion object {
         private const val SOFT_HIGH_IMAGE_BYTES = 600 * 1024
         private const val MAX_ATTACHED_IMAGE_BYTES = 800 * 1024
@@ -592,6 +549,144 @@ private class DeletePhotoTool(
         return when (val res = photosRepository.deleteItem(stub)) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
             is DsmResult.Success -> DsmToolResult.ok("Deleted photo '$name' (id=$id, space=${space.name.lowercase()}).")
+        }
+    }
+}
+
+private class SearchPhotosTool(
+    private val photosRepository: PhotosRepository,
+) : DsmTool {
+    override val name = "search_photos"
+    override val displayTitle = "搜索相册照片/视频"
+    override val description = "Search Synology Photos items by keyword (filename, person, location, tag, or subject) in Personal Space or Shared Space."
+    override val inputSchema = jsonSchema(
+        required = listOf("keyword"),
+        properties = mapOf(
+            "keyword" to stringProp("Search keyword, e.g. Tokyo, cat, IMG_2026"),
+            "space" to stringProp("Photo space (default: personal)", enumValues = listOf("personal", "shared")),
+            "limit" to intProp("Maximum items to return (default 30, max 100)"),
+            "offset" to intProp("Pagination offset (default 0)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject): String {
+        val sp = args.str("space").ifBlank { "personal" }
+        return "在相册($sp)搜索「${args.str("keyword")}」"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val keyword = args.str("keyword")
+        if (keyword.isEmpty() || keyword.any { it.code < 0x20 || it == '\u007F' }) {
+            return DsmToolResult.error("Parameter 'keyword' must be a non-empty string without control characters.")
+        }
+        val space = parsePhotoSpace(args.str("space"))
+            ?: return DsmToolResult.error("Invalid 'space'. Use 'personal' or 'shared'.")
+        val limit = args.strictInt("limit", 30)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'limit'") }
+            .coerceIn(1, 100)
+        val offset = args.strictInt("offset", 0)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'offset'") }
+            .coerceAtLeast(0)
+
+        return when (val res = photosRepository.searchItems(keyword, space, offset, limit)) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                if (res.data.isEmpty()) {
+                    DsmToolResult.ok("No photos/videos matching '$keyword' found in ${space.name.lowercase()} space.")
+                } else {
+                    val text = buildString {
+                        appendLine("Photo search results for '$keyword' (${space.name.lowercase()}, count=${res.data.size}, offset=$offset):")
+                        res.data.forEach { item ->
+                            val dims = if (item.width > 0 && item.height > 0) "${item.width}x${item.height}" else "-"
+                            appendLine("- id=${item.id} | ${item.type} | ${item.filename} | $dims | ${formatByteSize(item.fileSizeBytes)}")
+                        }
+                    }
+                    DsmToolResult.ok(truncateOutput(text.trim()))
+                }
+            }
+        }
+    }
+}
+
+private class ManagePhotoAlbumTool(
+    private val photosRepository: PhotosRepository,
+) : DsmTool {
+    override val name = "manage_photo_album"
+    override val displayTitle = "管理相册（新建/添加照片）"
+    override val description = "Create a new Synology Photos album (optionally with initial photo IDs) or add existing photos/videos to an album."
+    override val inputSchema = jsonSchema(
+        required = listOf("action"),
+        properties = mapOf(
+            "action" to stringProp("Operation to perform", enumValues = listOf("create", "add_items")),
+            "name" to stringProp("New album name (required when action=create)"),
+            "album_id" to intProp("Target album ID from list_photo_albums (required when action=add_items)"),
+            "photo_ids" to intArrayProp("List of positive integer photo/video IDs (optional for create, required for add_items)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String = when (args.str("action").lowercase()) {
+        "create" -> "新建相册「${args.str("name")}」"
+        "add_items" -> "向相册 #${args.longOrNull("album_id") ?: "?"} 添加照片"
+        else -> "管理相册"
+    }
+
+    override fun previewFor(args: JsonObject): String = when (args.str("action").lowercase()) {
+        "create" -> buildString {
+            appendLine("action: create")
+            appendLine("name: ${args.str("name")}")
+            val ids = args.strictLongList("photo_ids").getOrDefault(emptyList())
+            if (ids.isNotEmpty()) append("photo_ids (${ids.size}): ${ids.take(20).joinToString(", ")}")
+        }.trim()
+        "add_items" -> buildString {
+            appendLine("action: add_items")
+            appendLine("album_id: ${args.longOrNull("album_id") ?: "?"}")
+            val ids = args.strictLongList("photo_ids").getOrDefault(emptyList())
+            append("photo_ids (${ids.size}): ${ids.take(20).joinToString(", ")}")
+        }.trim()
+        else -> args.toString()
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val action = args.str("action").lowercase()
+        val photoIds = args.strictLongList("photo_ids")
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'photo_ids'") }
+        if (photoIds.any { it <= 0L }) {
+            return DsmToolResult.error("All entries in 'photo_ids' must be positive integers.")
+        }
+        val uniqueIds = photoIds.distinct()
+
+        return when (action) {
+            "create" -> {
+                val albumName = args.str("name")
+                if (albumName.isEmpty() || albumName.any { it.code < 0x20 || it == '\u007F' }) {
+                    return DsmToolResult.error("Parameter 'name' (non-empty string without control characters) is required for action=create.")
+                }
+                when (val res = photosRepository.createAlbum(albumName, uniqueIds)) {
+                    is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+                    is DsmResult.Success -> {
+                        val album = res.data
+                        DsmToolResult.ok("Created photo album '${album.name}' (id=${album.id}, items=${album.itemCount}).")
+                    }
+                }
+            }
+            "add_items" -> {
+                val albumId = when (val parsed = parseOptionalPositiveId(args, "album_id")) {
+                    is OptionalIdResult.Valid -> parsed.value
+                    is OptionalIdResult.Absent -> return DsmToolResult.error("Parameter 'album_id' (positive integer) is required for action=add_items.")
+                    is OptionalIdResult.Invalid -> return DsmToolResult.error(parsed.message)
+                }
+                if (uniqueIds.isEmpty()) {
+                    return DsmToolResult.error("Parameter 'photo_ids' must contain at least one positive integer for action=add_items.")
+                }
+                when (val res = photosRepository.addItemsToAlbum(albumId, uniqueIds)) {
+                    is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+                    is DsmResult.Success -> DsmToolResult.ok("Added ${uniqueIds.size} item(s) to photo album #$albumId.")
+                }
+            }
+            else -> DsmToolResult.error("Unsupported action '$action'. Use 'create' or 'add_items'.")
         }
     }
 }
