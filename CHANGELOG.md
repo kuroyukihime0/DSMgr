@@ -4,6 +4,19 @@
 
 ---
 
+## [v1.8.5] - 2026-12-22
+
+### AI 运维助手 Docker 容器与 Compose 创建/生命周期能力补齐
+- **新增 `create_container` 工具与底层容器创建 API**：
+  - 在 `ContainerManagerApi` 与 `ContainerRepository` 实现 `createContainer`（对接 DSM `SYNO.Docker.Container` `create` 的标准 `profile` JSON，支持 `bridge` / `host` / `none` / 自定义网络、端口映射、卷挂载、环境变量、内存上限、自动重启、高权限、`cmd` 与 `is_run_instantly`），并新增 `pullImageAndWait` 轮询拉取状态直至完成；
+  - 向 AI Agent 开放 `create_container`（`DANGEROUS` 风险确认），支持直观字符串数组参数（`ports`、`volumes`、`env`）与严格类型/镜像/挂载路径校验，默认在本地缺少镜像时自动拉取并等待完成后再创建启动；确认卡片预览自动对敏感环境变量及 URL 内嵌凭据（`scheme://user:pass@host`）脱敏，并同步补齐 5 种语言工具本地化标题与摘要。
+- **全面增强 `create_compose_project` 与 `control_compose_project`**：
+  - `create_compose_project` 新增 `auto_create_folder`（默认 `true`，逐级确保 `share_path` 子目录存在并准确透传权限或父共享文件夹缺失错误）与 `auto_build`（默认 `true`，创建后自动匹配新建项目 ID 并执行构建启动），同时禁止抢占托管的 `dsmgr-host-shell` 名称或 `container_name`；
+  - `control_compose_project` 补齐 `clean`（清理容器与网络，保留 YAML 与卷）和 `delete`（删除项目）操作，定级为 `DANGEROUS` 并对托管的 `dsmgr-host-shell` 项目采用 fail-closed 安全保护；
+  - 补齐 `ContainerManagerApiTest`、`ContainerRepositoryUpdateTest` 与 `DsmNewToolsTest` 回归单元测试。
+
+---
+
 ## [v1.8.4] - 2026-12-18
 
 ### 桌面端应用内更新下载与安装
