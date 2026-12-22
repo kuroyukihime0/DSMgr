@@ -46,6 +46,8 @@ import com.iky.dsmgr.core.model.SortDirection
 import com.iky.dsmgr.core.model.SshSettings
 import com.iky.dsmgr.core.model.StorageOverviewSnapshot
 import com.iky.dsmgr.core.model.SystemLogEntry
+import com.iky.dsmgr.core.model.TextFileDocument
+import com.iky.dsmgr.core.model.TextLineEnding
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.TransferTask
@@ -143,6 +145,8 @@ class DsmNewToolsTest {
         val emptiedBins = mutableListOf<String>()
         var imageBytesToReturn: ByteArray = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00)
         var readImageError: DsmError? = null
+        var textPreviewHandler: ((path: String) -> DsmResult<String>)? = null
+        var textFileHandler: ((path: String, maxBytes: Int) -> DsmResult<TextFileDocument>)? = null
         override fun invalidateDirectory(path: String?) { invalidated += path }
         override suspend fun listDirectory(path: String?, sortBy: FileSortBy, sortDirection: SortDirection) =
             listDirectoryHandler?.invoke(path) ?: DsmResult.Success(emptyList<FileEntry>())
@@ -177,17 +181,24 @@ class DsmNewToolsTest {
         override suspend fun createSharingLink(path: String, password: String?) =
             DsmResult.Success(SharedLink(id = "1", name = "n", path = path, url = "url", status = "valid", expireDate = "", hasPassword = false))
         override suspend fun deleteSharingLink(linkId: String) = DsmResult.Success(Unit)
-        override suspend fun readTextPreview(path: String) = DsmResult.Success("")
+        override suspend fun readTextPreview(path: String) = textPreviewHandler?.invoke(path) ?: DsmResult.Success("")
+        override suspend fun readTextFile(path: String, maxBytes: Int): DsmResult<TextFileDocument> =
+            textFileHandler?.invoke(path, maxBytes) ?: super.readTextFile(path, maxBytes)
     }
 
     private class FakeTransferRepo : TransferRepository {
         override val tasks: StateFlow<List<TransferTask>> = MutableStateFlow(emptyList())
         val uploads = mutableListOf<Triple<String, String, String>>()
+        val rawUploads = mutableListOf<Triple<String, String, ByteArray>>()
         override suspend fun downloadFile(remotePath: String, fileName: String) =
             TransferTask("1", fileName, remotePath, TransferDirection.DOWNLOAD, TransferStatus.COMPLETED)
         override suspend fun uploadTextFile(destFolderPath: String, fileName: String, content: String): TransferTask {
             uploads += Triple(destFolderPath, fileName, content)
             return TransferTask("2", fileName, "$destFolderPath/$fileName", TransferDirection.UPLOAD, TransferStatus.COMPLETED)
+        }
+        override suspend fun uploadFile(destFolderPath: String, fileName: String, bytes: ByteArray): TransferTask {
+            rawUploads += Triple(destFolderPath, fileName, bytes)
+            return TransferTask("3", fileName, "$destFolderPath/$fileName", TransferDirection.UPLOAD, TransferStatus.COMPLETED)
         }
         override fun clearCompleted() {}
     }
@@ -406,7 +417,7 @@ class DsmNewToolsTest {
             },
             photosRepository = FakePhotosRepo(),
         )
-        assertEquals(53, tools.size)
+        assertEquals(54, tools.size)
         val registry = DsmToolRegistry(tools)
         val procTool = registry.find("list_system_processes")!!
 
@@ -1011,7 +1022,7 @@ class DsmNewToolsTest {
         failListPackages = false
         assertEquals(1, upgradedPkgs.size)
 
-        // Verify all 53 tools have non-empty localized titles & summaries in all 5 locales
+        // Verify all 54 tools have non-empty localized titles & summaries in all 5 locales
         for (lang in listOf(AppLanguage.ZH_HANS, AppLanguage.ZH_HANT, AppLanguage.EN, AppLanguage.ES, AppLanguage.DE)) {
             for (tool in tools.values) {
                 assertTrue(AgentToolLocalizer.titleFor(tool, lang).isNotBlank(), "Blank title for ${tool.name} in $lang")
@@ -1050,9 +1061,216 @@ class DsmNewToolsTest {
         }).isError)
     }
 
+    @Test
+    fun readTextFileAndEditTextFileToolsSupportSlicingAndPartialEdits() = runTest {
+        val fileRepo = FakeFileRepo()
+        val transferRepo = FakeTransferRepo()
+        val bomCrlfDoc = TextFileDocument(
+            path = "/docker/app/config.env",
+            content = "HOST=0.0.0.0\nPORT=8080\nDEBUG=false\nWORKERS=2\nMODE=dev",
+            lineEnding = TextLineEnding.CRLF,
+            hasUtf8Bom = true,
+            originalSizeBytes = 64,
+        )
+        fileRepo.textFileHandler = { path, _ ->
+            when (path) {
+                "/docker/app/config.env" -> DsmResult.Success(bomCrlfDoc)
+                "/docker/app/empty.txt" -> DsmResult.Success(TextFileDocument(path = path, content = ""))
+                "/docker/app/minified.json" -> DsmResult.Success(TextFileDocument(path = path, content = "{\"a\":\"" + "x".repeat(15_000) + "\"}"))
+                "/docker/app/multi.env" -> DsmResult.Success(TextFileDocument(path = path, content = "A=1\nB=1\nC=1"))
+                "/docker/app/big.log" -> DsmResult.Failure(DsmError.ServerError(-1, TextFileDocument.ERROR_FILE_TOO_LARGE))
+                "/docker/app/bin.dat" -> DsmResult.Failure(DsmError.ServerError(-1, TextFileDocument.ERROR_BINARY_FILE))
+                else -> DsmResult.Failure(DsmError.ServerError(408, "No such file"))
+            }
+        }
+        fileRepo.textPreviewHandler = { DsmResult.Success("head-preview-line-1\nhead-preview-line-2") }
+
+        val builtinTools = createBuiltinDsmToolsForTest(
+            containerRepo = object : ContainerRepository {
+                override suspend fun listContainers() = DsmResult.Success(emptyList<DockerContainer>())
+                override suspend fun start(name: String) = DsmResult.Success(Unit)
+                override suspend fun stop(name: String) = DsmResult.Success(Unit)
+                override suspend fun restart(name: String) = DsmResult.Success(Unit)
+                override suspend fun forceStop(name: String) = DsmResult.Success(Unit)
+                override suspend fun deleteContainer(name: String) = DsmResult.Success(Unit)
+                override suspend fun fetchContainerDetail(name: String) = DsmResult.Success("")
+                override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<DockerLogEntry>())
+                override suspend fun listProjects() = DsmResult.Success(emptyList<DockerProject>())
+                override suspend fun getProject(id: String) = DsmResult.Success(DockerProject(id, id, "", ""))
+                override suspend fun createProject(name: String, sharePath: String, content: String) = DsmResult.Success(Unit)
+                override suspend fun updateProject(id: String, content: String) = DsmResult.Success(Unit)
+                override suspend fun startProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun stopProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun restartProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun buildProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun cleanProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun deleteProject(id: String) = DsmResult.Success(Unit)
+                override suspend fun listImages() = DsmResult.Success(emptyList<DockerImage>())
+                override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
+                override suspend fun pullImage(repository: String, tag: String) = DsmResult.Success(Unit)
+            },
+            fileRepo = fileRepo,
+            transferRepo = transferRepo,
+        ).associateBy { it.name }
+
+        val readTool = builtinTools.getValue("read_text_file")
+        val sliced = readTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("start_line", 2)
+            put("end_line", 4)
+        })
+        assertFalse(sliced.isError, sliced.content)
+        assertTrue(sliced.content.contains("Lines 2-4 of 5 | CRLF | UTF-8 BOM"))
+        assertTrue(sliced.content.contains("2: PORT=8080"))
+        assertTrue(sliced.content.contains("4: WORKERS=2"))
+        assertTrue(sliced.content.contains("start_line=5"))
+
+        // Invalid range & binary rejection & >2MB fallback
+        assertTrue(readTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("start_line", 5)
+            put("end_line", 2)
+        }).isError)
+        assertTrue(readTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("start_line", "2")
+        }).isError)
+        val binaryRes = readTool.execute(buildJsonObject { put("path", "/docker/app/bin.dat") })
+        assertTrue(binaryRes.isError)
+        assertTrue(binaryRes.content.contains("binary"))
+        val largeFallback = readTool.execute(buildJsonObject { put("path", "/docker/app/big.log") })
+        assertFalse(largeFallback.isError, largeFallback.content)
+        assertTrue(largeFallback.content.contains("head-preview-line-1"))
+        assertTrue(readTool.execute(buildJsonObject {
+            put("path", "/docker/app/big.log")
+            put("start_line", 10)
+        }).isError)
+
+        // edit_text_file multi-edit preserves CRLF and UTF-8 BOM
+        val editTool = builtinTools.getValue("edit_text_file")
+        assertEquals(AgentToolRisk.MUTATION, editTool.riskFor(buildJsonObject {}))
+        val editRes = editTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put(
+                "edits",
+                buildJsonArray {
+                    add(buildJsonObject {
+                        put("old_text", "PORT=8080")
+                        put("new_text", "PORT=9090")
+                    })
+                    add(buildJsonObject {
+                        put("old_text", "MODE=dev")
+                        put("new_text", "MODE=prod")
+                    })
+                },
+            )
+        })
+        assertFalse(editRes.isError, editRes.content)
+        assertTrue(editRes.content.contains("2 replacement(s) applied"))
+        assertTrue(editRes.content.contains("CRLF, UTF-8 BOM"))
+        assertTrue(editRes.content.contains("-PORT=8080"))
+        assertTrue(editRes.content.contains("+PORT=9090"))
+        assertEquals(1, transferRepo.rawUploads.size)
+        val (dir, name, uploadedBytes) = transferRepo.rawUploads.first()
+        assertEquals("/docker/app", dir)
+        assertEquals("config.env", name)
+        val expectedBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            "HOST=0.0.0.0\r\nPORT=9090\r\nDEBUG=false\r\nWORKERS=2\r\nMODE=prod".encodeToByteArray()
+        assertTrue(uploadedBytes.contentEquals(expectedBytes), "Uploaded bytes should preserve UTF-8 BOM and CRLF")
+        assertEquals(listOf<String?>("/docker/app"), fileRepo.invalidated)
+
+        // Shorthand old_text / new_text also works
+        val shorthandRes = editTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("old_text", "DEBUG=false")
+            put("new_text", "DEBUG=true")
+        })
+        assertFalse(shorthandRes.isError, shorthandRes.content)
+        assertEquals(2, transferRepo.rawUploads.size)
+
+        // Reject conflicting parameters, binary file, non-string values, and missing match
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("edits", buildJsonArray {
+                add(buildJsonObject { put("old_text", "PORT=8080"); put("new_text", "PORT=1") })
+            })
+            put("old_text", "PORT=8080")
+            put("new_text", "PORT=2")
+        }).isError)
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/bin.dat")
+            put("old_text", "x")
+            put("new_text", "y")
+        }).isError)
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("old_text", 123)
+            put("new_text", "y")
+        }).isError)
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("old_text", "NON_EXISTENT_LINE")
+            put("new_text", "y")
+        }).isError)
+
+        // Empty file, out-of-range start_line, and oversized single line (must NOT loop with start_line=1)
+        val emptyRead = readTool.execute(buildJsonObject { put("path", "/docker/app/empty.txt") })
+        assertFalse(emptyRead.isError)
+        assertTrue(emptyRead.content.contains("Empty file"))
+        assertTrue(readTool.execute(buildJsonObject {
+            put("path", "/docker/app/config.env")
+            put("start_line", 50)
+        }).isError)
+        val minifiedRead = readTool.execute(buildJsonObject { put("path", "/docker/app/minified.json") })
+        assertFalse(minifiedRead.isError)
+        assertTrue(minifiedRead.content.contains("exceeded character limit"))
+        assertFalse(minifiedRead.content.contains("start_line=1"))
+
+        // edit_text_file: replace_all, mixed edits + replace_all rejection, >50 edits rejection, step-2 failure does not upload
+        val replaceAllRes = editTool.execute(buildJsonObject {
+            put("path", "/docker/app/multi.env")
+            put("old_text", "=1")
+            put("new_text", "=2")
+            put("replace_all", true)
+        })
+        assertFalse(replaceAllRes.isError, replaceAllRes.content)
+        assertTrue(replaceAllRes.content.contains("3 replacement(s) applied"))
+
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/multi.env")
+            put("edits", buildJsonArray { add(buildJsonObject { put("old_text", "A=1"); put("new_text", "A=2") }) })
+            put("replace_all", true)
+        }).isError)
+
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/multi.env")
+            put("edits", buildJsonArray {
+                repeat(51) { idx ->
+                    add(buildJsonObject { put("old_text", "k$idx"); put("new_text", "v$idx") })
+                }
+            })
+        }).isError)
+
+        val uploadsBeforePartialFail = transferRepo.rawUploads.size
+        assertTrue(editTool.execute(buildJsonObject {
+            put("path", "/docker/app/multi.env")
+            put("edits", buildJsonArray {
+                add(buildJsonObject { put("old_text", "A=1"); put("new_text", "A=9") })
+                add(buildJsonObject { put("old_text", "MISSING_KEY"); put("new_text", "X=1") })
+            })
+        }).isError)
+        assertEquals(uploadsBeforePartialFail, transferRepo.rawUploads.size)
+
+        // Malformed args must not crash previewFor / summaryFor
+        val malformed = buildJsonObject { put("path", "/docker/app/config.env"); put("edits", 123) }
+        assertTrue(editTool.summaryFor(malformed).isNotBlank())
+        assertTrue(editTool.previewFor(malformed).contains("error:"))
+    }
+
     private fun createBuiltinDsmToolsForTest(
         containerRepo: ContainerRepository,
         fileRepo: FileStationRepository = FakeFileRepo(),
+        transferRepo: TransferRepository = FakeTransferRepo(),
         packageRepo: PackageRepository = object : PackageRepository {
             override suspend fun listInstalled() = DsmResult.Success(emptyList<InstalledPackage>())
             override suspend fun start(packageId: String) = DsmResult.Success(Unit)
@@ -1082,7 +1300,7 @@ class DsmNewToolsTest {
         dashboardRepository = FakeDashboardRepo(),
         containerRepository = containerRepo,
         fileStationRepository = fileRepo,
-        transferRepository = FakeTransferRepo(),
+        transferRepository = transferRepo,
         storageRepository = object : StorageRepository {
             override suspend fun loadOverview() = DsmResult.Success(StorageOverviewSnapshot())
         },

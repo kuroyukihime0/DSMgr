@@ -164,7 +164,18 @@ internal object AgentToolLocalizer {
             "list_files" -> args.str("path").ifBlank { "/" }
             "search_files" -> "${args.str("folder_path")} · ${args.str("pattern")}".trim()
             "view_nas_image" -> args.str("path")
-            "read_text_file", "delete_file" -> args.str("path")
+            "read_text_file" -> {
+                val path = args.str("path")
+                val start = args.intOrNull("start_line")
+                val end = args.intOrNull("end_line")
+                when {
+                    start != null && end != null -> "$path (L$start-$end)"
+                    start != null -> "$path (L$start+)"
+                    end != null -> "$path (L1-$end)"
+                    else -> path
+                }
+            }
+            "edit_text_file", "delete_file" -> args.str("path")
             "write_text_file" -> "${args.str("dest_folder_path").trimEnd('/')}/${args.str("filename")}"
             "create_folder" -> "${args.str("parent_path").trimEnd('/')}/${args.str("name")}"
             "rename_file" -> "${args.str("path")} → ${args.str("new_name")}"
@@ -258,6 +269,7 @@ internal object AgentToolLocalizer {
         "search_files" to "遞迴搜尋 NAS 檔案",
         "view_nas_image" to "檢視 NAS 圖片檔案",
         "read_text_file" to "讀取 NAS 文字檔",
+        "edit_text_file" to "局部編輯 NAS 文字檔",
         "write_text_file" to "寫入 NAS 文字檔",
         "create_folder" to "新增資料夾",
         "rename_file" to "重新命名檔案/資料夾",
@@ -315,6 +327,7 @@ internal object AgentToolLocalizer {
         "search_files" to "Search NAS Files",
         "view_nas_image" to "Inspect NAS Image File",
         "read_text_file" to "Read NAS Text File",
+        "edit_text_file" to "Edit NAS Text File",
         "write_text_file" to "Write NAS Text File",
         "create_folder" to "Create Folder",
         "rename_file" to "Rename File / Folder",
@@ -372,6 +385,7 @@ internal object AgentToolLocalizer {
         "search_files" to "Buscar archivos en NAS",
         "view_nas_image" to "Ver imagen en NAS",
         "read_text_file" to "Leer archivo de texto NAS",
+        "edit_text_file" to "Editar archivo de texto NAS",
         "write_text_file" to "Escribir archivo de texto NAS",
         "create_folder" to "Crear carpeta",
         "rename_file" to "Renombrar archivo / carpeta",
@@ -429,6 +443,7 @@ internal object AgentToolLocalizer {
         "search_files" to "NAS-Dateien rekursiv suchen",
         "view_nas_image" to "NAS-Bilddatei ansehen",
         "read_text_file" to "NAS-Textdatei lesen",
+        "edit_text_file" to "NAS-Textdatei teilweise bearbeiten",
         "write_text_file" to "NAS-Textdatei schreiben",
         "create_folder" to "Ordner erstellen",
         "rename_file" to "Datei / Ordner umbenennen",

@@ -17,6 +17,7 @@ import com.iky.dsmgr.core.data.PackageRepository
 import com.iky.dsmgr.core.data.PhotosRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.StorageRepository
+import com.iky.dsmgr.core.data.TextFileEditEngine
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.data.VmmRepository
 import com.iky.dsmgr.core.data.currentEpochMillis
@@ -29,6 +30,7 @@ import com.iky.dsmgr.core.model.DockerVolumeBinding
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.ImageUpdateState
+import com.iky.dsmgr.core.model.TextFileDocument
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1173,14 +1175,31 @@ private class ReadTextFileTool(
 ) : DsmTool {
     override val name = "read_text_file"
     override val displayTitle = "读取 NAS 文本文件"
-    override val description = "Read a text/config file (e.g. docker-compose.yml, nginx.conf, .env, logs) from Synology File Station."
+    override val description = "Read a UTF-8 text/config file (up to 2 MB, e.g. docker-compose.yml, nginx.conf, .env, logs) from Synology File Station. Supports optional 1-based start_line / end_line slicing and line numbers for targeted inspection before calling edit_text_file."
     override val inputSchema = jsonSchema(
         required = listOf("path"),
-        properties = mapOf("path" to stringProp("Absolute NAS file path, e.g. /docker/app/docker-compose.yml")),
+        properties = mapOf(
+            "path" to stringProp("Absolute NAS file path, e.g. /docker/app/docker-compose.yml"),
+            "start_line" to intProp("Optional 1-based starting line number (default 1)"),
+            "end_line" to intProp("Optional 1-based inclusive ending line number (default up to 400 lines from start_line)"),
+            "show_line_numbers" to boolProp("Prefix each line with its 1-based line number (default true)"),
+        ),
     )
 
     override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
-    override fun summaryFor(args: JsonObject) = "读取文件 ${args.str("path")}"
+
+    override fun summaryFor(args: JsonObject): String {
+        val path = args.str("path")
+        val start = args.intOrNull("start_line")
+        val end = args.intOrNull("end_line")
+        val range = when {
+            start != null && end != null -> " (L$start-$end)"
+            start != null -> " (L$start+)"
+            end != null -> " (L1-$end)"
+            else -> ""
+        }
+        return "读取文件 $path$range"
+    }
 
     override suspend fun execute(args: JsonObject): DsmToolResult {
         val path = args.str("path")
@@ -1188,9 +1207,108 @@ private class ReadTextFileTool(
         validateNasAbsolutePath(path, minSegments = 2)?.let {
             return DsmToolResult.error("Invalid 'path': $it")
         }
-        return when (val res = fileStationRepository.readTextPreview(path)) {
-            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
-            is DsmResult.Success -> DsmToolResult.ok(truncateOutput(res.data))
+        val normalizedPath = path.trim().trimEnd('/')
+
+        val startLine = if (args.containsKey("start_line") && args["start_line"] !is kotlinx.serialization.json.JsonNull) {
+            args.strictInt("start_line", 1).getOrElse {
+                return DsmToolResult.error(it.message ?: "Invalid 'start_line'")
+            }.also {
+                if (it < 1) return DsmToolResult.error("Parameter 'start_line' must be >= 1.")
+            }
+        } else {
+            null
+        }
+        val endLine = if (args.containsKey("end_line") && args["end_line"] !is kotlinx.serialization.json.JsonNull) {
+            args.strictInt("end_line", 1).getOrElse {
+                return DsmToolResult.error(it.message ?: "Invalid 'end_line'")
+            }.also {
+                if (it < 1) return DsmToolResult.error("Parameter 'end_line' must be >= 1.")
+            }
+        } else {
+            null
+        }
+        if (startLine != null && endLine != null && endLine < startLine) {
+            return DsmToolResult.error("Parameter 'end_line' ($endLine) must be >= 'start_line' ($startLine).")
+        }
+        val showLineNumbers = args.strictBool("show_line_numbers", true).getOrElse {
+            return DsmToolResult.error(it.message ?: "Invalid 'show_line_numbers'")
+        }
+
+        return when (val res = fileStationRepository.readTextFile(normalizedPath)) {
+            is DsmResult.Success -> {
+                val doc = res.data
+                val encoding = if (doc.hasUtf8Bom) "UTF-8 BOM" else "UTF-8"
+                if (doc.content.isEmpty()) {
+                    if (startLine != null && startLine > 1) {
+                        return DsmToolResult.error("Parameter 'start_line' ($startLine) exceeds total lines (0; file is empty).")
+                    }
+                    return DsmToolResult.ok(
+                        "File: $normalizedPath | Empty file (0 lines) | ${doc.lineEnding.label} | $encoding",
+                    )
+                }
+                val totalLines = doc.content.replace("\r\n", "\n").replace("\r", "\n").count { it == '\n' } + 1
+                if (startLine != null && startLine > totalLines) {
+                    return DsmToolResult.error(
+                        "Parameter 'start_line' ($startLine) exceeds total lines ($totalLines) in '$normalizedPath'.",
+                    )
+                }
+                val slice = TextFileEditEngine.sliceLines(
+                    content = doc.content,
+                    startLine = startLine,
+                    endLine = endLine,
+                    showLineNumbers = showLineNumbers,
+                    maxDefaultLines = 400,
+                    maxChars = 11_000,
+                )
+                val out = buildString {
+                    appendLine("File: $normalizedPath | Lines ${slice.startLine}-${slice.endLine} of ${slice.totalLines} | ${doc.lineEnding.label} | $encoding")
+                    append(slice.text)
+                    if (slice.singleLineTruncated) {
+                        appendLine()
+                        if (slice.endLine < slice.totalLines) {
+                            append("... [line ${slice.endLine} exceeded character limit and was truncated; call read_text_file with start_line=${slice.endLine + 1} for subsequent lines]")
+                        } else {
+                            append("... [line ${slice.endLine} exceeded character limit and was truncated; end of file reached]")
+                        }
+                    } else if (slice.hasMoreLines) {
+                        val nextStart = slice.endLine + 1
+                        appendLine()
+                        if (slice.truncatedByChars) {
+                            append("... [output truncated by size limit; call read_text_file with start_line=$nextStart to continue]")
+                        } else {
+                            append("... [more lines available (${slice.totalLines - slice.endLine} remaining); call read_text_file with start_line=$nextStart to continue]")
+                        }
+                    }
+                }
+                DsmToolResult.ok(out)
+            }
+            is DsmResult.Failure -> {
+                val err = res.error
+                when {
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_BINARY_FILE ->
+                        DsmToolResult.error("File '$normalizedPath' appears to be a binary file and cannot be read as UTF-8 text.")
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_UNSUPPORTED_ENCODING ->
+                        DsmToolResult.error("File '$normalizedPath' is not valid UTF-8 text.")
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_FILE_TOO_LARGE -> {
+                        if (startLine != null && startLine > 1) {
+                            DsmToolResult.error(
+                                "File '$normalizedPath' exceeds the 2 MB File Station text limit, so line slicing from line $startLine is unavailable. Use exec_host_shell (e.g. sed/head/tail) if host shell is enabled.",
+                            )
+                        } else {
+                            when (val fallback = fileStationRepository.readTextPreview(normalizedPath)) {
+                                is DsmResult.Success -> DsmToolResult.ok(
+                                    "File: $normalizedPath | Exceeds 2 MB editable limit (showing head preview only; edit_text_file is unavailable)\n" +
+                                        truncateOutput(fallback.data),
+                                )
+                                is DsmResult.Failure -> DsmToolResult.error(
+                                    "File '$normalizedPath' exceeds the 2 MB editable text limit (${fallback.error.toLocalizedMessage()}).",
+                                )
+                            }
+                        }
+                    }
+                    else -> DsmToolResult.error(err.toLocalizedMessage())
+                }
+            }
         }
     }
 }

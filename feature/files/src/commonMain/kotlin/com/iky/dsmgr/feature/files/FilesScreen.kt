@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -25,8 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,7 +57,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -74,6 +70,7 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import com.iky.dsmgr.core.model.TextFileDocument
 import com.iky.dsmgr.core.model.TransferDirection
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.ui.components.DsmgrBanner
@@ -90,7 +87,6 @@ import com.iky.dsmgr.core.ui.i18n.DsmgrStrings
 import com.iky.dsmgr.core.ui.i18n.strings
 import com.iky.dsmgr.core.ui.icons.DsmgrIcons
 import com.iky.dsmgr.core.ui.theme.LocalFloatingBarBottomPadding
-import com.iky.dsmgr.core.ui.theme.LocalGlobalRefreshTick
 import com.iky.dsmgr.core.ui.theme.dsmgrColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,11 +144,11 @@ fun FilesScreen(
     var isSearchingRecursive by remember { mutableStateOf(false) }
     var recursiveSearchSeq by remember { mutableStateOf(0) }
     var previewEntry by remember { mutableStateOf<FileEntry?>(null) }
-    var previewContent by remember { mutableStateOf<String?>(null) }
+    var previewDocument by remember { mutableStateOf<TextFileDocument?>(null) }
+    var previewLoadVersion by remember { mutableStateOf(0) }
     var previewError by remember { mutableStateOf<String?>(null) }
     var previewSaveError by remember { mutableStateOf<String?>(null) }
-    var isEditingPreview by remember { mutableStateOf(false) }
-    var editedPreviewContent by remember { mutableStateOf("") }
+    var previewSaveNotice by remember { mutableStateOf<String?>(null) }
     var isSavingPreview by remember { mutableStateOf(false) }
     var isLoadingPreview by remember { mutableStateOf(false) }
     var imagePreviewEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -221,31 +217,39 @@ fun FilesScreen(
     fun closeTextPreview() {
         previewRequestSeq++
         previewEntry = null
-        previewContent = null
+        previewDocument = null
         previewError = null
         previewSaveError = null
-        isEditingPreview = false
+        previewSaveNotice = null
         isLoadingPreview = false
     }
 
     fun openTextPreview(entry: FileEntry) {
         val seq = ++previewRequestSeq
         previewEntry = entry
-        previewContent = null
+        previewDocument = null
         previewError = null
         previewSaveError = null
-        isEditingPreview = false
-        editedPreviewContent = ""
+        previewSaveNotice = null
         isLoadingPreview = true
         scope.launch {
             try {
-                when (val res = fileStationRepository.readTextPreview(entry.path)) {
+                when (val res = fileStationRepository.readTextFile(entry.path)) {
                     is DsmResult.Success -> if (seq == previewRequestSeq && previewEntry?.path == entry.path) {
-                        previewContent = res.data
-                        editedPreviewContent = res.data
+                        previewDocument = res.data
+                        previewLoadVersion++
                     }
                     is DsmResult.Failure -> if (seq == previewRequestSeq && previewEntry?.path == entry.path) {
-                        previewError = s.filesPreviewFailed(s.errorMessage(res.error))
+                        val err = res.error
+                        previewError = when {
+                            err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_FILE_TOO_LARGE ->
+                                s.filesEditorTooLargeError
+                            err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_BINARY_FILE ->
+                                s.filesEditorBinaryError
+                            err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_UNSUPPORTED_ENCODING ->
+                                s.filesEditorEncodingError
+                            else -> s.filesPreviewFailed(s.errorMessage(err))
+                        }
                     }
                 }
             } finally {
@@ -388,7 +392,7 @@ fun FilesScreen(
         reload()
     }
 
-    backHandler(imagePreviewEntry != null || currentPath != null) {
+    backHandler(previewEntry == null && (imagePreviewEntry != null || currentPath != null)) {
         if (imagePreviewEntry != null) {
             closeImagePreview()
         } else {
@@ -1051,122 +1055,60 @@ fun FilesScreen(
     }
 
     previewEntry?.let { targetEntry ->
-        val canEdit = !isLoadingPreview && previewError == null && currentPath != null && previewContent != null &&
-            !previewContent.orEmpty().contains("...（内容过长，已截断预览）")
-        AlertDialog(
-            onDismissRequest = { if (!isSavingPreview) closeTextPreview() },
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = s.filesPreviewTitle(targetEntry.name),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!isLoadingPreview && previewError == null && !previewContent.isNullOrEmpty()) {
-                        DsmgrCopyIconButton(
-                            textToCopy = if (isEditingPreview) editedPreviewContent else previewContent.orEmpty(),
-                            contentDescription = s.commonCopy,
-                        )
-                    }
-                }
+        TextFileEditorOverlay(
+            entry = targetEntry,
+            document = previewDocument,
+            documentVersion = previewLoadVersion,
+            isLoading = isLoadingPreview,
+            loadError = previewError,
+            isSaving = isSavingPreview,
+            saveError = previewSaveError,
+            saveNotice = previewSaveNotice,
+            s = s,
+            backHandler = backHandler,
+            onClearSaveFeedback = {
+                previewSaveError = null
+                previewSaveNotice = null
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (previewSaveError != null) {
-                        DsmgrBanner(
-                            text = previewSaveError.orEmpty(),
-                            isError = true,
-                            onDismiss = { previewSaveError = null },
-                        )
+            onReload = { openTextPreview(targetEntry) },
+            onSave = { updatedDoc ->
+                val parent = parentPathOf(targetEntry.path) ?: currentPath
+                if (parent == null) {
+                    previewSaveError = s.filesUploadFailed("Invalid parent directory")
+                    return@TextFileEditorOverlay false
+                }
+                isSavingPreview = true
+                previewSaveError = null
+                previewSaveNotice = null
+                try {
+                    val encoded = updatedDoc.toEncodedBytes()
+                    if (encoded.size > TextFileDocument.DEFAULT_EDITABLE_TEXT_MAX_BYTES) {
+                        previewSaveError = s.filesEditorTooLargeError
+                        return@TextFileEditorOverlay false
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 400.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        when {
-                            isLoadingPreview -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                            previewError != null -> Text(
-                                text = previewError.orEmpty(),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            isEditingPreview -> OutlinedTextField(
-                                value = editedPreviewContent,
-                                onValueChange = {
-                                    editedPreviewContent = it
-                                    previewSaveError = null
-                                },
-                                enabled = !isSavingPreview,
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
-                            )
-                            else -> SelectionContainer {
-                                Text(
-                                    text = previewContent.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
+                    val task = transferRepository.uploadFile(parent, targetEntry.name, encoded)
+                    if (task.status == TransferStatus.COMPLETED) {
+                        previewDocument = updatedDoc.copy(originalSizeBytes = encoded.size)
+                        previewSaveNotice = s.filesTextSaved
+                        statusCopyText = null
+                        statusSharePath = null
+                        statusMessage = s.filesTextSaved
+                        recursiveResults = recursiveResults?.map { item ->
+                            if (item.path == targetEntry.path) item.copy(sizeBytes = encoded.size.toLong()) else item
                         }
+                        fileStationRepository.invalidateDirectory(parent)
+                        if (currentPath == parent) reload(parent)
+                        true
+                    } else {
+                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
+                        previewSaveError = s.filesUploadFailed(errMsg)
+                        false
                     }
+                } finally {
+                    isSavingPreview = false
                 }
             },
-            confirmButton = {
-                if (isEditingPreview) {
-                    TextButton(
-                        enabled = !isSavingPreview,
-                        onClick = {
-                            val parent = parentPathOf(targetEntry.path) ?: currentPath ?: return@TextButton
-                            scope.launch {
-                                isSavingPreview = true
-                                previewSaveError = null
-                                try {
-                                    val task = transferRepository.uploadTextFile(parent, targetEntry.name, editedPreviewContent)
-                                    if (task.status == TransferStatus.COMPLETED) {
-                                        previewContent = editedPreviewContent
-                                        isEditingPreview = false
-                                        statusCopyText = null
-                                        statusSharePath = null
-                                        statusMessage = s.filesTextSaved
-                                        fileStationRepository.invalidateDirectory(parent)
-                                        if (currentPath == parent) reload(parent)
-                                    } else {
-                                        val errMsg = task.error?.let { s.errorMessage(it) } ?: task.errorMessage.orEmpty()
-                                        previewSaveError = s.filesUploadFailed(errMsg)
-                                    }
-                                } finally {
-                                    isSavingPreview = false
-                                }
-                            }
-                        },
-                    ) {
-                        Text(if (isSavingPreview) s.commonSaving else s.commonSave)
-                    }
-                } else {
-                    TextButton(onClick = { closeTextPreview() }) { Text(s.commonClose) }
-                }
-            },
-            dismissButton = {
-                if (isEditingPreview) {
-                    TextButton(
-                        enabled = !isSavingPreview,
-                        onClick = {
-                            editedPreviewContent = previewContent.orEmpty()
-                            previewSaveError = null
-                            isEditingPreview = false
-                        },
-                    ) { Text(s.commonCancel) }
-                } else if (canEdit) {
-                    TextButton(onClick = { isEditingPreview = true }) { Text(s.commonEdit) }
-                }
-            },
+            onClose = { closeTextPreview() },
         )
     }
 
@@ -1737,7 +1679,12 @@ private fun FileEntryRow(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text(s.filesMenuPreview) },
+                            text = {
+                                Text(
+                                    if (isImagePreviewable(entry.name)) s.filesMenuPreview
+                                    else s.filesMenuEditText,
+                                )
+                            },
                             onClick = {
                                 menuExpanded = false
                                 onPreviewText()
@@ -1912,8 +1859,21 @@ private fun isValidFileName(name: String): Boolean {
 }
 
 private fun isTextPreviewable(name: String): Boolean {
-    val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in setOf("txt", "md", "yml", "yaml", "json", "log", "conf", "sh", "xml", "ini", "properties", "py", "kt", "env", "csv")
+    val lower = name.lowercase()
+    if (lower in setOf(
+            "dockerfile", "makefile", "caddyfile", "procfile", "license", "readme",
+            ".gitignore", ".dockerignore", ".env", ".bashrc", ".zshrc", ".profile",
+        ) || lower.startsWith(".env.")
+    ) {
+        return true
+    }
+    val ext = lower.substringAfterLast('.', "")
+    return ext in setOf(
+        "txt", "md", "markdown", "yml", "yaml", "json", "jsonc", "log", "conf", "cfg",
+        "sh", "bash", "zsh", "xml", "html", "htm", "css", "ini", "toml", "properties",
+        "py", "kt", "kts", "java", "js", "ts", "tsx", "jsx", "go", "rs", "c", "h", "cpp",
+        "swift", "sql", "gradle", "env", "csv", "tsv", "service", "list",
+    )
 }
 
 private fun iconForEntry(entry: FileEntry): ImageVector {
@@ -1941,9 +1901,10 @@ private fun buildBreadcrumbs(path: String?, rootLabel: String): List<Pair<String
 }
 
 private fun parentPathOf(path: String?): String? {
-    if (path.isNullOrBlank()) return null
-    val idx = path.lastIndexOf('/')
-    return if (idx <= 0) null else path.substring(0, idx)
+    val clean = path?.trim()?.trimEnd('/').orEmpty()
+    if (clean.isEmpty()) return null
+    val idx = clean.lastIndexOf('/')
+    return if (idx <= 0) null else clean.substring(0, idx)
 }
 
 private fun isExtractableArchive(fileName: String): Boolean {
