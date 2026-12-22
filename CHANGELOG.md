@@ -4,6 +4,22 @@
 
 ---
 
+## [v1.8.6] - 2026-12-22
+
+### AI 运维助手全链路工具能力全面补齐（内置 53 项工具）
+- **File Station 文件搜索、批量管理与视觉看图**：
+  - 新增 `search_files`（递归通配符/关键字搜索）、`view_nas_image`（读取 800 KB 内 JPEG/PNG/WebP/GIF 图片供视觉模型分析，并通用化多模态附件提示文案）、`copy_or_move_files`（批量复制/移动并拦截自包含目录与原地移动）、`manage_archive`（ZIP 压缩/多格式解压并防止输出压缩包落入源目录）与 `empty_recycle_bin`（清空顶层共享文件夹 `#recycle` 回收站）；同步强化 `validateNasAbsolutePath` 控制字符过滤。
+- **Docker 镜像更新检测、一键重建与悬空清理**：
+  - 新增 `check_docker_image_updates`（跨 Docker Hub、`ghcr.io`、`lscr.io`、`quay.io` 及私有仓库检测更新）与 `update_docker_image`（按与 UI 一致的归属规则无感重建受影响的运行中 Compose 项目与单容器，自动排除托管 `dsmgr-host-shell` 项目/容器并在共用镜像时禁用服务端原生升级防误重建）；
+  - 增强 `manage_docker_image`（新增 `prune` 清理 `<none>` 悬空镜像、`pull` 改用轮询等待拉取完成、统一 `repo:tag` 拆分与校验）及 `control_compose_project`（新增 `rebuild` 干净重建与 fail-closed 保护）。
+- **套件中心升级、DSM 系统通知与 Synology Photos 搜索/相册管理**：
+  - 增强 `list_packages` 展示可用更新版本，为 `control_package` 新增 `upgrade`（`DANGEROUS` + fail-closed 核验可用更新并透传升级链接）；
+  - 增强 `get_control_panel_info` 新增 `notifications` 分区查看 DSM 系统告警通知，新增 `clear_dsm_notifications`（`DANGEROUS`）清空系统通知；
+  - 新增 `search_photos`（个人/共享空间关键字搜索照片与视频）与 `manage_photo_album`（新建相册及向相册批量添加照片）；
+  - 补齐全部 53 项工具的 5 种语言标题与摘要本地化、系统提示词与全覆盖回归单元测试。
+
+---
+
 ## [v1.8.5] - 2026-12-22
 
 ### AI 运维助手 Docker 容器与 Compose 创建/生命周期能力补齐
