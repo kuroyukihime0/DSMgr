@@ -150,16 +150,31 @@ internal object AgentToolLocalizer {
             "create_compose_project" -> "${args.str("name")} (${args.str("share_path")})".trim()
             "control_compose_project" -> "${args.str("action").lowercase()} ${args.str("project_id")}".trim()
             "manage_docker_image" -> {
-                val tag = args.str("tag").ifBlank { "latest" }
-                "${args.str("action").lowercase()} ${args.str("repository")}:$tag".trim()
+                val action = args.str("action").lowercase()
+                if (action == "prune") {
+                    "prune"
+                } else {
+                    "$action ${formatImageDisplayRef(args.str("repository"), args.str("tag"))}".trim()
+                }
             }
+            "check_docker_image_updates" -> if (args.boolOrNull("include_pinned") == true) "all tags" else ""
+            "update_docker_image" -> formatImageDisplayRef(args.str("repository"), args.str("tag"))
             "exec_container_shell" -> args.str("container_name")
             "exec_host_shell" -> ""
             "list_files" -> args.str("path").ifBlank { "/" }
+            "search_files" -> "${args.str("folder_path")} · ${args.str("pattern")}".trim()
+            "view_nas_image" -> args.str("path")
             "read_text_file", "delete_file" -> args.str("path")
             "write_text_file" -> "${args.str("dest_folder_path").trimEnd('/')}/${args.str("filename")}"
             "create_folder" -> "${args.str("parent_path").trimEnd('/')}/${args.str("name")}"
             "rename_file" -> "${args.str("path")} → ${args.str("new_name")}"
+            "copy_or_move_files" -> "${args.str("action").lowercase()} (${args.strList("paths").size}) → ${args.str("dest_folder_path")}".trim()
+            "manage_archive" -> when (args.str("action").lowercase()) {
+                "compress" -> "compress → ${args.str("dest_file_path")}"
+                "extract" -> "extract ${args.str("archive_path")} → ${args.str("dest_folder_path")}"
+                else -> args.str("action")
+            }
+            "empty_recycle_bin" -> args.str("share_path")
             "list_system_processes" -> "${args.str("sort_by").ifBlank { "cpu" }} (${args.intOr("limit", 25).coerceIn(1, 100)})"
             "list_photo_albums" -> args.str("system_category").lowercase()
             "list_photo_folders" -> {
@@ -177,6 +192,12 @@ internal object AgentToolLocalizer {
                     fid != null -> "folder #$fid"
                     else -> args.str("space").ifBlank { "personal" }
                 }
+            }
+            "search_photos" -> "${args.str("keyword")} (${args.str("space").ifBlank { "personal" }})"
+            "manage_photo_album" -> when (args.str("action").lowercase()) {
+                "create" -> "create ${args.str("name")}".trim()
+                "add_items" -> "add → #${args.longOrNull("album_id") ?: "?"}"
+                else -> args.str("action")
             }
             "get_photo_detail" -> "#${args.longOrNull("photo_id") ?: "?"} (${args.str("space").ifBlank { "personal" }})"
             "view_photo" -> "#${args.longOrNull("photo_id") ?: "?"} (${args.str("space").ifBlank { "personal" }}, ${args.str("quality").ifBlank { "standard" }})"
@@ -228,24 +249,32 @@ internal object AgentToolLocalizer {
         "update_compose_project" to "更新 Compose 專案設定",
         "control_compose_project" to "控制 Compose 專案",
         "list_docker_images" to "列出 Docker 映像檔",
-        "manage_docker_image" to "拉取/刪除 Docker 映像檔",
+        "check_docker_image_updates" to "檢查 Docker 映像檔更新",
+        "update_docker_image" to "一鍵更新 Docker 映像檔並重建",
+        "manage_docker_image" to "管理 Docker 映像檔",
         "exec_container_shell" to "容器內執行 Shell 指令",
         "exec_host_shell" to "NAS 主機執行指令",
         "list_files" to "瀏覽 NAS 目錄",
+        "search_files" to "遞迴搜尋 NAS 檔案",
+        "view_nas_image" to "檢視 NAS 圖片檔案",
         "read_text_file" to "讀取 NAS 文字檔",
         "write_text_file" to "寫入 NAS 文字檔",
         "create_folder" to "新增資料夾",
         "rename_file" to "重新命名檔案/資料夾",
+        "copy_or_move_files" to "複製/移動 NAS 檔案",
+        "manage_archive" to "壓縮/解壓縮 NAS 檔案",
         "delete_file" to "刪除檔案/資料夾",
+        "empty_recycle_bin" to "清空共用資料夾資源回收筒",
         "list_sharing_links" to "列出檔案分享連結",
         "manage_sharing_link" to "管理檔案分享連結",
         "get_storage_health" to "查詢儲存空間與硬碟健康",
         "list_packages" to "列出已安裝套件",
-        "control_package" to "啟停 DSM 套件",
+        "control_package" to "控制/升級 DSM 套件",
         "get_system_logs" to "查詢系統日誌",
         "list_scheduled_tasks" to "列出排程任務",
         "control_scheduled_task" to "控制排程任務",
         "get_control_panel_info" to "查詢控制台資訊",
+        "clear_dsm_notifications" to "清空 DSM 系統通知",
         "update_ssh_settings" to "修改 SSH / Telnet 設定",
         "list_vmm_guests" to "列出 VMM 虛擬機",
         "control_vmm_guest" to "控制 VMM 虛擬機",
@@ -255,6 +284,8 @@ internal object AgentToolLocalizer {
         "list_photo_albums" to "列出相簿與分類",
         "list_photo_folders" to "列出相簿資料夾",
         "list_photos" to "列出相片與影片",
+        "search_photos" to "搜尋相簿相片/影片",
+        "manage_photo_album" to "管理相簿（新增/加入相片）",
         "get_photo_detail" to "查詢相片詳細資訊",
         "view_photo" to "檢視相片畫面",
         "delete_photo" to "刪除相片/影片",
@@ -275,24 +306,32 @@ internal object AgentToolLocalizer {
         "update_compose_project" to "Update Compose YAML",
         "control_compose_project" to "Control Compose Project",
         "list_docker_images" to "List Docker Images",
-        "manage_docker_image" to "Pull / Delete Docker Image",
+        "check_docker_image_updates" to "Check Docker Image Updates",
+        "update_docker_image" to "Update Docker Image & Rebuild",
+        "manage_docker_image" to "Manage Docker Image",
         "exec_container_shell" to "Run Container Shell Command",
         "exec_host_shell" to "Run NAS Host Command",
         "list_files" to "Browse NAS Directory",
+        "search_files" to "Search NAS Files",
+        "view_nas_image" to "Inspect NAS Image File",
         "read_text_file" to "Read NAS Text File",
         "write_text_file" to "Write NAS Text File",
         "create_folder" to "Create Folder",
         "rename_file" to "Rename File / Folder",
+        "copy_or_move_files" to "Copy / Move NAS Files",
+        "manage_archive" to "Compress / Extract Archive",
         "delete_file" to "Delete File / Folder",
+        "empty_recycle_bin" to "Empty Recycle Bin",
         "list_sharing_links" to "List Sharing Links",
         "manage_sharing_link" to "Manage Sharing Link",
         "get_storage_health" to "Inspect Storage & Disk SMART",
         "list_packages" to "List Installed Packages",
-        "control_package" to "Start / Stop DSM Package",
+        "control_package" to "Control / Upgrade DSM Package",
         "get_system_logs" to "Query DSM System Logs",
         "list_scheduled_tasks" to "List Scheduled Tasks",
         "control_scheduled_task" to "Control Scheduled Task",
         "get_control_panel_info" to "Query Control Panel Info",
+        "clear_dsm_notifications" to "Clear DSM Notifications",
         "update_ssh_settings" to "Update SSH / Telnet Settings",
         "list_vmm_guests" to "List VMM Virtual Machines",
         "control_vmm_guest" to "Control VMM Virtual Machine",
@@ -302,6 +341,8 @@ internal object AgentToolLocalizer {
         "list_photo_albums" to "List Photo Albums & Categories",
         "list_photo_folders" to "List Photo Folders",
         "list_photos" to "List Photos & Videos",
+        "search_photos" to "Search Photos & Videos",
+        "manage_photo_album" to "Manage Photo Album",
         "get_photo_detail" to "Inspect Photo Details & EXIF",
         "view_photo" to "Inspect Photo Image",
         "delete_photo" to "Delete Photo / Video",
@@ -322,24 +363,32 @@ internal object AgentToolLocalizer {
         "update_compose_project" to "Actualizar YAML de Compose",
         "control_compose_project" to "Controlar proyecto Compose",
         "list_docker_images" to "Listar imágenes Docker",
-        "manage_docker_image" to "Descargar / eliminar imagen Docker",
+        "check_docker_image_updates" to "Comprobar actualizaciones de imágenes",
+        "update_docker_image" to "Actualizar imagen Docker y reconstruir",
+        "manage_docker_image" to "Gestionar imagen Docker",
         "exec_container_shell" to "Ejecutar comando Shell en contenedor",
         "exec_host_shell" to "Ejecutar comando en el host NAS",
         "list_files" to "Explorar directorio NAS",
+        "search_files" to "Buscar archivos en NAS",
+        "view_nas_image" to "Ver imagen en NAS",
         "read_text_file" to "Leer archivo de texto NAS",
         "write_text_file" to "Escribir archivo de texto NAS",
         "create_folder" to "Crear carpeta",
         "rename_file" to "Renombrar archivo / carpeta",
+        "copy_or_move_files" to "Copiar / mover archivos NAS",
+        "manage_archive" to "Comprimir / descomprimir archivo",
         "delete_file" to "Eliminar archivo / carpeta",
+        "empty_recycle_bin" to "Vaciar papelera de reciclaje",
         "list_sharing_links" to "Listar enlaces compartidos",
         "manage_sharing_link" to "Gestionar enlace compartido",
         "get_storage_health" to "Salud de almacenamiento y discos",
         "list_packages" to "Listar paquetes instalados",
-        "control_package" to "Iniciar / detener paquete DSM",
+        "control_package" to "Controlar / actualizar paquete DSM",
         "get_system_logs" to "Consultar registros del sistema",
         "list_scheduled_tasks" to "Listar tareas programadas",
         "control_scheduled_task" to "Controlar tarea programada",
         "get_control_panel_info" to "Consultar Panel de control",
+        "clear_dsm_notifications" to "Limpiar notificaciones DSM",
         "update_ssh_settings" to "Modificar configuración SSH / Telnet",
         "list_vmm_guests" to "Listar máquinas virtuales VMM",
         "control_vmm_guest" to "Controlar máquina virtual VMM",
@@ -349,6 +398,8 @@ internal object AgentToolLocalizer {
         "list_photo_albums" to "Listar álbumes y categorías",
         "list_photo_folders" to "Listar carpetas de fotos",
         "list_photos" to "Listar fotos y vídeos",
+        "search_photos" to "Buscar fotos y vídeos",
+        "manage_photo_album" to "Gestionar álbum de fotos",
         "get_photo_detail" to "Ver detalles y EXIF de foto",
         "view_photo" to "Ver imagen de foto",
         "delete_photo" to "Eliminar foto / vídeo",
@@ -369,24 +420,32 @@ internal object AgentToolLocalizer {
         "update_compose_project" to "Compose-YAML aktualisieren",
         "control_compose_project" to "Compose-Projekt steuern",
         "list_docker_images" to "Docker-Images auflisten",
-        "manage_docker_image" to "Docker-Image laden / löschen",
+        "check_docker_image_updates" to "Docker-Image-Updates prüfen",
+        "update_docker_image" to "Docker-Image aktualisieren & neu erstellen",
+        "manage_docker_image" to "Docker-Image verwalten",
         "exec_container_shell" to "Shell-Befehl im Container ausführen",
         "exec_host_shell" to "Befehl auf dem NAS-Host ausführen",
         "list_files" to "NAS-Verzeichnis durchsuchen",
+        "search_files" to "NAS-Dateien rekursiv suchen",
+        "view_nas_image" to "NAS-Bilddatei ansehen",
         "read_text_file" to "NAS-Textdatei lesen",
         "write_text_file" to "NAS-Textdatei schreiben",
         "create_folder" to "Ordner erstellen",
         "rename_file" to "Datei / Ordner umbenennen",
+        "copy_or_move_files" to "NAS-Dateien kopieren / verschieben",
+        "manage_archive" to "Archiv komprimieren / entpacken",
         "delete_file" to "Datei / Ordner löschen",
+        "empty_recycle_bin" to "Papierkorb leeren",
         "list_sharing_links" to "Freigabelinks auflisten",
         "manage_sharing_link" to "Freigabelink verwalten",
         "get_storage_health" to "Speicher- & Festplatten-SMART prüfen",
         "list_packages" to "Installierte Pakete auflisten",
-        "control_package" to "DSM-Paket starten / stoppen",
+        "control_package" to "DSM-Paket steuern / aktualisieren",
         "get_system_logs" to "DSM-Systemprotokolle abrufen",
         "list_scheduled_tasks" to "Geplante Aufgaben auflisten",
         "control_scheduled_task" to "Geplante Aufgabe steuern",
         "get_control_panel_info" to "Systemsteuerung abfragen",
+        "clear_dsm_notifications" to "DSM-Benachrichtigungen leeren",
         "update_ssh_settings" to "SSH- / Telnet-Einstellungen ändern",
         "list_vmm_guests" to "VMM-VMs auflisten",
         "control_vmm_guest" to "VMM-VM steuern",
@@ -396,6 +455,8 @@ internal object AgentToolLocalizer {
         "list_photo_albums" to "Fotoalben & Kategorien auflisten",
         "list_photo_folders" to "Fotoordner auflisten",
         "list_photos" to "Fotos & Videos auflisten",
+        "search_photos" to "Fotos & Videos suchen",
+        "manage_photo_album" to "Fotoalbum verwalten",
         "get_photo_detail" to "Foto-Details & EXIF abrufen",
         "view_photo" to "Fotobild ansehen",
         "delete_photo" to "Foto / Video löschen",

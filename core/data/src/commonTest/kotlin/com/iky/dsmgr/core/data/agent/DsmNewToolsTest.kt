@@ -20,12 +20,16 @@ import com.iky.dsmgr.core.model.DockerContainer
 import com.iky.dsmgr.core.model.DockerImage
 import com.iky.dsmgr.core.model.DockerLogEntry
 import com.iky.dsmgr.core.model.DockerProject
+import com.iky.dsmgr.core.model.DockerUpdateProgress
 import com.iky.dsmgr.core.model.DownloadTask
 import com.iky.dsmgr.core.model.DsmError
+import com.iky.dsmgr.core.model.DsmNotification
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.DsmUserInfo
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
+import com.iky.dsmgr.core.model.ImageUpdateInfo
+import com.iky.dsmgr.core.model.ImageUpdateState
 import com.iky.dsmgr.core.model.InstalledPackage
 import com.iky.dsmgr.core.model.PhotoAlbum
 import com.iky.dsmgr.core.model.PhotoCategoryItem
@@ -109,6 +113,22 @@ class DsmNewToolsTest {
             deletedItems += item
             return DsmResult.Success(Unit)
         }
+        val createdAlbums = mutableListOf<Pair<String, List<Long>>>()
+        val addedAlbumItems = mutableListOf<Pair<Long, List<Long>>>()
+        override suspend fun searchItems(keyword: String, space: PhotoSpace, offset: Int, limit: Int) =
+            DsmResult.Success(
+                listOf(
+                    PhotoItem(id = 42L, filename = "${keyword}_pic.jpg", type = "photo", fileSizeBytes = 1024L, width = 1920, height = 1080, space = space),
+                ),
+            )
+        override suspend fun createAlbum(name: String, itemIds: List<Long>): DsmResult<PhotoAlbum> {
+            createdAlbums += name to itemIds
+            return DsmResult.Success(PhotoAlbum(id = 99L, name = name, itemCount = itemIds.size))
+        }
+        override suspend fun addItemsToAlbum(albumId: Long, itemIds: List<Long>): DsmResult<Unit> {
+            addedAlbumItems += albumId to itemIds
+            return DsmResult.Success(Unit)
+        }
     }
 
     private class FakeFileRepo(
@@ -117,12 +137,39 @@ class DsmNewToolsTest {
     ) : FileStationRepository {
         val invalidated = mutableListOf<String?>()
         val createdFolders = mutableListOf<Pair<String, String>>()
+        val copiedOrMoved = mutableListOf<Triple<List<String>, String, Boolean>>()
+        val compressed = mutableListOf<Pair<List<String>, String>>()
+        val extracted = mutableListOf<Pair<String, String>>()
+        val emptiedBins = mutableListOf<String>()
+        var imageBytesToReturn: ByteArray = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00)
+        var readImageError: DsmError? = null
         override fun invalidateDirectory(path: String?) { invalidated += path }
         override suspend fun listDirectory(path: String?, sortBy: FileSortBy, sortDirection: SortDirection) =
             listDirectoryHandler?.invoke(path) ?: DsmResult.Success(emptyList<FileEntry>())
         override suspend fun createFolder(parentPath: String, name: String): DsmResult<Unit> {
             createdFolders += parentPath to name
             return createFolderHandler?.invoke(parentPath, name) ?: DsmResult.Success(Unit)
+        }
+        override suspend fun readImageBytes(path: String, maxBytes: Int) =
+            readImageError?.let { DsmResult.Failure(it) } ?: DsmResult.Success(imageBytesToReturn)
+        override suspend fun copyOrMove(paths: List<String>, destFolderPath: String, removeSrc: Boolean): DsmResult<Unit> {
+            copiedOrMoved += Triple(paths, destFolderPath, removeSrc)
+            return DsmResult.Success(Unit)
+        }
+        override suspend fun compressToZip(paths: List<String>, destFilePath: String): DsmResult<Unit> {
+            compressed += paths to destFilePath
+            return DsmResult.Success(Unit)
+        }
+        override suspend fun extractArchive(archivePath: String, destFolderPath: String): DsmResult<Unit> {
+            extracted += archivePath to destFolderPath
+            return DsmResult.Success(Unit)
+        }
+        override suspend fun searchRecursive(folderPath: String, pattern: String, limit: Int) = DsmResult.Success(
+            listOf(FileEntry(name = ".env", path = "$folderPath/app/.env", isDirectory = false, sizeBytes = 128L)),
+        )
+        override suspend fun emptyRecycleBin(sharePath: String): DsmResult<Unit> {
+            emptiedBins += sharePath
+            return DsmResult.Success(Unit)
         }
         override suspend fun rename(path: String, newName: String) = DsmResult.Success(Unit)
         override suspend fun delete(path: String) = DsmResult.Success(Unit)
@@ -161,7 +208,7 @@ class DsmNewToolsTest {
     fun photosToolsWorkAndEnforceRisks() = runTest {
         val repo = FakePhotosRepo()
         val tools = createPhotosTools(repo).associateBy { it.name }
-        assertEquals(6, tools.size)
+        assertEquals(8, tools.size)
 
         val albumsRes = tools.getValue("list_photo_albums").execute(buildJsonObject {})
         assertFalse(albumsRes.isError)
@@ -359,7 +406,7 @@ class DsmNewToolsTest {
             },
             photosRepository = FakePhotosRepo(),
         )
-        assertEquals(43, tools.size)
+        assertEquals(53, tools.size)
         val registry = DsmToolRegistry(tools)
         val procTool = registry.find("list_system_processes")!!
 
@@ -666,9 +713,361 @@ class DsmNewToolsTest {
         assertTrue(missingShareRes.content.contains("Failed to ensure folder"))
     }
 
+    @Test
+    fun fileStationNewToolsSearchViewImageCopyMoveArchiveAndEmptyRecycleBin() = runTest {
+        val fileRepo = FakeFileRepo()
+        val tools = createFileStationExtraTools(fileRepo, FakeTransferRepo()).associateBy { it.name }
+
+        val search = tools["search_files"]!!
+        assertEquals(AgentToolRisk.READ_ONLY, search.riskFor(buildJsonObject {}))
+        val searchOk = search.execute(buildJsonObject { put("folder_path", "/docker"); put("pattern", "*.env") })
+        assertFalse(searchOk.isError, searchOk.content)
+        assertTrue(searchOk.content.contains("/docker/app/.env"))
+        assertTrue(search.execute(buildJsonObject { put("folder_path", "/docker"); put("pattern", "") }).isError)
+
+        val viewImg = tools["view_nas_image"]!!
+        val imgOk = viewImg.execute(buildJsonObject { put("path", "/docker/app/screen.png") })
+        assertFalse(imgOk.isError, imgOk.content)
+        assertEquals(1, imgOk.attachedImages.size)
+        assertEquals("image/png", imgOk.attachedImages[0].mimeType)
+        fileRepo.readImageError = DsmError.Network("IMAGE_TOO_LARGE")
+        val tooLargeRes = viewImg.execute(buildJsonObject { put("path", "/docker/app/huge.png") })
+        assertTrue(tooLargeRes.isError)
+        assertTrue(tooLargeRes.content.contains("800 KB"))
+        fileRepo.readImageError = null
+        fileRepo.imageBytesToReturn = ByteArray(0)
+        assertTrue(viewImg.execute(buildJsonObject { put("path", "/docker/app/empty.png") }).isError)
+        assertTrue(viewImg.execute(buildJsonObject { put("path", "/docker") }).isError)
+        fileRepo.imageBytesToReturn = "plain text".encodeToByteArray()
+        assertTrue(viewImg.execute(buildJsonObject { put("path", "/docker/app/readme.txt") }).isError)
+
+        val copyMove = tools["copy_or_move_files"]!!
+        assertEquals(AgentToolRisk.MUTATION, copyMove.riskFor(buildJsonObject { put("action", "copy") }))
+        assertEquals(AgentToolRisk.DANGEROUS, copyMove.riskFor(buildJsonObject { put("action", "move") }))
+        assertFalse(copyMove.execute(buildJsonObject {
+            put("action", "copy")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/a.txt")); add(JsonPrimitive("/docker/a.txt")) })
+            put("dest_folder_path", "/docker/bak")
+        }).isError)
+        assertEquals(listOf("/docker/a.txt"), fileRepo.copiedOrMoved.last().first)
+        // Refuse copying or moving folder into itself/subfolder, in-place move, or control chars
+        assertTrue(copyMove.execute(buildJsonObject {
+            put("action", "copy")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")) })
+            put("dest_folder_path", "/docker/app/sub")
+        }).isError)
+        assertTrue(copyMove.execute(buildJsonObject {
+            put("action", "move")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")) })
+            put("dest_folder_path", "/docker/app/sub")
+        }).isError)
+        assertTrue(copyMove.execute(buildJsonObject {
+            put("action", "move")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app/a.txt")) })
+            put("dest_folder_path", "/docker/app")
+        }).isError)
+        assertTrue(copyMove.execute(buildJsonObject {
+            put("action", "copy")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/a\nb.txt")) })
+            put("dest_folder_path", "/docker/bak")
+        }).isError)
+
+        val archive = tools["manage_archive"]!!
+        assertEquals(AgentToolRisk.MUTATION, archive.riskFor(buildJsonObject { put("action", "compress") }))
+        assertEquals(AgentToolRisk.DANGEROUS, archive.riskFor(buildJsonObject { put("action", "extract") }))
+        assertFalse(archive.execute(buildJsonObject {
+            put("action", "compress")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")); add(JsonPrimitive("/docker/app")) })
+            put("dest_file_path", "/docker/app.zip")
+        }).isError)
+        assertEquals(listOf("/docker/app"), fileRepo.compressed.last().first)
+        assertTrue(archive.execute(buildJsonObject {
+            put("action", "compress")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")) })
+            put("dest_file_path", "/docker/app/out.zip")
+        }).isError)
+        assertTrue(archive.execute(buildJsonObject {
+            put("action", "compress")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")) })
+            put("dest_file_path", "/docker/.zip")
+        }).isError)
+        assertTrue(archive.execute(buildJsonObject {
+            put("action", "compress")
+            put("paths", buildJsonArray { add(JsonPrimitive("/docker/app")) })
+            put("dest_file_path", "/docker/app.tar")
+        }).isError)
+        assertFalse(archive.execute(buildJsonObject {
+            put("action", "extract")
+            put("archive_path", "/docker/app.zip")
+            put("dest_folder_path", "/docker/out")
+        }).isError)
+
+        val recycle = tools["empty_recycle_bin"]!!
+        assertEquals(AgentToolRisk.DANGEROUS, recycle.riskFor(buildJsonObject { put("share_path", "/docker") }))
+        assertFalse(recycle.execute(buildJsonObject { put("share_path", "/docker/") }).isError)
+        assertEquals(listOf("/docker"), fileRepo.emptiedBins)
+        assertEquals("EMPTY RECYCLE BIN: /docker/#recycle", recycle.previewFor(buildJsonObject { put("share_path", "/docker/") }))
+        assertTrue(recycle.execute(buildJsonObject { put("share_path", "/docker/sub") }).isError)
+        assertTrue(recycle.execute(buildJsonObject { put("share_path", "/#recycle") }).isError)
+    }
+
+    @Test
+    fun dockerImageUpdateCheckPruneRebuildAndPackageNotificationAndPhotosToolsWork() = runTest {
+        var pruned = false
+        var rebuiltId: String? = null
+        var updatedImageRef: String? = null
+        var updatedImageDsmUpgradable: Boolean? = null
+        var updatedProjects = emptyList<String>()
+        var updatedContainers = emptyList<String>()
+        val pulledWithWait = mutableListOf<Pair<String, String>>()
+        var failGetProject = false
+        val fakeContainerRepo = object : ContainerRepository {
+            override suspend fun listContainers() = DsmResult.Success(
+                listOf(
+                    DockerContainer("ambra-web-1", "ghcr.io/iky002/ambra:latest", "Up", true, projectId = "p1", projectName = "ambra"),
+                    DockerContainer("solo-ambra", "ghcr.io/iky002/ambra:latest", "Up", true),
+                    DockerContainer("dsmgr-host-shell", "ghcr.io/iky002/ambra:latest", "Up", true),
+                    DockerContainer("dsmgr-host-shell-1", "ghcr.io/iky002/ambra:latest", "Up", true),
+                ),
+            )
+            override suspend fun start(name: String) = DsmResult.Success(Unit)
+            override suspend fun stop(name: String) = DsmResult.Success(Unit)
+            override suspend fun restart(name: String) = DsmResult.Success(Unit)
+            override suspend fun forceStop(name: String) = DsmResult.Success(Unit)
+            override suspend fun deleteContainer(name: String) = DsmResult.Success(Unit)
+            override suspend fun fetchContainerDetail(name: String) = DsmResult.Success("")
+            override suspend fun fetchLogs(name: String, limit: Int) = DsmResult.Success(emptyList<DockerLogEntry>())
+            override suspend fun listProjects() = DsmResult.Success(
+                listOf(
+                    DockerProject("p1", "ambra", "RUNNING", "/docker/ambra", isRunning = true, content = "services:\n  web:\n    image: ghcr.io/iky002/ambra:latest\n"),
+                    DockerProject("p-host", "dsmgr-host-shell", "RUNNING", "/docker/dsmgr-host-shell", isRunning = true, content = "services:\n  shell:\n    image: ghcr.io/iky002/ambra:latest\n    container_name: dsmgr-host-shell\n"),
+                    DockerProject("p-lazy", "lazy-proj", "STOPPED", "/docker/lazy", isRunning = false, content = ""),
+                ),
+            )
+            override suspend fun getProject(id: String): DsmResult<DockerProject> {
+                if (failGetProject) return DsmResult.Failure(DsmError.Network("timeout"))
+                val found = (listProjects() as DsmResult.Success).data.firstOrNull { it.id == id }
+                return if (found != null) DsmResult.Success(found.copy(content = found.content.ifBlank { "services: {}" }))
+                else DsmResult.Failure(DsmError.ServerError(-1, "not found"))
+            }
+            override suspend fun createProject(name: String, sharePath: String, content: String) = DsmResult.Success(Unit)
+            override suspend fun updateProject(id: String, content: String) = DsmResult.Success(Unit)
+            override suspend fun startProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun stopProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun restartProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun buildProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun cleanProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun rebuildProjectCleanly(id: String, name: String): DsmResult<Unit> {
+                rebuiltId = "$id:$name"
+                return DsmResult.Success(Unit)
+            }
+            override suspend fun deleteProject(id: String) = DsmResult.Success(Unit)
+            override suspend fun listImages() = DsmResult.Success(
+                listOf(DockerImage("sha256:1", "ghcr.io/iky002/ambra", listOf("latest"), 1000L, dsmUpgradable = true)),
+            )
+            override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
+            override suspend fun pullImage(repository: String, tag: String) =
+                DsmResult.Failure(DsmError.ServerError(-1, "manage_docker_image must call pullImageAndWait"))
+            override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> {
+                pulledWithWait += repository to tag
+                return DsmResult.Success(Unit)
+            }
+            override suspend fun pruneImages(): DsmResult<Unit> {
+                pruned = true
+                return DsmResult.Success(Unit)
+            }
+            override suspend fun checkImagesForUpdates(images: List<DockerImage>, forceRefresh: Boolean, includePinned: Boolean) =
+                mapOf(
+                    "ghcr.io/iky002/ambra:latest" to ImageUpdateInfo(
+                        imageKey = "ghcr.io/iky002/ambra:latest",
+                        repository = "ghcr.io/iky002/ambra",
+                        tag = "latest",
+                        localImageId = "sha256:1",
+                        state = ImageUpdateState.UPDATE_AVAILABLE,
+                        source = "ghcr.io",
+                    ),
+                )
+            override suspend fun updateImageAndRestart(
+                image: DockerImage,
+                tag: String,
+                affectedProjects: List<DockerProject>,
+                affectedContainers: List<DockerContainer>,
+                pruneOldImages: Boolean,
+                onProgress: (DockerUpdateProgress) -> Unit,
+                onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)?,
+            ): DsmResult<Unit> {
+                updatedImageRef = "${image.repository}:$tag"
+                updatedImageDsmUpgradable = image.dsmUpgradable
+                updatedProjects = affectedProjects.map { it.name }
+                updatedContainers = affectedContainers.map { it.name }
+                return DsmResult.Success(Unit)
+            }
+        }
+
+        val upgradedPkgs = mutableListOf<Pair<String, String?>>()
+        var failListPackages = false
+        val fakePkgRepo = object : PackageRepository {
+            override suspend fun listInstalled(): DsmResult<List<InstalledPackage>> =
+                if (failListPackages) {
+                    DsmResult.Failure(DsmError.Network("offline"))
+                } else {
+                    DsmResult.Success(
+                        listOf(
+                            InstalledPackage("ContainerManager", "Container Manager", "24.0.2", "running", true, availableUpdateVersion = "24.0.5", upgradeUrl = "https://synology/pkg.spk"),
+                            InstalledPackage("SynologyPhotos", "Synology Photos", "1.7.0", "running", true, availableUpdateVersion = null),
+                        ),
+                    )
+                }
+            override suspend fun start(packageId: String) = DsmResult.Success(Unit)
+            override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
+            override suspend fun upgrade(packageId: String, downloadUrl: String?): DsmResult<Unit> {
+                upgradedPkgs += packageId to downloadUrl
+                return DsmResult.Success(Unit)
+            }
+        }
+        var clearedNotifs = false
+        val fakeCpRepo = object : ControlPanelRepository {
+            override suspend fun listTasks() = DsmResult.Success(emptyList<ScheduledTask>())
+            override suspend fun runTask(taskId: Int) = DsmResult.Success(Unit)
+            override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean) = DsmResult.Success(Unit)
+            override suspend fun listSharedFolders() = DsmResult.Success(emptyList<SharedFolderInfo>())
+            override suspend fun listUsers() = DsmResult.Success(emptyList<DsmUserInfo>())
+            override suspend fun getSshSettings() = DsmResult.Success(SshSettings(false, 22, false))
+            override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
+            override suspend fun listNotifications() = DsmResult.Success(
+                listOf(DsmNotification("n1", "Storage", "Volume 1 degraded", 100L, "warning")),
+            )
+            override suspend fun clearNotifications(): DsmResult<Unit> {
+                clearedNotifs = true
+                return DsmResult.Success(Unit)
+            }
+        }
+        val fakePhotos = FakePhotosRepo()
+
+        val tools = createBuiltinDsmToolsForTest(
+            containerRepo = fakeContainerRepo,
+            packageRepo = fakePkgRepo,
+            controlPanelRepo = fakeCpRepo,
+            photosRepo = fakePhotos,
+        ).associateBy { it.name }
+
+        // Docker check/update/prune/rebuild
+        val checkRes = tools["check_docker_image_updates"]!!.execute(buildJsonObject {})
+        assertFalse(checkRes.isError, checkRes.content)
+        assertTrue(checkRes.content.contains("ghcr.io/iky002/ambra:latest"))
+
+        val updRes = tools["update_docker_image"]!!.execute(buildJsonObject {
+            put("repository", "ghcr.io/iky002/ambra:latest")
+            put("prune_old_images", true)
+        })
+        assertFalse(updRes.isError, updRes.content)
+        assertEquals("ghcr.io/iky002/ambra:latest", updatedImageRef)
+        assertEquals(false, updatedImageDsmUpgradable) // Disabled native upgrade_start because Host Shell uses this image
+        assertEquals(listOf("ambra"), updatedProjects) // dsmgr-host-shell Compose project excluded
+        assertEquals(listOf("solo-ambra"), updatedContainers) // Host Shell & Compose container excluded
+        assertTrue(updRes.content.contains("Host Shell"))
+
+        // Conflicting embedded tag vs explicit tag rejected
+        assertTrue(tools["update_docker_image"]!!.execute(buildJsonObject {
+            put("repository", "ghcr.io/iky002/ambra:v1")
+            put("tag", "v2")
+        }).isError)
+        // getProject YAML failure aborts fail-closed
+        failGetProject = true
+        assertTrue(tools["update_docker_image"]!!.execute(buildJsonObject {
+            put("repository", "ghcr.io/iky002/ambra")
+        }).isError)
+        failGetProject = false
+
+        // manage_docker_image pull uses pullImageAndWait, splits repo:tag, rejects invalid ref, and supports prune
+        val imgTool = tools["manage_docker_image"]!!
+        assertFalse(imgTool.execute(buildJsonObject { put("action", "pull"); put("repository", "nginx:1.27") }).isError)
+        assertEquals(listOf("nginx" to "1.27"), pulledWithWait)
+        assertTrue(imgTool.execute(buildJsonObject { put("action", "pull"); put("repository", "nginx:") }).isError)
+        assertEquals(AgentToolRisk.DANGEROUS, imgTool.riskFor(buildJsonObject { put("action", "prune") }))
+        assertFalse(imgTool.execute(buildJsonObject { put("action", "prune") }).isError)
+        assertTrue(pruned)
+
+        // control_compose_project rebuild + Host Shell & unknown fail-closed protection
+        val composeCtrl = tools["control_compose_project"]!!
+        assertEquals(AgentToolRisk.DANGEROUS, composeCtrl.riskFor(buildJsonObject { put("project_id", "p1"); put("action", "rebuild") }))
+        assertFalse(composeCtrl.execute(buildJsonObject { put("project_id", "p1"); put("action", "rebuild") }).isError)
+        assertEquals("p1:ambra", rebuiltId)
+        assertTrue(composeCtrl.execute(buildJsonObject { put("project_id", "p-host"); put("action", "rebuild") }).isError)
+        assertTrue(composeCtrl.execute(buildJsonObject { put("project_id", "unknown-id"); put("action", "rebuild") }).isError)
+
+        // Package list + upgrade fail-closed checks & Control Panel notifications
+        val pkgsOut = tools["list_packages"]!!.execute(buildJsonObject {})
+        assertTrue(pkgsOut.content.contains("update=v24.0.5"))
+        val pkgCtrl = tools["control_package"]!!
+        assertEquals(AgentToolRisk.DANGEROUS, pkgCtrl.riskFor(buildJsonObject { put("package_id", "ContainerManager"); put("action", "upgrade") }))
+        assertFalse(pkgCtrl.execute(buildJsonObject { put("package_id", "ContainerManager"); put("action", "upgrade") }).isError)
+        assertEquals(listOf<Pair<String, String?>>("ContainerManager" to "https://synology/pkg.spk"), upgradedPkgs)
+        // Package without update or missing package rejected; listInstalled failure fails closed
+        assertTrue(pkgCtrl.execute(buildJsonObject { put("package_id", "SynologyPhotos"); put("action", "upgrade") }).isError)
+        assertTrue(pkgCtrl.execute(buildJsonObject { put("package_id", "NonExistent"); put("action", "upgrade") }).isError)
+        failListPackages = true
+        assertTrue(pkgCtrl.execute(buildJsonObject { put("package_id", "ContainerManager"); put("action", "upgrade") }).isError)
+        failListPackages = false
+        assertEquals(1, upgradedPkgs.size)
+
+        // Verify all 53 tools have non-empty localized titles & summaries in all 5 locales
+        for (lang in listOf(AppLanguage.ZH_HANS, AppLanguage.ZH_HANT, AppLanguage.EN, AppLanguage.ES, AppLanguage.DE)) {
+            for (tool in tools.values) {
+                assertTrue(AgentToolLocalizer.titleFor(tool, lang).isNotBlank(), "Blank title for ${tool.name} in $lang")
+                assertTrue(AgentToolLocalizer.summaryFor(tool, buildJsonObject {}, lang).isNotBlank(), "Blank summary for ${tool.name} in $lang")
+            }
+        }
+
+        val notifOut = tools["get_control_panel_info"]!!.execute(buildJsonObject { put("section", "notifications") })
+        assertTrue(notifOut.content.contains("Volume 1 degraded"))
+        assertEquals(AgentToolRisk.DANGEROUS, tools["clear_dsm_notifications"]!!.riskFor(buildJsonObject {}))
+        assertFalse(tools["clear_dsm_notifications"]!!.execute(buildJsonObject {}).isError)
+        assertTrue(clearedNotifs)
+
+        // Photos search & album management
+        val photoSearch = tools["search_photos"]!!.execute(buildJsonObject { put("keyword", "cat"); put("space", "shared") })
+        assertFalse(photoSearch.isError, photoSearch.content)
+        assertTrue(photoSearch.content.contains("cat_pic.jpg"))
+
+        val albumTool = tools["manage_photo_album"]!!
+        assertFalse(albumTool.execute(buildJsonObject {
+            put("action", "create")
+            put("name", "Cats")
+            put("photo_ids", buildJsonArray { add(JsonPrimitive(42)); add(JsonPrimitive(42)) })
+        }).isError)
+        assertEquals(listOf("Cats" to listOf(42L)), fakePhotos.createdAlbums)
+        assertFalse(albumTool.execute(buildJsonObject {
+            put("action", "add_items")
+            put("album_id", 99)
+            put("photo_ids", buildJsonArray { add(JsonPrimitive(10)); add(JsonPrimitive(11)) })
+        }).isError)
+        assertEquals(listOf(99L to listOf(10L, 11L)), fakePhotos.addedAlbumItems)
+        assertTrue(albumTool.execute(buildJsonObject {
+            put("action", "add_items")
+            put("album_id", 99)
+            put("photo_ids", buildJsonArray { add(JsonPrimitive(-1)) })
+        }).isError)
+    }
+
     private fun createBuiltinDsmToolsForTest(
         containerRepo: ContainerRepository,
         fileRepo: FileStationRepository = FakeFileRepo(),
+        packageRepo: PackageRepository = object : PackageRepository {
+            override suspend fun listInstalled() = DsmResult.Success(emptyList<InstalledPackage>())
+            override suspend fun start(packageId: String) = DsmResult.Success(Unit)
+            override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
+        },
+        controlPanelRepo: ControlPanelRepository = object : ControlPanelRepository {
+            override suspend fun listTasks() = DsmResult.Success(emptyList<ScheduledTask>())
+            override suspend fun runTask(taskId: Int) = DsmResult.Success(Unit)
+            override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean) = DsmResult.Success(Unit)
+            override suspend fun listSharedFolders() = DsmResult.Success(emptyList<SharedFolderInfo>())
+            override suspend fun listUsers() = DsmResult.Success(emptyList<DsmUserInfo>())
+            override suspend fun getSshSettings() = DsmResult.Success(SshSettings(false, 22, false))
+            override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
+        },
+        photosRepo: PhotosRepository = FakePhotosRepo(),
     ): List<DsmTool> = createBuiltinDsmTools(
         authRepository = DefaultAuthRepository(
             NasProfileStore(
@@ -687,23 +1086,11 @@ class DsmNewToolsTest {
         storageRepository = object : StorageRepository {
             override suspend fun loadOverview() = DsmResult.Success(StorageOverviewSnapshot())
         },
-        packageRepository = object : PackageRepository {
-            override suspend fun listInstalled() = DsmResult.Success(emptyList<InstalledPackage>())
-            override suspend fun start(packageId: String) = DsmResult.Success(Unit)
-            override suspend fun stop(packageId: String) = DsmResult.Success(Unit)
-        },
+        packageRepository = packageRepo,
         logCenterRepository = object : LogCenterRepository {
             override suspend fun listLogs(limit: Int) = DsmResult.Success(emptyList<SystemLogEntry>())
         },
-        controlPanelRepository = object : ControlPanelRepository {
-            override suspend fun listTasks() = DsmResult.Success(emptyList<ScheduledTask>())
-            override suspend fun runTask(taskId: Int) = DsmResult.Success(Unit)
-            override suspend fun setTaskEnabled(taskId: Int, enabled: Boolean) = DsmResult.Success(Unit)
-            override suspend fun listSharedFolders() = DsmResult.Success(emptyList<SharedFolderInfo>())
-            override suspend fun listUsers() = DsmResult.Success(emptyList<DsmUserInfo>())
-            override suspend fun getSshSettings() = DsmResult.Success(SshSettings(false, 22, false))
-            override suspend fun setSshSettings(enabled: Boolean, port: Int, enableTelnet: Boolean) = DsmResult.Success(Unit)
-        },
+        controlPanelRepository = controlPanelRepo,
         vmmRepository = object : VmmRepository {
             override suspend fun listGuests() = DsmResult.Success(emptyList<VmmGuest>())
             override suspend fun powerOn(guestId: String) = DsmResult.Success(Unit)
@@ -717,6 +1104,6 @@ class DsmNewToolsTest {
             override suspend fun resume(taskId: String) = DsmResult.Success(Unit)
             override suspend fun delete(taskId: String) = DsmResult.Success(Unit)
         },
-        photosRepository = FakePhotosRepo(),
+        photosRepository = photosRepo,
     )
 }

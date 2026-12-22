@@ -145,6 +145,17 @@ internal fun stringArrayProp(description: String): JsonObject = buildJsonObject 
     )
 }
 
+internal fun intArrayProp(description: String): JsonObject = buildJsonObject {
+    put("type", "array")
+    put("description", description)
+    put(
+        "items",
+        buildJsonObject {
+            put("type", "integer")
+        },
+    )
+}
+
 internal fun JsonObject.str(key: String): String =
     (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
@@ -228,6 +239,73 @@ internal fun JsonObject.strictBool(key: String, default: Boolean): Result<Boolea
     return Result.success(value)
 }
 
+internal fun JsonObject.strictLongList(key: String): Result<List<Long>> {
+    val raw = this[key] ?: return Result.success(emptyList())
+    if (raw is JsonNull) return Result.success(emptyList())
+    val arr = raw as? JsonArray
+        ?: return Result.failure(IllegalArgumentException("Parameter '$key' must be an array of integers."))
+    val out = ArrayList<Long>(arr.size)
+    for ((idx, item) in arr.withIndex()) {
+        val prim = item as? JsonPrimitive
+        if (prim == null || prim.isString) {
+            return Result.failure(IllegalArgumentException("Parameter '$key[$idx]' must be an integer."))
+        }
+        val parsed = prim.longOrNull ?: prim.doubleOrNull?.takeIf {
+            it.isFinite() && it % 1.0 == 0.0 && it >= Long.MIN_VALUE.toDouble() && it < 9223372036854775808.0
+        }?.toLong()
+        if (parsed == null) {
+            return Result.failure(IllegalArgumentException("Parameter '$key[$idx]' must be a valid integer."))
+        }
+        out += parsed
+    }
+    return Result.success(out)
+}
+
+internal fun detectAttachedImageMimeType(bytes: ByteArray): String? {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) {
+        return "image/jpeg"
+    }
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) {
+        return "image/png"
+    }
+    if (bytes.size >= 12 &&
+        bytes[0] == 0x52.toByte() &&
+        bytes[1] == 0x49.toByte() &&
+        bytes[2] == 0x46.toByte() &&
+        bytes[3] == 0x46.toByte() &&
+        bytes[8] == 0x57.toByte() &&
+        bytes[9] == 0x45.toByte() &&
+        bytes[10] == 0x42.toByte() &&
+        bytes[11] == 0x50.toByte()
+    ) {
+        return "image/webp"
+    }
+    if (bytes.size >= 6 &&
+        bytes[0] == 0x47.toByte() &&
+        bytes[1] == 0x49.toByte() &&
+        bytes[2] == 0x46.toByte() &&
+        bytes[3] == 0x38.toByte() &&
+        (bytes[4] == 0x37.toByte() || bytes[4] == 0x39.toByte()) &&
+        bytes[5] == 0x61.toByte()
+    ) {
+        return "image/gif"
+    }
+    return null
+}
+
 internal fun truncateOutput(text: String, maxChars: Int = 600_000): String {
     if (text.length <= maxChars) return text
     return text.take(maxChars) + "\n... [output hard-capped at $maxChars chars, total ${text.length} chars]"
@@ -245,7 +323,7 @@ internal fun validateNasAbsolutePath(rawPath: String, minSegments: Int = 1): Str
     if (trimmed.isEmpty() || !trimmed.startsWith("/")) {
         return "Path must be an absolute path starting with '/'."
     }
-    if (trimmed.contains('\u0000') || trimmed.contains('\\') || trimmed.contains("//")) {
+    if (trimmed.contains('\\') || trimmed.contains("//") || trimmed.any { it.code < 0x20 || it == '\u007F' }) {
         return "Path contains illegal characters or consecutive slashes: '$rawPath'."
     }
     val normalized = trimmed.trimEnd('/')

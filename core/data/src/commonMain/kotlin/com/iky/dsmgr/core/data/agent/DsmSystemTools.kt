@@ -26,6 +26,7 @@ internal fun createSystemOpsTools(
     ListScheduledTasksTool(controlPanelRepository),
     ControlScheduledTaskTool(controlPanelRepository),
     GetControlPanelInfoTool(controlPanelRepository),
+    ClearDsmNotificationsTool(controlPanelRepository),
     UpdateSshSettingsTool(controlPanelRepository),
     ListVmmGuestsTool(vmmRepository),
     ControlVmmGuestTool(vmmRepository),
@@ -92,7 +93,7 @@ private class ListPackagesTool(
 ) : DsmTool {
     override val name = "list_packages"
     override val displayTitle = "列出已安装套件"
-    override val description = "List installed Synology DSM packages with package ID, display name, version, and running status."
+    override val description = "List installed Synology DSM packages with package ID, display name, version, running status, and available update version."
     override val inputSchema = jsonSchema()
 
     override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
@@ -110,7 +111,8 @@ private class ListPackagesTool(
                         appendLine("Installed packages: ${res.data.size} ($running running)")
                         res.data.forEach { pkg ->
                             val state = if (pkg.isRunning) "RUNNING" else pkg.status.uppercase()
-                            appendLine("- id=${pkg.id} | ${pkg.name} | v${pkg.version} | $state")
+                            val updatePart = pkg.availableUpdateVersion?.takeIf { it.isNotBlank() }?.let { " | update=v$it" }.orEmpty()
+                            appendLine("- id=${pkg.id} | ${pkg.name} | v${pkg.version} | $state$updatePart")
                         }
                     }
                     DsmToolResult.ok(truncateOutput(text.trim()))
@@ -123,21 +125,31 @@ private class ControlPackageTool(
     private val packageRepository: PackageRepository,
 ) : DsmTool {
     override val name = "control_package"
-    override val displayTitle = "启停 DSM 套件"
-    override val description = "Start or stop an installed Synology DSM package by package ID."
+    override val displayTitle = "控制/升级 DSM 套件"
+    override val description = "Start, stop, or upgrade an installed Synology DSM package by package ID."
     override val inputSchema = jsonSchema(
         required = listOf("package_id", "action"),
         properties = mapOf(
             "package_id" to stringProp("Package ID from list_packages, e.g. ContainerManager, SynologyPhotos"),
-            "action" to stringProp("Lifecycle action", enumValues = listOf("start", "stop")),
+            "action" to stringProp("Lifecycle action", enumValues = listOf("start", "stop", "upgrade")),
         ),
     )
 
-    override fun riskFor(args: JsonObject) = AgentToolRisk.MUTATION
+    override fun riskFor(args: JsonObject): AgentToolRisk =
+        if (args.str("action").lowercase() == "upgrade") AgentToolRisk.DANGEROUS else AgentToolRisk.MUTATION
+
     override fun summaryFor(args: JsonObject): String {
-        val verb = if (args.str("action").lowercase() == "start") "启动" else "停止"
+        val verb = when (args.str("action").lowercase()) {
+            "start" -> "启动"
+            "stop" -> "停止"
+            "upgrade" -> "升级"
+            else -> args.str("action")
+        }
         return "${verb}套件 ${args.str("package_id")}"
     }
+
+    override fun previewFor(args: JsonObject): String =
+        "package_id: ${args.str("package_id")}\naction: ${args.str("action").lowercase()}"
 
     override suspend fun execute(args: JsonObject): DsmToolResult {
         val pkgId = args.str("package_id")
@@ -146,7 +158,21 @@ private class ControlPackageTool(
         val res = when (action) {
             "start" -> packageRepository.start(pkgId)
             "stop" -> packageRepository.stop(pkgId)
-            else -> return DsmToolResult.error("Unsupported action '$action'. Use 'start' or 'stop'.")
+            "upgrade" -> {
+                val installed = when (val listRes = packageRepository.listInstalled()) {
+                    is DsmResult.Success -> listRes.data
+                    is DsmResult.Failure -> return DsmToolResult.error(
+                        "Failed to verify package '$pkgId' before upgrade: ${listRes.error.toLocalizedMessage()}",
+                    )
+                }
+                val matched = installed.firstOrNull { it.id == pkgId }
+                    ?: return DsmToolResult.error("Package '$pkgId' not found in installed packages.")
+                if (matched.availableUpdateVersion.isNullOrBlank()) {
+                    return DsmToolResult.error("Package '$pkgId' (v${matched.version}) has no available update.")
+                }
+                packageRepository.upgrade(pkgId, matched.upgradeUrl)
+            }
+            else -> return DsmToolResult.error("Unsupported action '$action'. Use 'start', 'stop', or 'upgrade'.")
         }
         return when (res) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
@@ -283,12 +309,12 @@ private class GetControlPanelInfoTool(
 ) : DsmTool {
     override val name = "get_control_panel_info"
     override val displayTitle = "查询控制面板信息"
-    override val description = "Query DSM Control Panel information: shared folders (volume path, recycle bin, encryption), DSM users, and SSH/Telnet settings."
+    override val description = "Query DSM Control Panel information: shared folders (volume path, recycle bin, encryption), DSM users, SSH/Telnet settings, and recent DSM system notifications/alerts."
     override val inputSchema = jsonSchema(
         properties = mapOf(
             "section" to stringProp(
                 "Which section to fetch (default: all)",
-                enumValues = listOf("all", "shared_folders", "users", "ssh"),
+                enumValues = listOf("all", "shared_folders", "users", "ssh", "notifications"),
             ),
         ),
     )
@@ -298,13 +324,14 @@ private class GetControlPanelInfoTool(
         "shared_folders" -> "查询共享文件夹列表"
         "users" -> "查询 DSM 用户列表"
         "ssh" -> "查询 SSH / Telnet 配置"
-        else -> "查询共享文件夹、用户与 SSH 配置"
+        "notifications" -> "查询 DSM 系统告警通知"
+        else -> "查询共享文件夹、用户、SSH 与系统通知"
     }
 
     override suspend fun execute(args: JsonObject): DsmToolResult {
         val section = args.str("section").lowercase().ifBlank { "all" }
-        if (section !in setOf("all", "shared_folders", "users", "ssh")) {
-            return DsmToolResult.error("Unsupported section '$section'. Use 'all', 'shared_folders', 'users', or 'ssh'.")
+        if (section !in setOf("all", "shared_folders", "users", "ssh", "notifications")) {
+            return DsmToolResult.error("Unsupported section '$section'. Use 'all', 'shared_folders', 'users', 'ssh', or 'notifications'.")
         }
         val text = buildString {
             if (section == "all" || section == "shared_folders") {
@@ -345,10 +372,46 @@ private class GetControlPanelInfoTool(
                     }
                     is DsmResult.Failure -> appendLine("SSH Settings error: ${res.error.toLocalizedMessage()}")
                 }
+                appendLine()
+            }
+            if (section == "all" || section == "notifications") {
+                when (val res = controlPanelRepository.listNotifications()) {
+                    is DsmResult.Success -> {
+                        appendLine("DSM Notifications (${res.data.size}):")
+                        if (res.data.isEmpty()) {
+                            appendLine("- No unread system notifications.")
+                        } else {
+                            res.data.take(50).forEach { n ->
+                                val title = n.title.takeIf { it.isNotBlank() }?.let { "$it: " }.orEmpty()
+                                appendLine("- [${n.level.uppercase()}] $title${n.message}".trim())
+                            }
+                        }
+                    }
+                    is DsmResult.Failure -> appendLine("DSM Notifications error: ${res.error.toLocalizedMessage()}")
+                }
             }
         }
         return DsmToolResult.ok(truncateOutput(text.trim()))
     }
+}
+
+private class ClearDsmNotificationsTool(
+    private val controlPanelRepository: ControlPanelRepository,
+) : DsmTool {
+    override val name = "clear_dsm_notifications"
+    override val displayTitle = "清空 DSM 系统通知"
+    override val description = "Clear all DSM Control Panel / desktop system notifications (requires confirmation)."
+    override val inputSchema = jsonSchema()
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+    override fun summaryFor(args: JsonObject) = "清空所有 DSM 系统通知"
+    override fun previewFor(args: JsonObject) = "CLEAR ALL DSM SYSTEM NOTIFICATIONS"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult =
+        when (val res = controlPanelRepository.clearNotifications()) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> DsmToolResult.ok("Cleared all DSM system notifications.")
+        }
 }
 
 private class UpdateSshSettingsTool(

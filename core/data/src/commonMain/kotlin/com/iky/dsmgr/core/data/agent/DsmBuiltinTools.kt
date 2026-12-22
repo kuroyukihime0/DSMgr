@@ -24,13 +24,17 @@ import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.CreateContainerRequest
 import com.iky.dsmgr.core.model.DockerEnvVariable
 import com.iky.dsmgr.core.model.DockerPortBinding
+import com.iky.dsmgr.core.model.DockerProject
 import com.iky.dsmgr.core.model.DockerVolumeBinding
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.ImageUpdateState
 import com.iky.dsmgr.core.model.toLocalizedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -73,6 +77,8 @@ fun createBuiltinDsmTools(
     add(UpdateComposeProjectTool(containerRepository))
     add(ControlComposeProjectTool(containerRepository))
     add(ListDockerImagesTool(containerRepository))
+    add(CheckDockerImageUpdatesTool(containerRepository))
+    add(UpdateDockerImageTool(containerRepository))
     add(ManageDockerImageTool(containerRepository))
     add(ExecContainerShellTool(containerRepository))
     if (hostShellManager != null && preferencesRepository != null) {
@@ -803,18 +809,18 @@ private class ControlComposeProjectTool(
 ) : DsmTool {
     override val name = "control_compose_project"
     override val displayTitle = "操作 Compose 项目"
-    override val description = "Start, stop, restart, build, clean (remove containers/networks while keeping YAML & volumes), or delete an existing Docker Compose project by project ID."
+    override val description = "Start, stop, restart, build, rebuild (clean containers/networks then build cleanly, keeping YAML & volumes), clean, or delete an existing Docker Compose project by project ID."
     override val inputSchema = jsonSchema(
         required = listOf("project_id", "action"),
         properties = mapOf(
             "project_id" to stringProp("Project ID from list_compose_projects"),
-            "action" to stringProp("Action to execute", listOf("start", "stop", "restart", "build", "clean", "delete")),
+            "action" to stringProp("Action to execute", listOf("start", "stop", "restart", "build", "rebuild", "clean", "delete")),
         ),
     )
 
     override fun riskFor(args: JsonObject): AgentToolRisk =
         when (args.str("action").lowercase()) {
-            "clean", "delete" -> AgentToolRisk.DANGEROUS
+            "rebuild", "clean", "delete" -> AgentToolRisk.DANGEROUS
             else -> AgentToolRisk.MUTATION
         }
 
@@ -825,9 +831,10 @@ private class ControlComposeProjectTool(
         val id = args.str("project_id")
         val action = args.str("action").lowercase()
         if (id.isEmpty()) return DsmToolResult.error("Missing required parameter: project_id")
-        if (action == "clean" || action == "delete") {
+        var resolvedName = id
+        if (action == "rebuild" || action == "clean" || action == "delete") {
             if (isReservedHostShellName(id)) {
-                return DsmToolResult.error("Refused: managed Host Shell Compose project must be removed from Host Shell settings.")
+                return DsmToolResult.error("Refused: managed Host Shell Compose project must be managed from Host Shell settings.")
             }
             val resolvedProject = when (val getRes = containerRepository.getProject(id)) {
                 is DsmResult.Success -> getRes.data
@@ -839,14 +846,16 @@ private class ControlComposeProjectTool(
                 "Refused: unable to verify target Compose project '$id' before '$action' (fail-closed safety check). Call list_compose_projects to confirm the project ID.",
             )
             if (isReservedHostShellName(resolvedProject.name)) {
-                return DsmToolResult.error("Refused: managed Host Shell Compose project must be removed from Host Shell settings.")
+                return DsmToolResult.error("Refused: managed Host Shell Compose project must be managed from Host Shell settings.")
             }
+            resolvedName = resolvedProject.name.ifBlank { id }
         }
         val res = when (action) {
             "start" -> containerRepository.startProject(id)
             "stop" -> containerRepository.stopProject(id)
             "restart" -> containerRepository.restartProject(id)
             "build" -> containerRepository.buildProject(id)
+            "rebuild" -> containerRepository.rebuildProjectCleanly(id, resolvedName)
             "clean" -> containerRepository.cleanProject(id)
             "delete" -> containerRepository.deleteProject(id)
             else -> return DsmToolResult.error("Unsupported action: $action")
@@ -1288,44 +1297,308 @@ private class ListDockerImagesTool(
         }
 }
 
+private class CheckDockerImageUpdatesTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "check_docker_image_updates"
+    override val displayTitle = "检测 Docker 镜像更新"
+    override val description = "Check local Docker images for upstream updates across Docker Hub, ghcr.io, lscr.io, quay.io, and custom OCI registries (floating tags by default)."
+    override val inputSchema = jsonSchema(
+        properties = mapOf(
+            "force_refresh" to boolProp("Bypass update check cache and query registries directly (default: true)"),
+            "include_pinned" to boolProp("Also check pinned semantic version tags instead of only floating tags like latest/stable (default: false)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.READ_ONLY
+    override fun summaryFor(args: JsonObject) = "检测所有本地 Docker 镜像是否有远端更新"
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val forceRefresh = args.strictBool("force_refresh", true)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'force_refresh'") }
+        val includePinned = args.strictBool("include_pinned", false)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'include_pinned'") }
+
+        val images = when (val res = containerRepository.listImages()) {
+            is DsmResult.Failure -> return DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> res.data
+        }
+        if (images.isEmpty()) {
+            return DsmToolResult.ok("No local Docker images found.")
+        }
+        val updates = containerRepository.checkImagesForUpdates(
+            images = images,
+            forceRefresh = forceRefresh,
+            includePinned = includePinned,
+        )
+        val available = updates.values.filter { it.state == ImageUpdateState.UPDATE_AVAILABLE }
+        val upToDate = updates.values.count { it.state == ImageUpdateState.UP_TO_DATE }
+        val skipped = updates.values.count { it.state == ImageUpdateState.SKIPPED_PINNED }
+        val failed = updates.values.filter { it.state == ImageUpdateState.CHECK_FAILED }
+
+        val text = buildString {
+            appendLine("Checked ${updates.size} image tag(s): ${available.size} update(s) available, $upToDate up-to-date, $skipped pinned skipped, ${failed.size} failed.")
+            if (available.isNotEmpty()) {
+                appendLine("\nUpdates available:")
+                available.forEach { info ->
+                    val src = info.source.ifBlank { "registry" }
+                    appendLine("- ${info.repository}:${info.tag} (source=$src)")
+                }
+            }
+            if (failed.isNotEmpty()) {
+                appendLine("\nCheck failures:")
+                failed.take(20).forEach { info ->
+                    appendLine("- ${info.repository}:${info.tag}: ${info.errorMessage.ifBlank { "unknown error" }}")
+                }
+            }
+        }
+        return DsmToolResult.ok(truncateOutput(text.trim()))
+    }
+}
+
+internal fun resolveImageRepoAndTag(rawRepo: String, rawTag: String): Result<Pair<String, String>> {
+    val repoInput = rawRepo.trim()
+    val tagInput = rawTag.trim()
+    if (repoInput.isEmpty()) {
+        return Result.failure(IllegalArgumentException("Parameter 'repository' is required."))
+    }
+    if (repoInput.contains('@') || tagInput.contains('@')) {
+        return Result.failure(IllegalArgumentException("Digest-pinned references ('@sha256:...') are not supported for repository/tag operations."))
+    }
+    val lastColon = repoInput.lastIndexOf(':')
+    val lastSlash = repoInput.lastIndexOf('/')
+    val (cleanRepo, embeddedTag) = if (lastColon > lastSlash) {
+        repoInput.substring(0, lastColon) to repoInput.substring(lastColon + 1)
+    } else {
+        repoInput to ""
+    }
+    if (lastColon > lastSlash && embeddedTag.isEmpty()) {
+        return Result.failure(IllegalArgumentException("Invalid Docker image repository '$rawRepo': empty tag after ':'."))
+    }
+    if (embeddedTag.isNotEmpty() && tagInput.isNotEmpty() && embeddedTag != tagInput) {
+        return Result.failure(
+            IllegalArgumentException("Conflicting tags: repository '$rawRepo' includes tag '$embeddedTag' while parameter 'tag' is '$tagInput'."),
+        )
+    }
+    val effectiveTag = tagInput.ifBlank { embeddedTag.ifBlank { "latest" } }
+    if (effectiveTag.contains(':') || effectiveTag.contains('/') || effectiveTag.any { it.isWhitespace() || it.code < 0x20 || it == '\u007F' }) {
+        return Result.failure(IllegalArgumentException("Invalid Docker image tag '$effectiveTag'."))
+    }
+    val combined = "$cleanRepo:$effectiveTag"
+    ContainerManagerApi.validateDockerImageRef(combined)?.let { err ->
+        return Result.failure(IllegalArgumentException(err))
+    }
+    return Result.success(cleanRepo to effectiveTag)
+}
+
+internal fun formatImageDisplayRef(rawRepo: String, rawTag: String): String =
+    resolveImageRepoAndTag(rawRepo, rawTag)
+        .map { (r, t) -> "$r:$t" }
+        .getOrElse {
+            val repo = rawRepo.trim()
+            val tag = rawTag.trim()
+            if (tag.isNotBlank()) "$repo:$tag" else repo
+        }
+
+private class UpdateDockerImageTool(
+    private val containerRepository: ContainerRepository,
+) : DsmTool {
+    override val name = "update_docker_image"
+    override val displayTitle = "一键更新 Docker 镜像并重建"
+    override val description = "Pull the latest digest for a local Docker image and seamlessly recreate affected running Compose projects and standalone containers (preserving volumes, ports, env, and networks; skips managed Host Shell)."
+    override val inputSchema = jsonSchema(
+        required = listOf("repository"),
+        properties = mapOf(
+            "repository" to stringProp("Image repository name (with optional :tag), e.g. ghcr.io/iky002/ambra or nginx"),
+            "tag" to stringProp("Image tag (default: latest; optional if embedded in repository)"),
+            "prune_old_images" to boolProp("Prune unused dangling <none> images after updating (default: false)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.DANGEROUS
+
+    override fun summaryFor(args: JsonObject): String =
+        "更新镜像 ${formatImageDisplayRef(args.str("repository"), args.str("tag"))} 并重建受影响容器/项目"
+
+    override fun previewFor(args: JsonObject): String {
+        val ref = formatImageDisplayRef(args.str("repository"), args.str("tag"))
+        val prune = args.boolOrNull("prune_old_images") == true
+        return "image: $ref\nprune_old_images: $prune\n(将拉取新镜像并重建受影响的运行中 Compose 项目与普通单容器，自动跳过托管 Host Shell)"
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val (repository, tag) = resolveImageRepoAndTag(args.str("repository"), args.str("tag"))
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid image reference") }
+        val pruneOld = args.strictBool("prune_old_images", false)
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid 'prune_old_images'") }
+        val targetRef = "$repository:$tag"
+
+        val images = when (val res = containerRepository.listImages()) {
+            is DsmResult.Failure -> return DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> res.data
+        }
+        val matchedPair = images.firstNotNullOfOrNull { img ->
+            val matchedTag = img.tags.firstOrNull { t ->
+                DockerImageRefUtils.sameImageRef("${img.repository}:$t", targetRef)
+            }
+            if (matchedTag != null) img to matchedTag else null
+        } ?: return DsmToolResult.error("Local Docker image '$targetRef' not found. Call list_docker_images to verify.")
+        val (targetImage, matchedTag) = matchedPair
+
+        val allContainers = when (val res = containerRepository.listContainers()) {
+            is DsmResult.Failure -> return DsmToolResult.error("Failed to list containers before update: ${res.error.toLocalizedMessage()}")
+            is DsmResult.Success -> res.data
+        }
+        val allProjects = when (val res = containerRepository.listProjects()) {
+            is DsmResult.Failure -> return DsmToolResult.error("Failed to list Compose projects before update: ${res.error.toLocalizedMessage()}")
+            is DsmResult.Success -> res.data
+        }
+
+        val projectYamlResults = coroutineScope {
+            allProjects.map { project ->
+                async {
+                    if (project.content.isNotBlank()) {
+                        project to DsmResult.Success(project.content)
+                    } else {
+                        project to when (val detail = containerRepository.getProject(project.id)) {
+                            is DsmResult.Success -> DsmResult.Success(detail.data.content)
+                            is DsmResult.Failure -> detail
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        val projectYamls = mutableListOf<Pair<DockerProject, String>>()
+        for ((project, yamlRes) in projectYamlResults) {
+            when (yamlRes) {
+                is DsmResult.Success -> projectYamls += project to yamlRes.data
+                is DsmResult.Failure -> return DsmToolResult.error(
+                    "Aborted update safely: unable to inspect Compose project '${project.name}' YAML (${yamlRes.error.toLocalizedMessage()}).",
+                )
+            }
+        }
+
+        val effectiveRef = "${targetImage.repository}:$matchedTag"
+        val matchingContainers = allContainers.filter { DockerImageRefUtils.sameImageRef(it.image, effectiveRef) }
+        val affectedProjects = mutableListOf<DockerProject>()
+        val allComposeContainerNames = mutableSetOf<String>()
+        val allComposeProjectServices = mutableListOf<Pair<String, String>>()
+        var skippedHostShell = matchingContainers.any { isReservedHostShellName(it.name) }
+
+        for ((project, yaml) in projectYamls) {
+            val explicitNames = DockerImageRefUtils.extractComposeContainerNames(yaml)
+            val serviceNames = DockerImageRefUtils.extractComposeServiceNames(yaml)
+            allComposeContainerNames.addAll(explicitNames)
+            serviceNames.forEach { svc -> allComposeProjectServices.add(project.name to svc) }
+
+            val matchedByContainer = matchingContainers.any { c ->
+                val cLower = c.name.lowercase()
+                (c.projectId.isNotBlank() && c.projectId == project.id) ||
+                    (c.projectName.isNotBlank() && c.projectName.equals(project.name, ignoreCase = true)) ||
+                    cLower in explicitNames ||
+                    serviceNames.any { svc ->
+                        DockerImageRefUtils.matchesComposeDefaultName(c.name, project.name, svc)
+                    }
+            }
+            val matchedByYaml = DockerImageRefUtils.extractComposeImages(yaml)
+                .any { DockerImageRefUtils.sameImageRef(it, effectiveRef) }
+            if (matchedByContainer || matchedByYaml) {
+                if (isReservedHostShellName(project.name) || explicitNames.any(::isReservedHostShellName)) {
+                    skippedHostShell = true
+                } else {
+                    affectedProjects += project
+                }
+            }
+        }
+
+        val runningAffectedProjects = affectedProjects.filter { it.isRunning }
+        val standaloneContainers = matchingContainers.filterNot { c ->
+            val cLower = c.name.lowercase()
+            isReservedHostShellName(c.name) ||
+                c.projectId.isNotBlank() ||
+                c.projectName.isNotBlank() ||
+                cLower in allComposeContainerNames ||
+                allComposeProjectServices.any { (projName, svc) ->
+                    DockerImageRefUtils.matchesComposeDefaultName(c.name, projName, svc)
+                }
+        }
+
+        // If the target image is also used by managed Host Shell, disable DSM native upgrade_start
+        // so DSM server-side upgrade cannot implicitly recreate the Host Shell container/project.
+        val effectiveImage = if (skippedHostShell) targetImage.copy(dsmUpgradable = false) else targetImage
+
+        return when (
+            val res = containerRepository.updateImageAndRestart(
+                image = effectiveImage,
+                tag = matchedTag,
+                affectedProjects = runningAffectedProjects,
+                affectedContainers = standaloneContainers,
+                pruneOldImages = pruneOld,
+            )
+        ) {
+            is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+            is DsmResult.Success -> {
+                val projNames = runningAffectedProjects.joinToString(", ") { it.name }.ifBlank { "none" }
+                val containerNames = standaloneContainers.joinToString(", ") { it.name }.ifBlank { "none" }
+                val hostShellNote = if (skippedHostShell) " Managed Host Shell was skipped safely." else ""
+                DsmToolResult.ok(
+                    "Updated Docker image '$effectiveRef' successfully. Rebuilt Compose projects: [$projNames]; recreated standalone containers: [$containerNames]; pruned old images: $pruneOld.$hostShellNote",
+                )
+            }
+        }
+    }
+}
+
 private class ManageDockerImageTool(
     private val containerRepository: ContainerRepository,
 ) : DsmTool {
     override val name = "manage_docker_image"
-    override val displayTitle = "拉取/删除 Docker 镜像"
-    override val description = "Pull a Docker image from registry or delete a local Docker image by repository and tag."
+    override val displayTitle = "管理 Docker 镜像"
+    override val description = "Pull a Docker image (waits until pull completes), delete a local Docker image by repository/tag, or prune unused dangling (<none>) images."
     override val inputSchema = jsonSchema(
-        required = listOf("action", "repository"),
+        required = listOf("action"),
         properties = mapOf(
-            "action" to stringProp("Action to perform", enumValues = listOf("pull", "delete")),
-            "repository" to stringProp("Image repository name, e.g. nginx, postgres, linuxserver/plex"),
-            "tag" to stringProp("Image tag (default: latest)"),
+            "action" to stringProp("Action to perform", enumValues = listOf("pull", "delete", "prune")),
+            "repository" to stringProp("Image repository name (with optional :tag; required for pull/delete), e.g. nginx, postgres, linuxserver/plex"),
+            "tag" to stringProp("Image tag (default: latest, used for pull/delete; optional if embedded in repository)"),
         ),
     )
 
     override fun riskFor(args: JsonObject): AgentToolRisk =
-        if (args.str("action").lowercase() == "delete") AgentToolRisk.DANGEROUS else AgentToolRisk.MUTATION
+        when (args.str("action").lowercase()) {
+            "delete", "prune" -> AgentToolRisk.DANGEROUS
+            else -> AgentToolRisk.MUTATION
+        }
 
-    override fun summaryFor(args: JsonObject): String {
-        val verb = if (args.str("action").lowercase() == "delete") "删除镜像" else "拉取镜像"
-        val tag = args.str("tag").ifBlank { "latest" }
-        return "$verb ${args.str("repository")}:$tag"
+    override fun summaryFor(args: JsonObject): String = when (args.str("action").lowercase()) {
+        "prune" -> "清理未使用的悬空 Docker 镜像"
+        "delete" -> "删除镜像 ${formatImageDisplayRef(args.str("repository"), args.str("tag"))}"
+        else -> "拉取镜像 ${formatImageDisplayRef(args.str("repository"), args.str("tag"))}"
     }
 
     override fun previewFor(args: JsonObject): String {
-        val tag = args.str("tag").ifBlank { "latest" }
-        return "action: ${args.str("action").lowercase()}\nimage: ${args.str("repository")}:$tag"
+        val action = args.str("action").lowercase()
+        if (action == "prune") return "action: prune\n(清理未使用的 <none> 悬空镜像)"
+        return "action: $action\nimage: ${formatImageDisplayRef(args.str("repository"), args.str("tag"))}"
     }
 
     override suspend fun execute(args: JsonObject): DsmToolResult {
         val action = args.str("action").lowercase()
-        val repository = args.str("repository")
-        val tag = args.str("tag").ifBlank { "latest" }
-        if (repository.isBlank()) return DsmToolResult.error("Parameter 'repository' is required.")
+        if (action == "prune") {
+            return when (val res = containerRepository.pruneImages()) {
+                is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
+                is DsmResult.Success -> DsmToolResult.ok("Pruned unused dangling Docker images successfully.")
+            }
+        }
+        if (action != "pull" && action != "delete") {
+            return DsmToolResult.error("Unsupported action '$action'. Use 'pull', 'delete', or 'prune'.")
+        }
+        val (repository, tag) = resolveImageRepoAndTag(args.str("repository"), args.str("tag"))
+            .getOrElse { return DsmToolResult.error(it.message ?: "Invalid image reference") }
         val res = when (action) {
-            "pull" -> containerRepository.pullImage(repository, tag)
+            "pull" -> containerRepository.pullImageAndWait(repository, tag)
             "delete" -> containerRepository.deleteImage(repository, tag)
-            else -> return DsmToolResult.error("Unsupported action '$action'. Use 'pull' or 'delete'.")
+            else -> return DsmToolResult.error("Unsupported action '$action'.")
         }
         return when (res) {
             is DsmResult.Failure -> DsmToolResult.error(res.error.toLocalizedMessage())
