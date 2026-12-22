@@ -4,6 +4,20 @@
 
 ---
 
+## [v1.8.7] - 2026-12-22
+
+### 客户端全屏文本编辑器与 AI 精准局部编辑能力
+- **File Station 全屏文本编辑器（支持最高 2 MB UTF-8 文本文件）**：
+  - 替换原弹窗预览为全屏文本编辑器，内置 1:1 对齐行号栏（支持大字体自适应与关闭/开启自动换行切换）、YAML / JSON / INI & `.env` / Shell / 代码 / Markdown & XML 轻量语法高亮、折叠式查找与局部替换栏（支持大小写切换 `Aa`、匹配高亮与上/下一个自动滚动定位、`Enter / Shift+Enter` 快捷跳转、单处替换推进与全部替换）；
+  - 全链路无损保存：下载与写回均严格保留原文件 `LF / CRLF` 换行符与 `UTF-8 BOM`，并在打开前自动拦截超过 2 MB、二进制（含 NUL 字节）及非 UTF-8 文件防止写坏原文件；
+  - 交互与快捷键完善：支持未保存修改 `*` 脏标记、退出二次确认弹窗（保存并退出 / 放弃更改）、`Cmd/Ctrl + S` 保存 / `Cmd/Ctrl + F` 查找 / `Esc` 关闭、移动端返回键拦截保护，以及扩展常见配置文件（`Dockerfile`、`Makefile`、`.env*`、`.gitignore`、`toml`、`sql` 等）单击直达编辑，同时对图片与文本文件区分「预览」与「编辑文本」菜单项。
+- **AI 运维助手升级 `read_text_file` 并新增 `edit_text_file`（内置 54 项工具）**：
+  - `read_text_file` 升级支持 2 MB 完整读取与可选 1-based `start_line` / `end_line` 按行切片、行号前缀及编码/换行符元信息，防越界与防超长单行死循环，超过 2 MB 的纯文本自动回退头段预览（二进制文件直接拦截防乱码）；
+  - 新增 `edit_text_file`（`MUTATION` 风险确认），支持批量 `edits: [{old_text, new_text, replace_all?}]` 与单处快捷参数 `old_text` / `new_text`，严格唯一匹配校验（非唯一需提供上下文或显式 `replace_all=true`），保留原文件换行符与 BOM 写回并返回精简 Unified Diff（防大行距 32 位整数溢出）；
+  - 补齐 5 种语言编辑器与工具本地化文案、系统提示词以及 `FileStationApiTest` / `TextFileEditEngineTest` / `DsmNewToolsTest` 全量回归单元测试。
+
+---
+
 ## [v1.8.6] - 2026-12-22
 
 ### AI 运维助手全链路工具能力全面补齐（内置 53 项工具）
