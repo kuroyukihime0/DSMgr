@@ -162,9 +162,25 @@ interface DsmgrStrings {
     val filesMenuInspect: String
     val filesMenuDownload: String
     val filesMenuPreview: String
+    val filesMenuEditText: String
     val filesMenuShare: String
     val filesMenuRename: String
     val filesMenuDelete: String
+    val filesEditorSearchHint: String
+    val filesEditorReplaceHint: String
+    val filesEditorReplaceOne: String
+    val filesEditorReplaceAll: String
+    val filesEditorReplacedCount: (Int) -> String
+    val filesEditorWrapOn: String
+    val filesEditorWrapOff: String
+    val filesEditorUnsavedTitle: String
+    val filesEditorUnsavedMessage: String
+    val filesEditorDiscard: String
+    val filesEditorSaveAndExit: String
+    val filesEditorBinaryError: String
+    val filesEditorTooLargeError: String
+    val filesEditorEncodingError: String
+    val filesEditorLinesCount: (Int) -> String
 
     // Docker
     val dockerTitle: String

@@ -5,6 +5,8 @@ import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
 import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.SharedLink
+import com.iky.dsmgr.core.model.TextFileDocument
+import com.iky.dsmgr.core.model.TextLineEnding
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -429,6 +431,77 @@ class FileStationApiTest {
                 expectedFileBytes = ByteArray(0),
             )
         }
+    }
+
+    @Test
+    fun readTextFilePreservesLineEndingBomAndRejectsUnsafeInputs() = runTest {
+        val bomCrlfBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            "line1=a\r\nline2=b\r\n".encodeToByteArray()
+        val bomOnlyBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        val binaryBytes = byteArrayOf(0x7F, 0x45, 0x4C, 0x46, 0x00, 0x02, 0x01)
+        val largeBinaryBytes = ByteArray(2048) { if (it == 100) 0 else 0x41 }
+        val invalidUtf8Bytes = byteArrayOf(0xC3.toByte(), 0x28.toByte(), 0xFF.toByte())
+        val exactLimitBytes = "a".repeat(1024).encodeToByteArray()
+        val largeBytes = "a".repeat(2048).encodeToByteArray()
+
+        val engine = MockEngine { request ->
+            val path = request.url.parameters["path"].orEmpty()
+            val payload = when (path) {
+                "/docker/bom.env" -> bomCrlfBytes
+                "/docker/bom-empty.txt" -> bomOnlyBytes
+                "/docker/empty.txt" -> ByteArray(0)
+                "/docker/app.bin" -> binaryBytes
+                "/docker/big.bin" -> largeBinaryBytes
+                "/docker/gbk.txt" -> invalidUtf8Bytes
+                "/docker/exact.txt" -> exactLimitBytes
+                "/docker/large.log" -> largeBytes
+                else -> "hello\nworld".encodeToByteArray()
+            }
+            respond(
+                content = payload,
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/octet-stream"),
+            )
+        }
+        val api = FileStationApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        val bomDoc = assertIs<DsmResult.Success<TextFileDocument>>(api.readTextFile("/docker/bom.env")).data
+        assertEquals("line1=a\nline2=b\n", bomDoc.content)
+        assertEquals(TextLineEnding.CRLF, bomDoc.lineEnding)
+        assertTrue(bomDoc.hasUtf8Bom)
+        assertEquals(bomCrlfBytes.size, bomDoc.originalSizeBytes)
+        assertContentEquals(bomCrlfBytes, bomDoc.toEncodedBytes())
+
+        val emptyDoc = assertIs<DsmResult.Success<TextFileDocument>>(api.readTextFile("/docker/empty.txt")).data
+        assertEquals("", emptyDoc.content)
+        assertFalse(emptyDoc.hasUtf8Bom)
+        assertContentEquals(ByteArray(0), emptyDoc.toEncodedBytes())
+
+        val bomEmptyDoc = assertIs<DsmResult.Success<TextFileDocument>>(api.readTextFile("/docker/bom-empty.txt")).data
+        assertEquals("", bomEmptyDoc.content)
+        assertTrue(bomEmptyDoc.hasUtf8Bom)
+        assertContentEquals(bomOnlyBytes, bomEmptyDoc.toEncodedBytes())
+
+        val exactDoc = assertIs<DsmResult.Success<TextFileDocument>>(api.readTextFile("/docker/exact.txt", maxBytes = 1024)).data
+        assertEquals(1024, exactDoc.content.length)
+
+        val lfDoc = assertIs<DsmResult.Success<TextFileDocument>>(api.readTextFile("/docker/plain.txt")).data
+        assertEquals("hello\nworld", lfDoc.content)
+        assertEquals(TextLineEnding.LF, lfDoc.lineEnding)
+        assertFalse(lfDoc.hasUtf8Bom)
+        assertContentEquals("hello\nworld".encodeToByteArray(), lfDoc.toEncodedBytes())
+
+        val binErr = assertIs<DsmResult.Failure>(api.readTextFile("/docker/app.bin")).error
+        assertEquals(TextFileDocument.ERROR_BINARY_FILE, assertIs<DsmError.ServerError>(binErr).rawMessage)
+
+        val bigBinErr = assertIs<DsmResult.Failure>(api.readTextFile("/docker/big.bin", maxBytes = 1024)).error
+        assertEquals(TextFileDocument.ERROR_BINARY_FILE, assertIs<DsmError.ServerError>(bigBinErr).rawMessage)
+
+        val encErr = assertIs<DsmResult.Failure>(api.readTextFile("/docker/gbk.txt")).error
+        assertEquals(TextFileDocument.ERROR_UNSUPPORTED_ENCODING, assertIs<DsmError.ServerError>(encErr).rawMessage)
+
+        val sizeErr = assertIs<DsmResult.Failure>(api.readTextFile("/docker/large.log", maxBytes = 1024)).error
+        assertEquals(TextFileDocument.ERROR_FILE_TOO_LARGE, assertIs<DsmError.ServerError>(sizeErr).rawMessage)
     }
 }
 

@@ -6,6 +6,8 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import com.iky.dsmgr.core.model.TextFileDocument
+import com.iky.dsmgr.core.model.TextLineEnding
 import com.iky.dsmgr.core.network.DsmJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -342,6 +344,9 @@ class FileStationApi(
                 is DsmResult.Failure -> result
                 is DsmResult.Success -> {
                     val (bytes, truncatedByBytes) = result.data
+                    if (containsBinaryNul(bytes, maxProbeBytes = 8192)) {
+                        return@safeCall DsmResult.Failure(DsmError.ServerError(-1, ERROR_BINARY_FILE))
+                    }
                     val text = bytes.decodeToString()
                     val trimmed = if (truncatedByBytes || text.length > maxChars) {
                         text.take(maxChars) + "\n\n...（内容过长，已截断预览）"
@@ -349,6 +354,41 @@ class FileStationApi(
                         text
                     }
                     DsmResult.Success(trimmed)
+                }
+            }
+        }
+    }
+
+    suspend fun readTextFile(
+        path: String,
+        maxBytes: Int = DEFAULT_EDITABLE_TEXT_MAX_BYTES,
+    ): DsmResult<TextFileDocument> {
+        val endpoint = client.registry.resolve(CoreApiSpecs.FileStationDownload)
+            ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.FileStationDownload.apiName))
+
+        val safeLimit = maxBytes.coerceIn(1024, DEFAULT_EDITABLE_TEXT_MAX_BYTES)
+        return safeCall(CoreApiSpecs.FileStationDownload.apiName) {
+            when (
+                val result = client.downloadAuthenticatedPrefix(
+                    endpoint = endpoint,
+                    method = "download",
+                    extraParams = mapOf(
+                        "path" to path,
+                        "mode" to "download",
+                    ),
+                    maxBytes = safeLimit,
+                )
+            ) {
+                is DsmResult.Failure -> result
+                is DsmResult.Success -> {
+                    val (bytes, truncatedByBytes) = result.data
+                    if (containsBinaryNul(bytes, maxProbeBytes = if (truncatedByBytes) 8192 else bytes.size)) {
+                        return@safeCall DsmResult.Failure(DsmError.ServerError(-1, ERROR_BINARY_FILE))
+                    }
+                    if (truncatedByBytes) {
+                        return@safeCall DsmResult.Failure(DsmError.ServerError(-1, ERROR_FILE_TOO_LARGE))
+                    }
+                    decodeEditableTextDocument(path, bytes)
                 }
             }
         }
@@ -654,6 +694,60 @@ class FileStationApi(
     } catch (t: Throwable) {
         if (t is CancellationException) throw t
         DsmResult.Failure(DsmError.Network(t.message ?: "FileStation request failed: $apiName", t))
+    }
+
+    companion object {
+        const val DEFAULT_EDITABLE_TEXT_MAX_BYTES: Int = TextFileDocument.DEFAULT_EDITABLE_TEXT_MAX_BYTES
+        const val ERROR_FILE_TOO_LARGE: String = TextFileDocument.ERROR_FILE_TOO_LARGE
+        const val ERROR_BINARY_FILE: String = TextFileDocument.ERROR_BINARY_FILE
+        const val ERROR_UNSUPPORTED_ENCODING: String = TextFileDocument.ERROR_UNSUPPORTED_ENCODING
+
+        internal fun containsBinaryNul(bytes: ByteArray, maxProbeBytes: Int = bytes.size): Boolean {
+            val probeLen = minOf(bytes.size, maxProbeBytes)
+            for (i in 0 until probeLen) {
+                if (bytes[i] == 0.toByte()) return true
+            }
+            return false
+        }
+
+        internal fun decodeEditableTextDocument(path: String, bytes: ByteArray): DsmResult<TextFileDocument> {
+            if (containsBinaryNul(bytes, bytes.size)) {
+                return DsmResult.Failure(DsmError.ServerError(-1, ERROR_BINARY_FILE))
+            }
+            val hasBom = bytes.size >= 3 &&
+                bytes[0] == 0xEF.toByte() &&
+                bytes[1] == 0xBB.toByte() &&
+                bytes[2] == 0xBF.toByte()
+            val startIndex = if (hasBom) 3 else 0
+            val rawText = try {
+                bytes.decodeToString(
+                    startIndex = startIndex,
+                    endIndex = bytes.size,
+                    throwOnInvalidSequence = true,
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                return DsmResult.Failure(DsmError.ServerError(-1, ERROR_UNSUPPORTED_ENCODING))
+            }
+            var crlfCount = 0
+            var lfOnlyCount = 0
+            for (i in rawText.indices) {
+                if (rawText[i] == '\n') {
+                    if (i > 0 && rawText[i - 1] == '\r') crlfCount++ else lfOnlyCount++
+                }
+            }
+            val lineEnding = if (crlfCount > 0 && crlfCount >= lfOnlyCount) TextLineEnding.CRLF else TextLineEnding.LF
+            val normalizedContent = rawText.replace("\r\n", "\n").replace("\r", "\n")
+            return DsmResult.Success(
+                TextFileDocument(
+                    path = path,
+                    content = normalizedContent,
+                    lineEnding = lineEnding,
+                    hasUtf8Bom = hasBom,
+                    originalSizeBytes = bytes.size,
+                ),
+            )
+        }
     }
 }
 

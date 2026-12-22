@@ -7,6 +7,7 @@ import com.iky.dsmgr.core.model.FileEntry
 import com.iky.dsmgr.core.model.FileSortBy
 import com.iky.dsmgr.core.model.SharedLink
 import com.iky.dsmgr.core.model.SortDirection
+import com.iky.dsmgr.core.model.TextFileDocument
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -33,6 +34,11 @@ interface FileStationRepository {
     suspend fun createSharingLink(path: String, password: String? = null): DsmResult<SharedLink>
     suspend fun deleteSharingLink(linkId: String): DsmResult<Unit>
     suspend fun readTextPreview(path: String): DsmResult<String>
+    suspend fun readTextFile(
+        path: String,
+        maxBytes: Int = TextFileDocument.DEFAULT_EDITABLE_TEXT_MAX_BYTES,
+    ): DsmResult<TextFileDocument> =
+        DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Download"))
     suspend fun readImageBytes(path: String, maxBytes: Int = 15 * 1024 * 1024): DsmResult<ByteArray> =
         DsmResult.Failure(DsmError.ApiUnsupported("SYNO.FileStation.Download"))
     suspend fun copyOrMove(paths: List<String>, destFolderPath: String, removeSrc: Boolean): DsmResult<Unit> =
@@ -188,6 +194,9 @@ class DefaultFileStationRepository(
 
     override suspend fun readTextPreview(path: String): DsmResult<String> =
         authRepository.withActiveClient { FileStationApi(it).readTextPreview(path) }
+
+    override suspend fun readTextFile(path: String, maxBytes: Int): DsmResult<TextFileDocument> =
+        authRepository.withActiveClient { FileStationApi(it).readTextFile(path, maxBytes) }
 
     override suspend fun readImageBytes(path: String, maxBytes: Int): DsmResult<ByteArray> =
         authRepository.withActiveClient { FileStationApi(it).readImageBytes(path, maxBytes) }

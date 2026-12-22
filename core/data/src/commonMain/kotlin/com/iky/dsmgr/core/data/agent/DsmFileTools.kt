@@ -1,15 +1,21 @@
 package com.iky.dsmgr.core.data.agent
 
 import com.iky.dsmgr.core.data.FileStationRepository
+import com.iky.dsmgr.core.data.TextEditOperation
+import com.iky.dsmgr.core.data.TextFileEditEngine
 import com.iky.dsmgr.core.data.TransferRepository
 import com.iky.dsmgr.core.model.AgentToolRisk
 import com.iky.dsmgr.core.model.DsmError
 import com.iky.dsmgr.core.model.DsmResult
+import com.iky.dsmgr.core.model.TextFileDocument
 import com.iky.dsmgr.core.model.TransferStatus
 import com.iky.dsmgr.core.model.toLocalizedMessage
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -19,6 +25,7 @@ internal fun createFileStationExtraTools(
 ): List<DsmTool> = listOf(
     SearchFilesTool(fileStationRepository),
     ViewNasImageTool(fileStationRepository),
+    EditTextFileTool(fileStationRepository, transferRepository),
     WriteTextFileTool(fileStationRepository, transferRepository),
     CreateFolderTool(fileStationRepository),
     RenameFileTool(fileStationRepository),
@@ -40,6 +47,217 @@ private fun validateNasEntryName(
     if (name.any { it.code < 0x20 || it == '\u007F' }) return "Name cannot contain control characters."
     if (forbidQuotes && name.contains('"')) return "Filename cannot contain double quotes ('\"')."
     return null
+}
+
+private class EditTextFileTool(
+    private val fileStationRepository: FileStationRepository,
+    private val transferRepository: TransferRepository,
+) : DsmTool {
+    override val name = "edit_text_file"
+    override val displayTitle = "局部编辑 NAS 文本文件"
+    override val description = "Apply exact partial search-and-replace edits to an existing UTF-8 text/config file (up to 2 MB) in Synology File Station without rewriting the entire file. Preserves original line endings (LF/CRLF) and UTF-8 BOM. Always call read_text_file first so old_text matches verbatim. Prefer this over write_text_file when modifying existing files."
+    override val inputSchema = jsonSchema(
+        required = listOf("path"),
+        properties = mapOf(
+            "path" to stringProp("Absolute NAS file path to edit, e.g. /docker/app/docker-compose.yml"),
+            "edits" to buildJsonObject {
+                put("type", "array")
+                put("description", "Ordered list of exact search-and-replace operations applied sequentially (1 to 50 items). Use this or the single-edit shorthand (old_text + new_text).")
+                put(
+                    "items",
+                    jsonSchema(
+                        required = listOf("old_text", "new_text"),
+                        properties = mapOf(
+                            "old_text" to stringProp("Exact verbatim text to find (preserve indentation and newlines; must match uniquely unless replace_all=true)"),
+                            "new_text" to stringProp("Replacement text (may be empty string to delete old_text)"),
+                            "replace_all" to boolProp("Replace all occurrences instead of requiring a unique match (default false)"),
+                        ),
+                    ),
+                )
+            },
+            "old_text" to stringProp("Single-edit shorthand: exact verbatim text to find (used only when 'edits' is omitted)"),
+            "new_text" to stringProp("Single-edit shorthand: replacement text (used only when 'edits' is omitted)"),
+            "replace_all" to boolProp("Single-edit shorthand: replace all occurrences (default false)"),
+        ),
+    )
+
+    override fun riskFor(args: JsonObject) = AgentToolRisk.MUTATION
+
+    override fun summaryFor(args: JsonObject): String {
+        val path = args.str("path")
+        val count = parseEditOperations(args).getOrNull()?.size
+        return if (count != null && count > 0) {
+            "局部编辑文件：$path（$count 处修改）"
+        } else {
+            "局部编辑文件：$path"
+        }
+    }
+
+    override fun previewFor(args: JsonObject): String {
+        val path = args.str("path")
+        val ops = parseEditOperations(args).getOrElse { err ->
+            return "target: $path\nerror: ${err.message}"
+        }
+        return buildString {
+            appendLine("target: $path (${ops.size} edit(s))")
+            ops.take(6).forEachIndexed { idx, op ->
+                val mode = if (op.replaceAll) " [replace_all]" else ""
+                appendLine("--- edit #${idx + 1}$mode ---")
+                appendLine("- ${previewSnippet(op.oldText)}")
+                appendLine("+ ${previewSnippet(op.newText)}")
+            }
+            if (ops.size > 6) {
+                appendLine("... (+${ops.size - 6} more edit(s))")
+            }
+        }.trim()
+    }
+
+    override suspend fun execute(args: JsonObject): DsmToolResult {
+        val path = args.str("path")
+        validateNasAbsolutePath(path, minSegments = 2)?.let {
+            return DsmToolResult.error("Invalid 'path': $it")
+        }
+        val normalizedPath = path.trim().trimEnd('/')
+        val parentDir = normalizedPath.substringBeforeLast('/')
+        val fileName = normalizedPath.substringAfterLast('/')
+        validateNasAbsolutePath(parentDir, minSegments = 1)?.let {
+            return DsmToolResult.error("Invalid parent directory '$parentDir': $it")
+        }
+        validateNasEntryName(fileName, forbidQuotes = true)?.let {
+            return DsmToolResult.error("Invalid filename '$fileName': $it")
+        }
+
+        val operations = parseEditOperations(args).getOrElse { err ->
+            return DsmToolResult.error(err.message ?: "Invalid edit parameters.")
+        }
+
+        val document = when (val res = fileStationRepository.readTextFile(normalizedPath)) {
+            is DsmResult.Success -> res.data
+            is DsmResult.Failure -> {
+                val err = res.error
+                return when {
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_FILE_TOO_LARGE ->
+                        DsmToolResult.error("File '$normalizedPath' exceeds the 2 MB editable text limit.")
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_BINARY_FILE ->
+                        DsmToolResult.error("Refused: '$normalizedPath' appears to be a binary file.")
+                    err is DsmError.ServerError && err.rawMessage == TextFileDocument.ERROR_UNSUPPORTED_ENCODING ->
+                        DsmToolResult.error("Refused: '$normalizedPath' is not valid UTF-8 text.")
+                    else -> DsmToolResult.error(err.toLocalizedMessage())
+                }
+            }
+        }
+
+        val outcome = TextFileEditEngine.applyEdits(document.content, operations).getOrElse { err ->
+            return DsmToolResult.error(err.message ?: "Failed to apply text edits.")
+        }
+
+        val updatedDoc = document.copy(content = outcome.updatedContent)
+        val encodedBytes = updatedDoc.toEncodedBytes()
+        if (encodedBytes.size > TextFileDocument.DEFAULT_EDITABLE_TEXT_MAX_BYTES) {
+            return DsmToolResult.error(
+                "Edited file exceeds 2 MB limit (${encodedBytes.size} bytes).",
+            )
+        }
+
+        val task = transferRepository.uploadFile(parentDir, fileName, encodedBytes)
+        return if (task.status == TransferStatus.COMPLETED) {
+            fileStationRepository.invalidateDirectory(parentDir)
+            val encoding = if (updatedDoc.hasUtf8Bom) "UTF-8 BOM" else "UTF-8"
+            val resultText = buildString {
+                appendLine(
+                    "Edited '$normalizedPath' successfully: ${outcome.replacementsCount} replacement(s) applied " +
+                        "(${formatByteSize(document.originalSizeBytes.toLong())} -> ${formatByteSize(encodedBytes.size.toLong())}, " +
+                        "${updatedDoc.lineEnding.label}, $encoding).",
+                )
+                appendLine("Diff:")
+                append(outcome.unifiedDiff)
+            }
+            DsmToolResult.ok(resultText)
+        } else {
+            DsmToolResult.error(task.errorMessage ?: "Failed to upload edited '$normalizedPath'.")
+        }
+    }
+
+    private fun parseEditOperations(args: JsonObject): Result<List<TextEditOperation>> {
+        val rawEdits = args["edits"]
+        val hasEdits = rawEdits != null && rawEdits !is JsonNull
+        val hasShorthand = (args["old_text"] != null && args["old_text"] !is JsonNull) ||
+            (args["new_text"] != null && args["new_text"] !is JsonNull) ||
+            (args["replace_all"] != null && args["replace_all"] !is JsonNull)
+
+        if (hasEdits && hasShorthand) {
+            return Result.failure(
+                IllegalArgumentException("Provide either 'edits' array OR top-level 'old_text'/'new_text'/'replace_all', not both."),
+            )
+        }
+        if (!hasEdits) {
+            val oldPrim = args["old_text"] as? JsonPrimitive
+            val newPrim = args["new_text"] as? JsonPrimitive
+            if (oldPrim == null || oldPrim is JsonNull || !oldPrim.isString) {
+                return Result.failure(
+                    IllegalArgumentException("Provide non-empty 'edits' array or string 'old_text' + 'new_text'."),
+                )
+            }
+            if (newPrim == null || newPrim is JsonNull || !newPrim.isString) {
+                return Result.failure(
+                    IllegalArgumentException("Parameter 'new_text' (string) is required when using single-edit shorthand."),
+                )
+            }
+            val replaceAll = args.strictBool("replace_all", false).getOrElse {
+                return Result.failure(it)
+            }
+            return Result.success(
+                listOf(
+                    TextEditOperation(
+                        oldText = oldPrim.content,
+                        newText = newPrim.content,
+                        replaceAll = replaceAll,
+                    ),
+                ),
+            )
+        }
+
+        val arr = rawEdits as? JsonArray
+            ?: return Result.failure(IllegalArgumentException("Parameter 'edits' must be an array of edit objects."))
+        if (arr.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Parameter 'edits' must contain at least one edit."))
+        }
+        if (arr.size > MAX_EDITS_PER_CALL) {
+            return Result.failure(IllegalArgumentException("Parameter 'edits' supports at most $MAX_EDITS_PER_CALL operations per call."))
+        }
+
+        val out = ArrayList<TextEditOperation>(arr.size)
+        for ((idx, item) in arr.withIndex()) {
+            val obj = item as? JsonObject
+                ?: return Result.failure(IllegalArgumentException("Parameter 'edits[$idx]' must be an object."))
+            val oldPrim = obj["old_text"] as? JsonPrimitive
+            if (oldPrim == null || oldPrim is JsonNull || !oldPrim.isString) {
+                return Result.failure(IllegalArgumentException("Parameter 'edits[$idx].old_text' must be a string."))
+            }
+            val newPrim = obj["new_text"] as? JsonPrimitive
+            if (newPrim == null || newPrim is JsonNull || !newPrim.isString) {
+                return Result.failure(IllegalArgumentException("Parameter 'edits[$idx].new_text' must be a string."))
+            }
+            val replaceAll = obj.strictBool("replace_all", false).getOrElse {
+                return Result.failure(IllegalArgumentException("Parameter 'edits[$idx].replace_all': ${it.message}"))
+            }
+            out += TextEditOperation(
+                oldText = oldPrim.content,
+                newText = newPrim.content,
+                replaceAll = replaceAll,
+            )
+        }
+        return Result.success(out)
+    }
+
+    private fun previewSnippet(text: String): String {
+        val single = text.replace("\r\n", "\n").replace("\n", "\\n")
+        return if (single.length > 160) single.take(160) + "…" else single
+    }
+
+    companion object {
+        private const val MAX_EDITS_PER_CALL = 50
+    }
 }
 
 private class WriteTextFileTool(
