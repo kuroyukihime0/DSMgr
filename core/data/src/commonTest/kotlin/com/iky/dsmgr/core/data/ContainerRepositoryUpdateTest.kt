@@ -186,8 +186,8 @@ class ContainerRepositoryUpdateTest {
             listOf(
                 "SYNO.Docker.Image:pull_start:",
                 "SYNO.Docker.Image:pull_status:",
-                "SYNO.Docker.Project:clean_stream:p-run",
-                "SYNO.Docker.Project:build_stream:p-run",
+                "SYNO.Docker.Project:clean_stream:\"p-run\"",
+                "SYNO.Docker.Project:build_stream:\"p-run\"",
             ),
             calls,
         )

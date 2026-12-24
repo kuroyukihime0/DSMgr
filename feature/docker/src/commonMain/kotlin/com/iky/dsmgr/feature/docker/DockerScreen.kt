@@ -93,6 +93,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -375,6 +377,7 @@ fun DockerScreen(
             }
             is DsmResult.Failure -> {
                 if (DockerTab.CONTAINERS !in loadedTabs) {
+                    statusText = null
                     errorText = s.dockerLoadFailed(s.errorMessage(res.error))
                     return null
                 }
@@ -389,6 +392,7 @@ fun DockerScreen(
             }
             is DsmResult.Failure -> {
                 if (DockerTab.PROJECTS !in loadedTabs) {
+                    statusText = null
                     errorText = s.dockerLoadFailed(s.errorMessage(res.error))
                     return null
                 }
@@ -396,30 +400,33 @@ fun DockerScreen(
             }
         }
 
-        // Concurrently fetch missing project YAMLs; fail safely if any YAML fetch errors so
-        // Compose-managed containers are never misclassified as standalone containers.
-        var yamlError: DsmError? = null
-        val projectYamls = coroutineScope {
-            allProjects.map { project ->
-                async {
-                    if (project.content.isNotBlank()) {
-                        project to project.content
-                    } else {
-                        when (val detail = containerRepository.getProject(project.id)) {
-                            is DsmResult.Success -> project to detail.data.content
-                            is DsmResult.Failure -> {
-                                if (yamlError == null) yamlError = detail.error
-                                project to ""
+        // Concurrently fetch missing project YAMLs with bounded parallelism and fail-fast cancellation
+        // so Compose-managed containers are never misclassified as standalone containers.
+        class ProjectYamlAbortException(val projectName: String, val error: DsmError) : Exception()
+        val yamlSemaphore = Semaphore(6)
+        val projectYamls = try {
+            coroutineScope {
+                allProjects.map { project ->
+                    async {
+                        if (project.content.isNotBlank()) {
+                            project to project.content
+                        } else {
+                            yamlSemaphore.withPermit {
+                                when (val detail = containerRepository.getProject(project.id)) {
+                                    is DsmResult.Success -> project to detail.data.content
+                                    is DsmResult.Failure -> throw ProjectYamlAbortException(project.name, detail.error)
+                                }
                             }
                         }
                     }
-                }
-            }.awaitAll()
-        }
-        yamlError?.let { err ->
-            errorText = s.dockerLoadFailed(s.errorMessage(err))
+                }.awaitAll()
+            }
+        } catch (e: ProjectYamlAbortException) {
+            statusText = null
+            errorText = s.dockerLoadFailed("Compose [${e.projectName}]: ${s.errorMessage(e.error)}")
             return null
         }
+        errorText = null
         return UpdatePlanSnapshot(containers = allContainers, projectYamls = projectYamls)
     }
 
@@ -434,6 +441,7 @@ fun DockerScreen(
         val affectedProjects = mutableListOf<DockerProject>()
         val allComposeContainerNames = mutableSetOf<String>()
         val allComposeProjectServices = mutableListOf<Pair<String, String>>()
+        var skippedHostShell = matchingContainers.any { HostShellSpec.isManagedContainerName(it.name) }
 
         for ((project, yaml) in snapshot.projectYamls) {
             val explicitNames = DockerImageRefUtils.extractComposeContainerNames(yaml)
@@ -453,7 +461,13 @@ fun DockerScreen(
             val composeImages = DockerImageRefUtils.extractComposeImages(yaml)
             val matchedByYaml = composeImages.any { DockerImageRefUtils.sameImageRef(it, targetRef) }
             if (matchedByContainer || matchedByYaml) {
-                affectedProjects.add(project)
+                if (HostShellSpec.isManagedContainerName(project.name) ||
+                    explicitNames.any { HostShellSpec.isManagedContainerName(it) }
+                ) {
+                    skippedHostShell = true
+                } else {
+                    affectedProjects.add(project)
+                }
             }
         }
 
@@ -468,8 +482,9 @@ fun DockerScreen(
                 }
         }
 
+        val effectiveImage = if (skippedHostShell) image.copy(dsmUpgradable = false) else image
         return PendingImageUpdate(
-            image = image,
+            image = effectiveImage,
             tag = tag,
             affectedProjects = affectedProjects.filter { it.isRunning },
             affectedContainers = standaloneContainers,

@@ -164,6 +164,110 @@ class ContainerManagerApiTest {
     }
 
     @Test
+    fun quotesProjectIdAsJsonStringToPreventDsmError2104OnDigitPrefixedUuid() = runTest {
+        val digitUuid = "17ec52bc-3a67-4f3a-a281-2948e9cf12ef"
+        val seenIds = mutableListOf<Pair<String, String>>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            val rawId = form["id"].orEmpty()
+            seenIds += method to rawId
+            // Simulate real DSM SYNO.Docker.Project rejecting unquoted digit-prefixed UUID with code 2104
+            if (!rawId.startsWith("\"") || !rawId.endsWith("\"")) {
+                return@MockEngine respond(
+                    """{"success": false, "error": {"code": 2104}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+            }
+            when (method) {
+                "get" -> respond(
+                    """{"success": true, "data": {"$digitUuid": {"name": "emby-latest", "status": "RUNNING", "content": "services:\n  emby:\n    image: emby/embyserver:latest"}}}""",
+                    HttpStatusCode.OK,
+                    headers,
+                )
+                "clean_stream" -> respond("""{"success": false, "error": {"code": 103}}""", HttpStatusCode.OK, headers)
+                else -> respond("""{"success": true, "data": {}}""", HttpStatusCode.OK, headers)
+            }
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        // Leading/trailing whitespace must be trimmed both in request encoding AND response rootObj[trimmedId] lookup
+        val proj = assertIs<DsmResult.Success<DockerProject>>(api.getProject("  $digitUuid  ")).data
+        assertEquals(digitUuid, proj.id)
+        assertEquals("emby-latest", proj.name)
+        assertTrue(proj.content.contains("emby/embyserver:latest"))
+        assertIs<DsmResult.Success<Unit>>(api.updateProject(" $digitUuid ", "services: {}"))
+        assertIs<DsmResult.Success<Unit>>(api.cleanProject(" $digitUuid "))
+
+        // Blank IDs must fail locally before sending HTTP requests
+        assertIs<DsmResult.Failure>(api.getProject("   "))
+        assertIs<DsmResult.Failure>(api.updateProject("", "services: {}"))
+        assertIs<DsmResult.Failure>(api.startProject(" "))
+
+        val expectedQuoted = "\"$digitUuid\""
+        assertEquals(
+            listOf(
+                "get" to expectedQuoted,
+                "update" to expectedQuoted,
+                "clean_stream" to expectedQuoted,
+                "clean" to expectedQuoted,
+            ),
+            seenIds,
+        )
+    }
+
+    @Test
+    fun listProjectsFiltersNonProjectMetadataAndSupportsNestedProjectsMap() = runTest {
+        var mode = 0
+        val engine = MockEngine {
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val body = if (mode == 0) {
+                """
+                {
+                  "success": true,
+                  "data": {
+                    "meta": {"total": 1, "offset": 0},
+                    "17ec52bc-3a67-4f3a-a281-2948e9cf12ef": {
+                      "id": "17ec52bc-3a67-4f3a-a281-2948e9cf12ef",
+                      "name": "emby-latest",
+                      "status": "RUNNING"
+                    }
+                  }
+                }
+                """.trimIndent()
+            } else {
+                """
+                {
+                  "success": true,
+                  "data": {
+                    "projects": {
+                      "a592e71d-0000-0000-0000-000000000001": {
+                        "name": "redis-stack",
+                        "status": "STOPPED"
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            }
+            respond(body, HttpStatusCode.OK, headers)
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+        val first = assertIs<DsmResult.Success<List<DockerProject>>>(api.listProjects()).data
+        assertEquals(1, first.size)
+        assertEquals("emby-latest", first.single().name)
+
+        mode = 1
+        val second = assertIs<DsmResult.Success<List<DockerProject>>>(api.listProjects()).data
+        assertEquals(1, second.size)
+        assertEquals("a592e71d-0000-0000-0000-000000000001", second.single().id)
+        assertEquals("redis-stack", second.single().name)
+    }
+
+    @Test
     fun fetchLogsUsesGetAndFallsBackToContainerGetLog() = runTest {
         val calls = mutableListOf<String>()
         val engine = MockEngine { request ->
