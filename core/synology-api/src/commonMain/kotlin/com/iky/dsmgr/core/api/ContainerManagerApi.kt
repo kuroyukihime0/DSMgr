@@ -592,23 +592,33 @@ class ContainerManagerApi(
                     }
                     is JsonObject -> {
                         val projectsArr = data["projects"] as? JsonArray
-                        if (projectsArr != null) {
-                            projectsArr.mapNotNull { el ->
+                        val projectsMap = data["projects"] as? JsonObject
+                        when {
+                            projectsArr != null -> projectsArr.mapNotNull { el ->
                                 val obj = el as? JsonObject ?: return@mapNotNull null
+                                if (!looksLikeProjectObject(obj)) return@mapNotNull null
                                 obj.str("id") to obj
                             }
-                        } else {
-                            // DSM 7.2+ Container Manager returns a UUID-keyed map: { "<uuid>": { "id": ..., "name": ... } }
-                            data.entries.mapNotNull { (key, value) ->
+                            projectsMap != null -> projectsMap.entries.mapNotNull { (key, value) ->
                                 val obj = value as? JsonObject ?: return@mapNotNull null
+                                if (!looksLikeProjectObject(obj)) return@mapNotNull null
                                 key to obj
+                            }
+                            else -> {
+                                // DSM 7.2+ Container Manager returns a UUID-keyed map: { "<uuid>": { "id": ..., "name": ... } }
+                                data.entries.mapNotNull { (key, value) ->
+                                    val obj = value as? JsonObject ?: return@mapNotNull null
+                                    if (!looksLikeProjectObject(obj)) return@mapNotNull null
+                                    key to obj
+                                }
                             }
                         }
                     }
                     else -> emptyList()
                 }
-                val projects = items.map { (mapKey, obj) ->
-                    val id = obj.str("id").ifBlank { mapKey.ifBlank { obj.str("name") } }
+                val projects = items.mapNotNull { (mapKey, obj) ->
+                    val id = obj.str("id").ifBlank { mapKey.ifBlank { obj.str("name") } }.trim()
+                    if (id.isEmpty()) return@mapNotNull null
                     val name = obj.str("name").ifBlank { id }
                     val status = obj.str("status").ifBlank { obj.str("state").ifBlank { "unknown" } }
                     val path = obj.str("path").ifBlank { obj.str("share_path") }
@@ -630,6 +640,10 @@ class ContainerManagerApi(
     }
 
     suspend fun getProject(id: String): DsmResult<DockerProject> {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) {
+            return DsmResult.Failure(DsmError.ServerError(-1, "Project ID cannot be blank"))
+        }
         val endpoint = client.registry.resolve(CoreApiSpecs.DockerProject)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerProject.apiName))
 
@@ -637,21 +651,21 @@ class ContainerManagerApi(
             val raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = "get",
-                extraParams = mapOf("id" to id),
+                extraParams = mapOf("id" to encodeProjectIdParam(trimmedId)),
             )
             val envelope = DsmJson.decodeFromString(SynoEnvelope.serializer(JsonElement.serializer()), raw)
             if (envelope.success && envelope.data != null) {
                 val rootObj = envelope.data as? JsonObject
                     ?: return@safeCall DsmResult.Failure(DsmError.ServerError(-1, "Unexpected project payload"))
-                val obj = (rootObj[id] as? JsonObject) ?: rootObj
+                val obj = (rootObj[trimmedId] as? JsonObject) ?: rootObj
                 val status = obj.str("status").ifBlank { "unknown" }
                 val yaml = obj.str("content")
                     .ifBlank { obj.str("yml") }
                     .ifBlank { obj.str("docker_compose") }
                 DsmResult.Success(
                     DockerProject(
-                        id = obj.str("id").ifBlank { id },
-                        name = obj.str("name").ifBlank { id },
+                        id = obj.str("id").ifBlank { trimmedId },
+                        name = obj.str("name").ifBlank { trimmedId },
                         status = status,
                         path = obj.str("path").ifBlank { obj.str("share_path") },
                         isRunning = isProjectRunningStatus(status),
@@ -684,6 +698,10 @@ class ContainerManagerApi(
     }
 
     suspend fun updateProject(id: String, content: String): DsmResult<Unit> {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) {
+            return DsmResult.Failure(DsmError.ServerError(-1, "Project ID cannot be blank"))
+        }
         val endpoint = client.registry.resolve(CoreApiSpecs.DockerProject)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerProject.apiName))
 
@@ -692,7 +710,7 @@ class ContainerManagerApi(
                 endpoint = endpoint,
                 method = "update",
                 extraParams = mapOf(
-                    "id" to id,
+                    "id" to encodeProjectIdParam(trimmedId),
                     "content" to content,
                 ),
             )
@@ -1068,10 +1086,15 @@ class ContainerManagerApi(
     }
 
     private suspend fun executeProjectAction(method: String, id: String): DsmResult<Unit> {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) {
+            return DsmResult.Failure(DsmError.ServerError(-1, "Project ID cannot be blank"))
+        }
         val endpoint = client.registry.resolve(CoreApiSpecs.DockerProject)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerProject.apiName))
 
         return safeCall(CoreApiSpecs.DockerProject.apiName) {
+            val encodedId = encodeProjectIdParam(trimmedId)
             // DSM 7.2+ Container Manager UI always uses `*_stream` variants (build_stream,
             // clean_stream, start_stream, stop_stream, restart_stream, delete_stream) so the
             // HTTP request waits until docker-compose finishes cleanly. Fall back to non-stream
@@ -1080,7 +1103,7 @@ class ContainerManagerApi(
                 val streamRaw = client.postAuthenticatedForm(
                     endpoint = endpoint,
                     method = "${method}_stream",
-                    extraParams = mapOf("id" to id),
+                    extraParams = mapOf("id" to encodedId),
                     requestTimeoutMillis = 180_000L,
                 )
                 val streamResult = decodeStreamUnit(CoreApiSpecs.DockerProject.apiName, streamRaw)
@@ -1096,7 +1119,7 @@ class ContainerManagerApi(
             val raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = method,
-                extraParams = mapOf("id" to id),
+                extraParams = mapOf("id" to encodedId),
                 requestTimeoutMillis = 180_000L,
             )
             decodeUnit(CoreApiSpecs.DockerProject.apiName, raw)
@@ -1426,6 +1449,23 @@ class ContainerManagerApi(
             return null
         }
     }
+
+    private fun looksLikeProjectObject(obj: JsonObject): Boolean =
+        obj.str("id").isNotBlank() ||
+            obj.str("name").isNotBlank() ||
+            obj.str("status").isNotBlank() ||
+            obj.str("state").isNotBlank() ||
+            obj.str("path").isNotBlank() ||
+            obj.str("share_path").isNotBlank() ||
+            obj.str("content").isNotBlank() ||
+            obj.str("yml").isNotBlank()
+
+    /**
+     * DSM `SYNO.Docker.Project` parses unquoted form parameters through a JSON tokenizer, so a
+     * digit-prefixed UUID such as `17ec52bc-...` fails with error code 2104 unless wrapped as a
+     * JSON string (`"17ec52bc-..."`), matching DSM Web UI's `SYNO.API.Request` encoding.
+     */
+    private fun encodeProjectIdParam(id: String): String = JsonPrimitive(id.trim()).toString()
 
     private fun JsonObject.str(key: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()

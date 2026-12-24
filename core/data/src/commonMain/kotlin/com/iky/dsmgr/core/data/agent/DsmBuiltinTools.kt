@@ -42,7 +42,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -1572,28 +1574,29 @@ private class UpdateDockerImageTool(
             is DsmResult.Success -> res.data
         }
 
-        val projectYamlResults = coroutineScope {
-            allProjects.map { project ->
-                async {
-                    if (project.content.isNotBlank()) {
-                        project to DsmResult.Success(project.content)
-                    } else {
-                        project to when (val detail = containerRepository.getProject(project.id)) {
-                            is DsmResult.Success -> DsmResult.Success(detail.data.content)
-                            is DsmResult.Failure -> detail
+        class ProjectYamlAbortException(val projectName: String, val error: DsmError) : Exception()
+        val yamlSemaphore = Semaphore(6)
+        val projectYamls = try {
+            coroutineScope {
+                allProjects.map { project ->
+                    async {
+                        if (project.content.isNotBlank()) {
+                            project to project.content
+                        } else {
+                            yamlSemaphore.withPermit {
+                                when (val detail = containerRepository.getProject(project.id)) {
+                                    is DsmResult.Success -> project to detail.data.content
+                                    is DsmResult.Failure -> throw ProjectYamlAbortException(project.name, detail.error)
+                                }
+                            }
                         }
                     }
-                }
-            }.awaitAll()
-        }
-        val projectYamls = mutableListOf<Pair<DockerProject, String>>()
-        for ((project, yamlRes) in projectYamlResults) {
-            when (yamlRes) {
-                is DsmResult.Success -> projectYamls += project to yamlRes.data
-                is DsmResult.Failure -> return DsmToolResult.error(
-                    "Aborted update safely: unable to inspect Compose project '${project.name}' YAML (${yamlRes.error.toLocalizedMessage()}).",
-                )
+                }.awaitAll()
             }
+        } catch (e: ProjectYamlAbortException) {
+            return DsmToolResult.error(
+                "Aborted update safely: unable to inspect Compose project '${e.projectName}' YAML (${e.error.toLocalizedMessage()}).",
+            )
         }
 
         val effectiveRef = "${targetImage.repository}:$matchedTag"
