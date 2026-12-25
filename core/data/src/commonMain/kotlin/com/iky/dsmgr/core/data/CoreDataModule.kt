@@ -20,7 +20,13 @@ val coreDataModule = module {
     single<DashboardRepository> { DefaultDashboardRepository(get()) }
     single<FileStationRepository> { DefaultFileStationRepository(get()) }
     single<TransferRepository> { DefaultTransferRepository(get()) }
-    single<ContainerRepository> { DefaultContainerRepository(get()) }
+    single<ContainerRepository> {
+        DefaultContainerRepository(
+            authRepository = get(),
+            hostShellManagerProvider = { getOrNull<HostShellManager>() },
+            preferencesRepository = get(),
+        )
+    }
     single<HostShellManager> { DefaultHostShellManager(get(), get()) }
     single<PackageRepository> { DefaultPackageRepository(get()) }
     single<DownloadStationRepository> { DefaultDownloadStationRepository(get()) }

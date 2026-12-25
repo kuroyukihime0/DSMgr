@@ -1380,6 +1380,7 @@ class ContainerManagerApi(
             "registry.hub.docker.com",
         )
         private val OCI_TAG_REGEX = Regex("""^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$""")
+        private val OCI_REPO_PATH_REGEX = Regex("""^[a-z0-9][a-z0-9._/-]*$""")
         private val REGISTRY_HOST_REGEX = Regex("""^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$""")
         private val CONTAINER_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$""")
         private val READ_ONLY_PROFILE_KEYS = setOf(
@@ -1415,7 +1416,7 @@ class ContainerManagerApi(
          * Passing custom registry hosts separately via `registry` + host-stripped `repository`
          * matches DSM Container Manager's "Add from URL" flow.
          */
-        internal fun splitPullImageParams(repository: String, tag: String): Triple<String?, String, String>? {
+        fun splitPullImageParams(repository: String, tag: String): Triple<String?, String, String>? {
             if (repository.any { it.code < 0x20 || it == '\u007F' }) return null
             if (tag.any { it.code < 0x20 || it == '\u007F' }) return null
             val rawRepo = repository.trim()
@@ -1468,6 +1469,7 @@ class ContainerManagerApi(
                     if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
                     val lowerHost = first.lowercase()
                     val lowerRest = rest.lowercase()
+                    if (!OCI_REPO_PATH_REGEX.matches(lowerRest)) return null
                     return if (lowerHost in DOCKER_HUB_HOSTS) {
                         val normalizedHubRepo = if (lowerRest.startsWith("library/") && lowerRest.indexOf('/', 8) < 0) {
                             lowerRest.removePrefix("library/")
@@ -1483,7 +1485,9 @@ class ContainerManagerApi(
             if (repoWithoutTag.contains(':')) return null
             val segments = repoWithoutTag.split('/')
             if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
-            return Triple(null, repoWithoutTag.lowercase(), effectiveTag)
+            val lowerRepo = repoWithoutTag.lowercase()
+            if (!OCI_REPO_PATH_REGEX.matches(lowerRepo)) return null
+            return Triple(null, lowerRepo, effectiveTag)
         }
 
         private fun isValidRegistryHostPort(hostPort: String): Boolean {

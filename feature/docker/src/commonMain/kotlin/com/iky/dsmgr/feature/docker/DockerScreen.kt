@@ -183,6 +183,8 @@ fun DockerScreen(
 
     // Image pull & update dialogs
     var showPullImageDialog by remember { mutableStateOf(false) }
+    var activePullJob by remember { mutableStateOf<Job?>(null) }
+    var activePullSpec by remember { mutableStateOf("") }
     var imageUpdates by remember { mutableStateOf<Map<String, ImageUpdateInfo>>(containerRepository.getCachedImageUpdates()) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
     var includePinnedTags by rememberSaveable { mutableStateOf(false) }
@@ -207,7 +209,7 @@ fun DockerScreen(
         activeTerminal = null
     }
 
-    suspend fun reload(tab: DockerTab = activeTab) {
+    suspend fun reload(tab: DockerTab = activeTab, clearError: Boolean = true) {
         val seq = (reloadSeqByTab[tab] ?: 0) + 1
         reloadSeqByTab[tab] = seq
         isLoading = true
@@ -218,7 +220,7 @@ fun DockerScreen(
                     when (val result = containerRepository.listContainers()) {
                         is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             containers = result.data
-                            errorText = null
+                            if (clearError) errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = when (result.error) {
@@ -233,7 +235,7 @@ fun DockerScreen(
                     when (val result = containerRepository.listProjects()) {
                         is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             projects = result.data
-                            errorText = null
+                            if (clearError) errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
@@ -245,7 +247,7 @@ fun DockerScreen(
                     when (val result = containerRepository.listImages()) {
                         is DsmResult.Success -> if (seq == reloadSeqByTab[tab]) {
                             images = result.data
-                            errorText = null
+                            if (clearError) errorText = null
                         }
                         is DsmResult.Failure -> if (seq == reloadSeqByTab[tab]) {
                             errorText = s.dockerLoadFailed(s.errorMessage(result.error))
@@ -497,7 +499,7 @@ fun DockerScreen(
     }
 
     fun openImageUpdateDialog(image: DockerImage, tag: String) {
-        if (isPreparingUpdatePlan || isUpdatingImage) return
+        if (isPreparingUpdatePlan || isUpdatingImage || isPullingImage) return
         scope.launch {
             isPreparingUpdatePlan = true
             try {
@@ -509,7 +511,7 @@ fun DockerScreen(
     }
 
     fun executeImageUpdate(plan: PendingImageUpdate, pruneOld: Boolean) {
-        if (isUpdatingImage) return
+        if (isUpdatingImage || isPullingImage) return
         val displayRef = "${plan.image.repository}:${plan.tag}"
         hideUpdateDialog = false
         activeUpdateJob = scope.launch {
@@ -545,15 +547,18 @@ fun DockerScreen(
                         }
                     }
                     is DsmResult.Failure -> {
+                        val failMsg = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
+                        // Dismiss progress dialog and show failure immediately so cancel/reload cannot swallow it.
+                        activeUpdateProgress = null
+                        hideUpdateDialog = false
                         statusText = null
-                        errorText = s.dockerActionFailed(s.dockerUpdateAction, displayRef, s.errorMessage(res.error))
-                        // Refresh server state even on failure so any partial clean/delete is visible immediately.
-                        reload(DockerTab.IMAGES)
+                        errorText = failMsg
+                        reload(DockerTab.IMAGES, clearError = false)
                         if (DockerTab.CONTAINERS in loadedTabs || plan.affectedContainers.isNotEmpty() || plan.affectedProjects.isNotEmpty()) {
-                            reload(DockerTab.CONTAINERS)
+                            reload(DockerTab.CONTAINERS, clearError = false)
                         }
                         if (DockerTab.PROJECTS in loadedTabs || plan.affectedProjects.isNotEmpty()) {
-                            reload(DockerTab.PROJECTS)
+                            reload(DockerTab.PROJECTS, clearError = false)
                         }
                     }
                 }
@@ -567,7 +572,7 @@ fun DockerScreen(
     }
 
     fun executeUpdateAll(targets: List<Pair<DockerImage, String>>) {
-        if (isUpdatingImage || targets.isEmpty()) return
+        if (isUpdatingImage || isPullingImage || targets.isEmpty()) return
         hideUpdateDialog = false
         activeUpdateJob = scope.launch {
             isUpdatingImage = true
@@ -766,7 +771,7 @@ fun DockerScreen(
             } else if (activeTab == DockerTab.IMAGES) {
                 Surface(
                     onClick = { showPullImageDialog = true },
-                    enabled = !isPullingImage,
+                    enabled = !isPullingImage && !isUpdatingImage,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(38.dp),
@@ -859,6 +864,13 @@ fun DockerScreen(
                 isError = false,
                 actionLabel = s.dockerUpdateProgressTitle,
                 onAction = { hideUpdateDialog = false },
+            )
+        } else if (isPullingImage) {
+            DsmgrBanner(
+                text = s.dockerUpdatePhasePulling(activePullSpec),
+                isError = false,
+                actionLabel = s.commonCancel,
+                onAction = { activePullJob?.cancel() },
             )
         } else if (isPreparingUpdatePlan) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1631,19 +1643,30 @@ fun DockerScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isPullingImage && imageSpec.isNotBlank(),
+                    enabled = !isPullingImage && !isUpdatingImage && imageSpec.isNotBlank(),
                     onClick = {
                         val trimmed = imageSpec.trim()
                         showPullImageDialog = false
-                        scope.launch {
+                        activePullSpec = trimmed
+                        activePullJob = scope.launch {
                             isPullingImage = true
+                            errorText = null
+                            statusText = null
                             try {
-                                when (val res = containerRepository.pullImage(trimmed, "")) {
-                                    is DsmResult.Success -> reload(DockerTab.IMAGES)
-                                    is DsmResult.Failure -> errorText = s.dockerActionFailed(s.dockerImagePull, trimmed, s.errorMessage(res.error))
+                                when (val res = containerRepository.pullImageAndWait(trimmed, "")) {
+                                    is DsmResult.Success -> {
+                                        statusText = s.actionSucceeded(s.dockerImagePull, trimmed)
+                                        reload(DockerTab.IMAGES)
+                                    }
+                                    is DsmResult.Failure -> {
+                                        statusText = null
+                                        errorText = s.dockerActionFailed(s.dockerImagePull, trimmed, s.errorMessage(res.error))
+                                    }
                                 }
                             } finally {
                                 isPullingImage = false
+                                activePullJob = null
+                                activePullSpec = ""
                             }
                         }
                     },
