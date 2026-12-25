@@ -465,7 +465,11 @@ class DsmNewToolsTest {
             override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
             override suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
                 DsmResult.Failure(DsmError.ServerError(-1, "create_container must call pullImageAndWait, not async pullImage"))
-            override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> {
+            override suspend fun pullImageAndWait(
+                repository: String,
+                tag: String,
+                allowHostShellFallback: Boolean,
+            ): DsmResult<Unit> {
                 pulledImages += repository to tag
                 localImages += DockerImage(id = "sha256:222", repository = repository, tags = listOf(tag))
                 return DsmResult.Success(Unit)
@@ -879,7 +883,11 @@ class DsmNewToolsTest {
             override suspend fun deleteImage(repository: String, tag: String) = DsmResult.Success(Unit)
             override suspend fun pullImage(repository: String, tag: String) =
                 DsmResult.Failure(DsmError.ServerError(-1, "manage_docker_image must call pullImageAndWait"))
-            override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> {
+            override suspend fun pullImageAndWait(
+                repository: String,
+                tag: String,
+                allowHostShellFallback: Boolean,
+            ): DsmResult<Unit> {
                 pulledWithWait += repository to tag
                 return DsmResult.Success(Unit)
             }
@@ -906,6 +914,7 @@ class DsmNewToolsTest {
                 pruneOldImages: Boolean,
                 onProgress: (DockerUpdateProgress) -> Unit,
                 onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)?,
+                allowHostShellFallback: Boolean,
             ): DsmResult<Unit> {
                 updatedImageRef = "${image.repository}:$tag"
                 updatedImageDsmUpgradable = image.dsmUpgradable

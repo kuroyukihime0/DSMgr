@@ -68,8 +68,11 @@ interface ContainerRepository {
     suspend fun listImages(): DsmResult<List<DockerImage>>
     suspend fun deleteImage(repository: String, tag: String): DsmResult<Unit>
     suspend fun pullImage(repository: String, tag: String): DsmResult<Unit>
-    suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> =
-        pullImage(repository, tag)
+    suspend fun pullImageAndWait(
+        repository: String,
+        tag: String,
+        allowHostShellFallback: Boolean = true,
+    ): DsmResult<Unit> = pullImage(repository, tag)
 
     suspend fun pruneImages(): DsmResult<Unit> =
         DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
@@ -90,6 +93,7 @@ interface ContainerRepository {
         pruneOldImages: Boolean = false,
         onProgress: (DockerUpdateProgress) -> Unit = {},
         onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)? = null,
+        allowHostShellFallback: Boolean = true,
     ): DsmResult<Unit> = DsmResult.Failure(DsmError.ApiUnsupported("SYNO.Docker.Image"))
 }
 
@@ -97,6 +101,9 @@ class DefaultContainerRepository(
     private val authRepository: AuthRepository,
     private val ociHttpClientFactory: () -> HttpClient = { createPlatformHttpClient(sslPolicy = SslPolicy.STRICT_CA) },
     private val clockProvider: () -> Long = ::currentEpochMillis,
+    private val hostShellManagerProvider: (() -> HostShellManager?)? = null,
+    private val preferencesRepository: PreferencesRepository? = null,
+    private val hostShellDockerPullExecutor: (suspend (imageRef: String, onProgressLine: (String) -> Unit) -> DsmResult<Unit>)? = null,
 ) : ContainerRepository {
 
     private val cacheMutex = Mutex()
@@ -203,21 +210,20 @@ class DefaultContainerRepository(
     override suspend fun pullImage(repository: String, tag: String): DsmResult<Unit> =
         authRepository.withActiveClient { ContainerManagerApi(it).pullImage(repository, tag) }
 
-    override suspend fun pullImageAndWait(repository: String, tag: String): DsmResult<Unit> =
+    override suspend fun pullImageAndWait(
+        repository: String,
+        tag: String,
+        allowHostShellFallback: Boolean,
+    ): DsmResult<Unit> =
         authRepository.withActiveClient { client ->
             val api = ContainerManagerApi(client)
-            val taskId = when (val start = api.pullImageStart(repository, tag)) {
-                is DsmResult.Success -> start.data
-                is DsmResult.Failure -> return@withActiveClient start
-            }
-            if (taskId.isBlank()) {
-                return@withActiveClient DsmResult.Failure(
-                    DsmError.ServerError(-1, "DSM did not return a pull task_id for '$repository:$tag'"),
-                )
-            }
-            pollUntilFinished(
-                poll = { api.getPullImageStatus(taskId) },
-                onTick = {},
+            pullImageWithHostShellFallback(
+                api = api,
+                repository = repository,
+                tag = tag,
+                allowHostShellFallback = allowHostShellFallback,
+                onNativeTick = {},
+                onFallbackLine = {},
             )
         }
 
@@ -320,6 +326,7 @@ class DefaultContainerRepository(
         pruneOldImages: Boolean,
         onProgress: (DockerUpdateProgress) -> Unit,
         onProjectsNeedRebuild: ((List<DockerProject>) -> Unit)?,
+        allowHostShellFallback: Boolean,
     ): DsmResult<Unit> = authRepository.withActiveClient { client ->
         val startNamespace = currentNamespace()
         cacheMutex.withLock { ensureCacheNamespaceLocked(startNamespace) }
@@ -395,7 +402,9 @@ class DefaultContainerRepository(
         }
 
         if (!usedNativeUpgrade) {
-            // Step 1: Pull latest image with zero downtime while old containers keep running
+            // Step 1: Pull latest image with zero downtime while old containers keep running.
+            // For third-party registries (e.g. ghcr.io, lscr.io) rejected by DSM's registry-bound
+            // `pull_start` (code 1050), automatically fall back to managed Host Shell `docker pull`.
             onProgress(
                 DockerUpdateProgress(
                     phase = DockerUpdatePhase.PULLING_IMAGE,
@@ -404,22 +413,28 @@ class DefaultContainerRepository(
                     totalSteps = totalSteps,
                 ),
             )
-            val pullStart = api.pullImageStart(image.repository, tag)
-            if (pullStart is DsmResult.Failure) return@withActiveClient pullStart
-            val pullTaskId = (pullStart as DsmResult.Success).data
-            if (pullTaskId.isBlank()) {
-                return@withActiveClient DsmResult.Failure(
-                    DsmError.ServerError(-1, "Image pull_start returned empty task_id; aborted before recreating containers"),
-                )
-            }
-            val pullDone = pollUntilFinished(
-                poll = { api.getPullImageStatus(pullTaskId) },
-                onTick = { progress ->
+            val pullDone = pullImageWithHostShellFallback(
+                api = api,
+                repository = image.repository,
+                tag = tag,
+                allowHostShellFallback = allowHostShellFallback,
+                onNativeTick = { progress ->
                     onProgress(
                         DockerUpdateProgress(
                             phase = DockerUpdatePhase.PULLING_IMAGE,
                             detail = displayRef,
                             downloadedBytes = progress.downloadedBytes,
+                            currentStep = completedSteps,
+                            totalSteps = totalSteps,
+                        ),
+                    )
+                },
+                onFallbackLine = { line ->
+                    val shortLine = line.trim().take(64)
+                    onProgress(
+                        DockerUpdateProgress(
+                            phase = DockerUpdatePhase.PULLING_IMAGE,
+                            detail = if (shortLine.isNotEmpty()) "$displayRef · $shortLine" else displayRef,
                             currentStep = completedSteps,
                             totalSteps = totalSteps,
                         ),
@@ -533,6 +548,154 @@ class DefaultContainerRepository(
         return DsmResult.Success(Unit)
     }
 
+    private suspend fun pullImageWithHostShellFallback(
+        api: ContainerManagerApi,
+        repository: String,
+        tag: String,
+        allowHostShellFallback: Boolean,
+        onNativeTick: (DockerTaskProgress) -> Unit,
+        onFallbackLine: (String) -> Unit,
+    ): DsmResult<Unit> {
+        val (registry, repoPath, effectiveTag) = ContainerManagerApi.splitPullImageParams(repository, tag)
+            ?: return DsmResult.Failure(
+                DsmError.ServerError(-1, "Invalid Docker image reference: '$repository'"),
+            )
+
+        val nativeResult = when (val startRes = api.pullImageStart(repository, tag)) {
+            is DsmResult.Failure -> startRes
+            is DsmResult.Success -> {
+                val taskId = startRes.data
+                if (taskId.isBlank()) {
+                    DsmResult.Failure(
+                        DsmError.ServerError(-1, "DSM did not return a pull task_id for '$repository:$effectiveTag'"),
+                    )
+                } else {
+                    pollUntilFinished(
+                        poll = { api.getPullImageStatus(taskId) },
+                        onTick = onNativeTick,
+                    )
+                }
+            }
+        }
+        if (nativeResult is DsmResult.Success) return nativeResult
+
+        val nativeError = (nativeResult as DsmResult.Failure).error
+        val isLocalPollTimeout = nativeError is DsmError.ServerError &&
+            nativeError.rawMessage == ERROR_DOCKER_TASK_TIMEOUT
+        val shouldTryHostShell = registry != null &&
+            !isLocalPollTimeout &&
+            nativeError !is DsmError.SessionExpired &&
+            nativeError !is DsmError.PermissionDenied &&
+            nativeError !is DsmError.Network
+        if (!shouldTryHostShell) return nativeResult
+
+        val canonicalRef = "$registry/$repoPath:$effectiveTag"
+        if (ContainerManagerApi.validateDockerImageRef(canonicalRef) != null ||
+            !SAFE_DOCKER_PULL_REF_REGEX.matches(canonicalRef)
+        ) {
+            return nativeResult
+        }
+
+        if (!allowHostShellFallback) {
+            return DsmResult.Failure(
+                DsmError.ServerError(
+                    code = -1,
+                    rawMessage = "DSM Container Manager API rejected third-party registry '$registry' (${summarizeDsmError(nativeError)}). Enable AI Host Shell access in Host Shell settings (or update from the Docker screen) to pull '$canonicalRef' via Docker CLI.",
+                ),
+            )
+        }
+
+        hostShellDockerPullExecutor?.let { executor ->
+            return executor(canonicalRef, onFallbackLine)
+        }
+
+        val hostShellManager = hostShellManagerProvider?.invoke()
+            ?: return nativeResult
+        val status = when (val inspected = hostShellManager.inspectStatus()) {
+            is DsmResult.Success -> inspected.data
+            is DsmResult.Failure -> return nativeResult
+        }
+        return when (status) {
+            is HostShellStatus.Installed -> pullImageViaManagedHostShell(
+                hostShellManager = hostShellManager,
+                canonicalRef = canonicalRef,
+                onProgressLine = onFallbackLine,
+            )
+            HostShellStatus.NotInstalled -> DsmResult.Failure(
+                DsmError.ServerError(
+                    code = -1,
+                    rawMessage = "DSM Container Manager API rejected third-party registry '$registry' (${summarizeDsmError(nativeError)}). Install Host Shell in Ops Hub so DSMgr can pull '$canonicalRef' via Docker CLI automatically.",
+                ),
+            )
+            is HostShellStatus.Unavailable -> nativeResult
+        }
+    }
+
+    private suspend fun pullImageViaManagedHostShell(
+        hostShellManager: HostShellManager,
+        canonicalRef: String,
+        onProgressLine: (String) -> Unit,
+    ): DsmResult<Unit> {
+        val leased = when (val res = hostShellManager.acquireSessionLease()) {
+            is DsmResult.Success -> res.data
+            is DsmResult.Failure -> return res
+        }
+        return try {
+            onProgressLine("Host Shell: docker pull $canonicalRef")
+            val command = buildString {
+                append("DOCKER_BIN=\$(command -v docker || true); ")
+                append("[ -x \"\$DOCKER_BIN\" ] || DOCKER_BIN=/var/packages/ContainerManager/target/usr/bin/docker; ")
+                append("[ -x \"\$DOCKER_BIN\" ] || DOCKER_BIN=/var/packages/Docker/target/usr/bin/docker; ")
+                append("[ -x \"\$DOCKER_BIN\" ] || { echo 'docker binary not found on NAS host'; exit 127; }; ")
+                append("\"\$DOCKER_BIN\" pull '$canonicalRef'")
+            }
+            val outcome = runNonInteractiveTerminalCommand(
+                containerRepository = this,
+                containerName = leased.containerName,
+                shell = HostShellSpec.CONTAINER_PTY_ENTRYPOINT,
+                command = command,
+                bootstrapCommand = HostShellSpec.NON_INTERACTIVE_BOOTSTRAP_COMMAND,
+                timeoutMillis = TASK_POLL_TIMEOUT_MS,
+                onProgressLine = onProgressLine,
+            )
+            when {
+                outcome.exitCode == 0 -> DsmResult.Success(Unit)
+                outcome.timedOut -> DsmResult.Failure(
+                    DsmError.ServerError(-1, "Host Shell docker pull timed out for '$canonicalRef'"),
+                )
+                else -> {
+                    val tail = outcome.stdout.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .toList()
+                        .takeLast(3)
+                        .joinToString(" | ")
+                    val reason = outcome.errorMessage
+                        ?: tail.ifBlank { "exit code ${outcome.exitCode ?: -1}" }
+                    DsmResult.Failure(
+                        DsmError.ServerError(-1, "Host Shell docker pull failed for '$canonicalRef': $reason"),
+                    )
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                runCatching {
+                    hostShellManager.releaseSessionLease(
+                        autoStop = preferencesRepository?.hostShellAutoStopOnExit?.value == true,
+                        onlyIfWokenByLease = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun summarizeDsmError(error: DsmError): String = when (error) {
+        is DsmError.ServerError -> error.rawMessage?.takeIf { it.isNotBlank() } ?: "code ${error.code}"
+        is DsmError.Network -> error.message
+        is DsmError.ApiUnsupported -> "API unsupported: ${error.apiName}"
+        else -> error.toString()
+    }
+
     private suspend fun pollUntilFinished(
         poll: suspend () -> DsmResult<DockerTaskProgress>,
         onTick: (DockerTaskProgress) -> Unit,
@@ -547,7 +710,7 @@ class DefaultContainerRepository(
                 is DsmResult.Failure -> return res
             }
             if (clockProvider() - startedAt > TASK_POLL_TIMEOUT_MS) {
-                return DsmResult.Failure(DsmError.ServerError(-1, "Docker image task timed out"))
+                return DsmResult.Failure(DsmError.ServerError(-1, ERROR_DOCKER_TASK_TIMEOUT))
             }
             delay(TASK_POLL_INTERVAL_MS)
         }
@@ -558,6 +721,8 @@ class DefaultContainerRepository(
         const val UPDATE_CACHE_TTL_MS = 30L * 60L * 1000L
         const val TASK_POLL_INTERVAL_MS = 1_200L
         const val TASK_POLL_TIMEOUT_MS = 10L * 60L * 1000L
+        const val ERROR_DOCKER_TASK_TIMEOUT = "Docker image task timed out"
+        val SAFE_DOCKER_PULL_REF_REGEX = Regex("""^[A-Za-z0-9._:/-]+$""")
     }
 }
 

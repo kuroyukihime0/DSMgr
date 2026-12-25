@@ -270,4 +270,186 @@ class ContainerRepositoryUpdateTest {
         val emptyTaskRes = assertIs<DsmResult.Failure>(repo.pullImageAndWait("broken/empty", "latest"))
         assertIs<DsmError.ServerError>(emptyTaskRes.error)
     }
+
+    @Test
+    fun thirdPartyRegistryError1050FallsBackToHostShellAndRebuildsComposeProject() = runTest {
+        val calls = mutableListOf<String>()
+        val fallbackPulled = mutableListOf<String>()
+        val progressDetails = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            calls += "${form["api"]}:$method"
+            when (method) {
+                "pull_start" -> respond("""{"success":true,"data":{"task_id":"@administrators/SYNO_DOCKER_IMAGE_PULL123"}}""", HttpStatusCode.OK, headers)
+                "pull_status" -> respond("""{"success":false,"error":{"code":1050}}""", HttpStatusCode.OK, headers)
+                "clean_stream", "build_stream" -> respond("Exit Code: 0", HttpStatusCode.OK, headers)
+                else -> error("Unexpected call $method")
+            }
+        }
+
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { 1_000L },
+            hostShellDockerPullExecutor = { imageRef, onLine ->
+                fallbackPulled += imageRef
+                onLine("Downloading 12MB/20MB")
+                DsmResult.Success(Unit)
+            },
+        )
+        val res = repo.updateImageAndRestart(
+            image = DockerImage(id = "sha256:aaa", repository = "ghcr.io/iky002/ambra", tags = listOf("latest"), dsmUpgradable = false),
+            tag = "latest",
+            affectedProjects = listOf(DockerProject(id = "17ec52bc-3a67-4f3a-a281-2948e9cf12ef", name = "ambra", status = "RUNNING", isRunning = true)),
+            affectedContainers = emptyList(),
+            onProgress = { progressDetails += it.detail },
+        )
+        assertIs<DsmResult.Success<Unit>>(res)
+        assertEquals(listOf("ghcr.io/iky002/ambra:latest"), fallbackPulled)
+        assertTrue(progressDetails.any { it.contains("Downloading 12MB/20MB") })
+        assertEquals(
+            listOf(
+                "SYNO.Docker.Image:pull_start",
+                "SYNO.Docker.Image:pull_status",
+                "SYNO.Docker.Project:clean_stream",
+                "SYNO.Docker.Project:build_stream",
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun thirdPartyRegistryError1050WithoutHostShellReturnsActionableErrorAndSkipsRebuild() = runTest {
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            val method = form["method"].orEmpty()
+            calls += method
+            when (method) {
+                "pull_start" -> respond("""{"success":true,"data":{"task_id":"t-1050"}}""", HttpStatusCode.OK, headers)
+                "pull_status" -> respond("""{"success":false,"error":{"code":1050}}""", HttpStatusCode.OK, headers)
+                else -> error("Should not proceed to $method when pull fails")
+            }
+        }
+        val notInstalledHostShell = object : HostShellManager {
+            override suspend fun inspectStatus() = DsmResult.Success<HostShellStatus>(HostShellStatus.NotInstalled)
+            override suspend fun install(sharePath: String, onStep: (HostShellInstallStep) -> Unit) = error("unused")
+            override suspend fun ensureRunning() = error("unused")
+            override suspend fun acquireSessionLease() = error("unused")
+            override suspend fun releaseSessionLease(autoStop: Boolean, onlyIfWokenByLease: Boolean) = error("unused")
+            override fun releaseSessionLeaseAsync(autoStop: Boolean, onlyIfWokenByLease: Boolean) {}
+            override suspend fun stop() = error("unused")
+            override suspend fun upgrade() = error("unused")
+            override suspend fun uninstall() = error("unused")
+        }
+
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { 1_000L },
+            hostShellManagerProvider = { notInstalledHostShell },
+        )
+        val res = repo.updateImageAndRestart(
+            image = DockerImage(id = "sha256:aaa", repository = "ghcr.io/iky002/ambra", tags = listOf("latest"), dsmUpgradable = false),
+            tag = "latest",
+            affectedProjects = listOf(DockerProject(id = "p1", name = "ambra", status = "RUNNING", isRunning = true)),
+            affectedContainers = emptyList(),
+        )
+        val err = assertIs<DsmError.ServerError>(assertIs<DsmResult.Failure>(res).error)
+        assertTrue(err.rawMessage.orEmpty().contains("Host Shell"))
+        assertTrue(err.rawMessage.orEmpty().contains("ghcr.io"))
+        assertEquals(listOf("pull_start", "pull_status"), calls)
+    }
+
+    @Test
+    fun dockerHubPullFailureDoesNotFallbackToHostShell() = runTest {
+        var fallbackCalled = false
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            when (form["method"].orEmpty()) {
+                "pull_start" -> respond("""{"success":true,"data":{"task_id":"t-hub"}}""", HttpStatusCode.OK, headers)
+                "pull_status" -> respond("""{"success":false,"error":{"code":1050}}""", HttpStatusCode.OK, headers)
+                else -> error("unexpected")
+            }
+        }
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { 1_000L },
+            hostShellDockerPullExecutor = { _, _ ->
+                fallbackCalled = true
+                DsmResult.Success(Unit)
+            },
+        )
+        val res = repo.pullImageAndWait("nginx", "latest")
+        assertIs<DsmResult.Failure>(res)
+        assertEquals(false, fallbackCalled)
+    }
+
+    @Test
+    fun pullStart1050WithAllowHostShellFallbackFalseRefusesHostShell() = runTest {
+        var fallbackCalled = false
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            when (form["method"].orEmpty()) {
+                "pull_start" -> respond("""{"success":false,"error":{"code":1050}}""", HttpStatusCode.OK, headers)
+                else -> error("unexpected")
+            }
+        }
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { 1_000L },
+            hostShellDockerPullExecutor = { _, _ ->
+                fallbackCalled = true
+                DsmResult.Success(Unit)
+            },
+        )
+        val res = repo.pullImageAndWait("ghcr.io/iky002/ambra", "latest", allowHostShellFallback = false)
+        val err = assertIs<DsmError.ServerError>(assertIs<DsmResult.Failure>(res).error)
+        assertEquals(false, fallbackCalled)
+        assertTrue(err.rawMessage.orEmpty().contains("AI Host Shell"))
+    }
+
+    @Test
+    fun sessionExpiredAndLocalTimeoutDoNotTriggerHostShellFallback() = runTest {
+        var fallbackCalls = 0
+        var mode = 0
+        var fakeClock = 0L
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            when (form["method"].orEmpty()) {
+                "pull_start" -> if (mode == 0) {
+                    respond("""{"success":false,"error":{"code":119}}""", HttpStatusCode.OK, headers)
+                } else {
+                    respond("""{"success":true,"data":{"task_id":"t-slow"}}""", HttpStatusCode.OK, headers)
+                }
+                "pull_status" -> {
+                    fakeClock += 11L * 60L * 1000L // Exceed 10-minute local poll timeout
+                    respond("""{"success":true,"data":{"finished":false}}""", HttpStatusCode.OK, headers)
+                }
+                else -> error("unexpected")
+            }
+        }
+        val repo = DefaultContainerRepository(
+            authRepository = fakeAuth(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry)),
+            clockProvider = { fakeClock },
+            hostShellDockerPullExecutor = { _, _ ->
+                fallbackCalls++
+                DsmResult.Success(Unit)
+            },
+        )
+
+        val expiredRes = repo.pullImageAndWait("ghcr.io/iky002/ambra", "latest")
+        assertIs<DsmError.SessionExpired>(assertIs<DsmResult.Failure>(expiredRes).error)
+
+        mode = 1
+        fakeClock = 1_000L
+        val timeoutRes = repo.pullImageAndWait("ghcr.io/iky002/ambra", "latest")
+        val timeoutErr = assertIs<DsmError.ServerError>(assertIs<DsmResult.Failure>(timeoutRes).error)
+        assertTrue(timeoutErr.rawMessage.orEmpty().contains("timed out"))
+        assertEquals(0, fallbackCalls)
+    }
 }
