@@ -78,7 +78,7 @@ object DockerImageRefUtils {
         val (rawRegistry, rawPath) = if (slashIdx > 0) {
             val firstSegment = repoPart.substring(0, slashIdx)
             val rest = repoPart.substring(slashIdx + 1)
-            if (firstSegment.contains('.') || firstSegment.contains(':') || firstSegment == "localhost") {
+            if (firstSegment.contains('.') || firstSegment.contains(':') || firstSegment.equals("localhost", ignoreCase = true)) {
                 firstSegment to rest
             } else {
                 DOCKER_HUB_REGISTRY to repoPart

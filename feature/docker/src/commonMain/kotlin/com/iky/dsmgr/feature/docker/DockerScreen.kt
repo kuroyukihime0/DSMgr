@@ -1634,18 +1634,11 @@ fun DockerScreen(
                     enabled = !isPullingImage && imageSpec.isNotBlank(),
                     onClick = {
                         val trimmed = imageSpec.trim()
-                        val lastColon = trimmed.lastIndexOf(':')
-                        val lastSlash = trimmed.lastIndexOf('/')
-                        val (repo, tag) = if (lastColon > lastSlash) {
-                            trimmed.substring(0, lastColon) to trimmed.substring(lastColon + 1).ifBlank { "latest" }
-                        } else {
-                            trimmed to "latest"
-                        }
                         showPullImageDialog = false
                         scope.launch {
                             isPullingImage = true
                             try {
-                                when (val res = containerRepository.pullImage(repo, tag)) {
+                                when (val res = containerRepository.pullImage(trimmed, "")) {
                                     is DsmResult.Success -> reload(DockerTab.IMAGES)
                                     is DsmResult.Failure -> errorText = s.dockerActionFailed(s.dockerImagePull, trimmed, s.errorMessage(res.error))
                                 }

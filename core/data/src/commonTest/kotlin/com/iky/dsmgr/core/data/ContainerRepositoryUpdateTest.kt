@@ -161,7 +161,12 @@ class ContainerRepositoryUpdateTest {
             val method = form["method"].orEmpty()
             calls.add("${form["api"]}:$method:${form["id"].orEmpty()}")
             when (method) {
-                "pull_start" -> respond("""{"success":true,"data":{"task_id":"pull-2"}}""", HttpStatusCode.OK, headers)
+                "pull_start" -> {
+                    assertEquals("ghcr.io", form["registry"])
+                    assertEquals("iky002/ambra", form["repository"])
+                    assertEquals("latest", form["tag"])
+                    respond("""{"success":true,"data":{"task_id":"pull-2"}}""", HttpStatusCode.OK, headers)
+                }
                 "pull_status" -> respond("""{"success":true,"data":{"finished":true}}""", HttpStatusCode.OK, headers)
                 "clean_stream", "build_stream" -> respond("Exit Code: 0", HttpStatusCode.OK, headers)
                 else -> error("Unexpected call $method")
@@ -224,7 +229,7 @@ class ContainerRepositoryUpdateTest {
             val form = assertIs<FormDataContent>(request.body).formData
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
             val method = form["method"].orEmpty()
-            calls += "$method:${form["repository"].orEmpty()}:${form["tag"].orEmpty()}:${form["task_id"].orEmpty()}"
+            calls += "$method:${form["registry"].orEmpty()}:${form["repository"].orEmpty()}:${form["tag"].orEmpty()}:${form["task_id"].orEmpty()}"
             when (method) {
                 "pull_start" -> {
                     val repo = form["repository"].orEmpty()
@@ -236,7 +241,7 @@ class ContainerRepositoryUpdateTest {
                 }
                 "pull_status" -> {
                     statusPollCount++
-                    val done = statusPollCount >= 2
+                    val done = statusPollCount % 2 == 0
                     respond("""{"success":true,"data":{"finished":$done}}""", HttpStatusCode.OK, headers)
                 }
                 else -> error("Unexpected call $method")
@@ -248,12 +253,16 @@ class ContainerRepositoryUpdateTest {
             clockProvider = { 1_000L },
         )
         assertIs<DsmResult.Success<Unit>>(repo.pullImageAndWait("redis", "7-alpine"))
-        assertEquals(2, statusPollCount)
+        assertIs<DsmResult.Success<Unit>>(repo.pullImageAndWait("ghcr.io/iky002/ambra", "latest"))
+        assertEquals(4, statusPollCount)
         assertEquals(
             listOf(
-                "pull_start:redis:7-alpine:",
-                "pull_status:::pull-99",
-                "pull_status:::pull-99",
+                "pull_start::redis:7-alpine:",
+                "pull_status::::pull-99",
+                "pull_status::::pull-99",
+                "pull_start:ghcr.io:iky002/ambra:latest:",
+                "pull_status::::pull-99",
+                "pull_status::::pull-99",
             ),
             calls,
         )

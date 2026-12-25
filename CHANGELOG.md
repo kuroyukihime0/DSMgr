@@ -4,6 +4,19 @@
 
 ---
 
+## [v1.8.9] - 2026-12-25
+
+### 修复 ghcr.io 等第三方镜像源拉取与一键更新报错
+- **修复 `SYNO.Docker.Image` `pull_start` 误拼 `docker.io/` 前缀问题**：
+  - 在 `ContainerManagerApi.pullImageStart` 中新增 `splitPullImageParams`：对第三方注册表镜像（如 `ghcr.io`、`lscr.io`、`quay.io`、`localhost:5000` 及私有仓库）按 DSM「从 URL 添加」规范自动拆分为 `registry=<域名>` + `repository=<路径>` + `tag=<标签>`，彻底解决更新 `ghcr.io/iky002/ambra:latest` 等镜像时被 DSM 错拼为 `docker.io/ghcr.io/...` 导致 `pull access denied` 的问题；
+  - 对带 `docker.io/`（含 `docker.io/library/`、`index.docker.io/`）前缀的镜像自动剥离前缀走 DSM 默认 Docker Hub，避免出现重复 `docker.io/docker.io/...`；
+  - 统一覆盖客户端镜像一键更新、手动拉取镜像弹窗以及 AI 助手 `update_docker_image`、`manage_docker_image(pull)`、`create_container` 全部拉取入口。
+- **边界输入校验与规范化加固**：
+  - 支持直接粘贴带 `https://` / `http://` 前缀的镜像地址，拒绝其他非 HTTP scheme、`@sha256:...` digest 拉取、冲突 tag / 尾冒号空 tag / 多冒号、非法 `host:port`、多余斜杠及控制字符/空白输入，同时统一将 `registry` 与仓库路径归一化为小写（保留 `tag` 大小写敏感）；
+  - 移除 `DockerScreen` 手动拉取弹窗中的重复手写切分逻辑，统一交由 `splitPullImageParams` 校验；同步修复 `OciRegistryClient` 对 `localhost` 大小写不一致的问题，并补齐 30+ 项边界回归单元测试。
+
+---
+
 ## [v1.8.8] - 2026-12-24
 
 ### 修复 Docker 镜像一键更新与 Compose 项目报错 2104
