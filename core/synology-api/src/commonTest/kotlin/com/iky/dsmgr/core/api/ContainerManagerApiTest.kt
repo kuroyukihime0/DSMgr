@@ -40,6 +40,7 @@ class ContainerManagerApiTest {
             "SYNO.Docker.Container" to ApiDescriptor("SYNO.Docker.Container", "entry.cgi", 1, 1),
             "SYNO.Docker.Container.Log" to ApiDescriptor("SYNO.Docker.Container.Log", "entry.cgi", 1, 1),
             "SYNO.Docker.Project" to ApiDescriptor("SYNO.Docker.Project", "entry.cgi", 1, 1),
+            "SYNO.Docker.Image" to ApiDescriptor("SYNO.Docker.Image", "entry.cgi", 1, 1),
         ),
     )
 
@@ -592,5 +593,87 @@ class ContainerManagerApiTest {
         assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(volumes = listOf(DockerVolumeBinding("/docker/app", "/data/../etc")))))
         assertIs<DsmResult.Failure>(api.createContainer(bridgeReq.copy(envVars = listOf(DockerEnvVariable("BAD=KEY", "1")))))
         assertEquals(beforeInvalid, capturedForms.size)
+    }
+
+    @Test
+    fun pullImageStartSplitsThirdPartyRegistryAndStripsDockerHubPrefix() = runTest {
+        val captured = mutableListOf<Triple<String?, String, String>>()
+        val engine = MockEngine { request ->
+            val form = assertIs<FormDataContent>(request.body).formData
+            assertEquals("SYNO.Docker.Image", form["api"])
+            assertEquals("pull_start", form["method"])
+            captured += Triple(form["registry"], form["repository"].orEmpty(), form["tag"].orEmpty())
+            respond(
+                """{"success": true, "data": {"task_id": "t-${captured.size}"}}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val api = ContainerManagerApi(SynologyApiClient("https://nas.local:5001", HttpClient(engine), registry))
+
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("ghcr.io/iky002/ambra", "latest"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("https://GHCR.IO/Iky002/Ambra:Latest-Dev", ""))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("http://192.168.1.10:5000/app", ""))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("lscr.io/linuxserver/jellyfin", "stable"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("localhost:5000/team/app:v2", "v2"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("registry.example.com:5000/ns/sub/app:1.0", ""))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("docker.io/dpanel/dpanel", "lite"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("docker.io/library/nginx", "1.27-alpine"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("index.docker.io/nginx", "latest"))
+        assertIs<DsmResult.Success<String>>(api.pullImageStart("nginx", "1.27-alpine"))
+
+        // Invalid / unsafe / unsupported references must fail locally without HTTP calls
+        val validCount = captured.size
+        val validDigest = "sha256:" + "a".repeat(64)
+        val invalidCases = listOf(
+            "   " to "latest",
+            "<none>" to "latest",
+            "nginx" to "<none>",
+            "ghcr.io/" to "latest",
+            "ghcr.io/iky002/ambra/" to "latest",
+            "ghcr.io//iky002/ambra" to "latest",
+            "/nginx" to "latest",
+            "https://" to "latest",
+            "ftp://ghcr.io/iky002/ambra" to "latest",
+            "ghcr.io/iky002/ambra@$validDigest" to "",
+            "ghcr.io/iky002/ambra:v1@$validDigest" to "",
+            "ghcr.io/iky002/ambra:v1" to "v2",
+            "ghcr.io/iky002/ambra:" to "",
+            "nginx:" to "latest",
+            "nginx:v1:v2" to "",
+            "nginx:v1/foo" to "",
+            ":5000/app" to "latest",
+            "registry.local:/app" to "latest",
+            "192.168.1.10:abc/app" to "latest",
+            "192.168.1.10:70000/app" to "latest",
+            "docker.io/library/" to "latest",
+            "ghcr.io/iky002/am bra" to "latest",
+            "nginx\n" to "latest",
+            "nginx" to "v1/bad",
+        )
+        invalidCases.forEach { (repo, tag) ->
+            assertIs<DsmResult.Failure>(
+                api.pullImageStart(repo, tag),
+                "Expected failure for repo='$repo', tag='$tag'",
+            )
+        }
+        assertEquals(validCount, captured.size)
+
+        assertEquals(
+            listOf(
+                Triple("ghcr.io", "iky002/ambra", "latest"),
+                Triple("ghcr.io", "iky002/ambra", "Latest-Dev"),
+                Triple("192.168.1.10:5000", "app", "latest"),
+                Triple("lscr.io", "linuxserver/jellyfin", "stable"),
+                Triple("localhost:5000", "team/app", "v2"),
+                Triple("registry.example.com:5000", "ns/sub/app", "1.0"),
+                Triple(null, "dpanel/dpanel", "lite"),
+                Triple(null, "nginx", "1.27-alpine"),
+                Triple(null, "nginx", "latest"),
+                Triple(null, "nginx", "1.27-alpine"),
+            ),
+            captured,
+        )
     }
 }

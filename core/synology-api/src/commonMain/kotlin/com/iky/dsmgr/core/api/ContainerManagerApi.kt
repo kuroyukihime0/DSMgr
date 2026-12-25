@@ -805,17 +805,23 @@ class ContainerManagerApi(
         }
 
     suspend fun pullImageStart(repository: String, tag: String): DsmResult<String> {
+        val (registry, repoPath, effectiveTag) = splitPullImageParams(repository, tag)
+            ?: return DsmResult.Failure(DsmError.ServerError(-1, "Invalid Docker image repository: '$repository'"))
         val endpoint = client.registry.resolve(CoreApiSpecs.DockerImage)
             ?: return DsmResult.Failure(DsmError.ApiUnsupported(CoreApiSpecs.DockerImage.apiName))
 
         return safeCall(CoreApiSpecs.DockerImage.apiName) {
+            val params = buildMap {
+                put("repository", repoPath)
+                put("tag", effectiveTag)
+                if (registry != null) {
+                    put("registry", registry)
+                }
+            }
             val raw = client.postAuthenticatedForm(
                 endpoint = endpoint,
                 method = "pull_start",
-                extraParams = mapOf(
-                    "repository" to repository.trim(),
-                    "tag" to tag.trim().ifBlank { "latest" },
-                ),
+                extraParams = params,
             )
             decodeTaskId(CoreApiSpecs.DockerImage.apiName, raw)
         }
@@ -1367,6 +1373,14 @@ class ContainerManagerApi(
     }
 
     companion object {
+        private val DOCKER_HUB_HOSTS = setOf(
+            "docker.io",
+            "index.docker.io",
+            "registry-1.docker.io",
+            "registry.hub.docker.com",
+        )
+        private val OCI_TAG_REGEX = Regex("""^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$""")
+        private val REGISTRY_HOST_REGEX = Regex("""^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$""")
         private val CONTAINER_NAME_REGEX = Regex("""^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$""")
         private val READ_ONLY_PROFILE_KEYS = setOf(
             "id",
@@ -1392,12 +1406,111 @@ class ContainerManagerApi(
             """(?i)exit\s+(?:code|status)\s*[:=]?\s*0(?:\b|$)""",
         )
 
+        /**
+         * Splits a Docker image reference into DSM `SYNO.Docker.Image` `pull_start` parameters
+         * `(registry?, repository, tag)`.
+         *
+         * DSM's `pull_start` defaults to `docker.io` when `registry` is omitted and prefixes it
+         * blindly onto `repository` (turning `ghcr.io/owner/app` into `docker.io/ghcr.io/owner/app`).
+         * Passing custom registry hosts separately via `registry` + host-stripped `repository`
+         * matches DSM Container Manager's "Add from URL" flow.
+         */
+        internal fun splitPullImageParams(repository: String, tag: String): Triple<String?, String, String>? {
+            if (repository.any { it.code < 0x20 || it == '\u007F' }) return null
+            if (tag.any { it.code < 0x20 || it == '\u007F' }) return null
+            val rawRepo = repository.trim()
+            val rawTag = tag.trim()
+            if (rawRepo.isEmpty() || rawRepo == "<none>") return null
+            if (rawRepo.any { it.isWhitespace() } || rawTag.any { it.isWhitespace() }) return null
+            // DSM pull_start does not support digest-pinned `@sha256:...` pulls; reject explicitly instead of silently dropping digest.
+            if (rawRepo.contains('@') || rawTag.contains('@')) return null
+
+            val strippedRepo = when {
+                rawRepo.startsWith("https://", ignoreCase = true) -> rawRepo.substring(8)
+                rawRepo.startsWith("http://", ignoreCase = true) -> rawRepo.substring(7)
+                rawRepo.contains("://") -> return null
+                else -> rawRepo
+            }
+            if (strippedRepo.isEmpty() || strippedRepo.startsWith('/') || strippedRepo.endsWith('/') || strippedRepo.contains("//")) {
+                return null
+            }
+
+            val lastColon = strippedRepo.lastIndexOf(':')
+            val lastSlash = strippedRepo.lastIndexOf('/')
+            val (repoWithoutTag, embeddedTag) = if (lastColon > lastSlash) {
+                val base = strippedRepo.substring(0, lastColon)
+                val parsedTag = strippedRepo.substring(lastColon + 1)
+                if (base.isEmpty() || parsedTag.isEmpty()) return null
+                base to parsedTag
+            } else {
+                strippedRepo to ""
+            }
+            if (repoWithoutTag.isEmpty() || repoWithoutTag.endsWith('/')) return null
+
+            if (rawTag == "<none>" || embeddedTag == "<none>") return null
+            if (embeddedTag.isNotEmpty() && rawTag.isNotEmpty() && embeddedTag != rawTag) {
+                return null
+            }
+            val effectiveTag = rawTag.ifEmpty { embeddedTag.ifEmpty { "latest" } }
+            if (!OCI_TAG_REGEX.matches(effectiveTag)) return null
+
+            val slashIdx = repoWithoutTag.indexOf('/')
+            if (slashIdx > 0) {
+                val first = repoWithoutTag.substring(0, slashIdx)
+                val rest = repoWithoutTag.substring(slashIdx + 1)
+                val isRegistryHost = first.contains('.') || first.contains(':') || first.equals("localhost", ignoreCase = true)
+                if (isRegistryHost) {
+                    if (!isValidRegistryHostPort(first)) return null
+                    if (rest.isEmpty() || rest.startsWith('/') || rest.endsWith('/') || rest.contains("//") || rest.contains(':')) {
+                        return null
+                    }
+                    val segments = rest.split('/')
+                    if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+                    val lowerHost = first.lowercase()
+                    val lowerRest = rest.lowercase()
+                    return if (lowerHost in DOCKER_HUB_HOSTS) {
+                        val normalizedHubRepo = if (lowerRest.startsWith("library/") && lowerRest.indexOf('/', 8) < 0) {
+                            lowerRest.removePrefix("library/")
+                        } else {
+                            lowerRest
+                        }
+                        Triple(null, normalizedHubRepo, effectiveTag)
+                    } else {
+                        Triple(lowerHost, lowerRest, effectiveTag)
+                    }
+                }
+            }
+            if (repoWithoutTag.contains(':')) return null
+            val segments = repoWithoutTag.split('/')
+            if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+            return Triple(null, repoWithoutTag.lowercase(), effectiveTag)
+        }
+
+        private fun isValidRegistryHostPort(hostPort: String): Boolean {
+            if (hostPort.isEmpty()) return false
+            val colonIdx = hostPort.indexOf(':')
+            val (host, portStr) = if (colonIdx >= 0) {
+                if (hostPort.indexOf(':', colonIdx + 1) >= 0) return false
+                hostPort.substring(0, colonIdx) to hostPort.substring(colonIdx + 1)
+            } else {
+                hostPort to null
+            }
+            if (host.isEmpty() || !REGISTRY_HOST_REGEX.matches(host)) return false
+            if (portStr != null) {
+                if (portStr.isEmpty() || !portStr.all { it.isDigit() }) return false
+                val port = portStr.toIntOrNull() ?: return false
+                if (port !in 1..65535) return false
+            }
+            return true
+        }
+
         fun validateDockerImageRef(raw: String): String? {
             val image = raw.trim()
             if (image.isEmpty() || image.any { it.isWhitespace() || it.code < 0x20 || it == '\u007F' }) {
                 return "Invalid Docker image reference: '$raw'."
             }
-            if (image.startsWith(':') || image.endsWith(':') || image.startsWith('@') || image.endsWith('@') ||
+            if (image.contains("://") || image.contains("//") ||
+                image.startsWith(':') || image.endsWith(':') || image.startsWith('@') || image.endsWith('@') ||
                 image.startsWith('/') || image.endsWith('/')
             ) {
                 return "Invalid Docker image reference: '$raw'."
