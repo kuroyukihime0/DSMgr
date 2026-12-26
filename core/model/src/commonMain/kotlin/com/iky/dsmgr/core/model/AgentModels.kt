@@ -10,7 +10,7 @@ const val MAX_AGENT_CONTEXT_WINDOW_TOKENS: Int = 4_000_000
 data class AiProviderConfig(
     val baseUrl: String = "https://api.deepseek.com/v1",
     val apiKey: String = "",
-    val model: String = "deepseek-chat",
+    val model: String = "deepseek-flash",
     val contextWindowTokens: Int = DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS,
 ) {
     val effectiveContextWindowTokens: Int
@@ -71,15 +71,143 @@ data class AiProviderPreset(
     val name: String,
     val baseUrl: String,
     val defaultModel: String,
+    val popularModels: List<String> = listOf(defaultModel),
 )
 
 val BuiltinAiProviderPresets: List<AiProviderPreset> = listOf(
-    AiProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-    AiProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    AiProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-    AiProviderPreset("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
-    AiProviderPreset("Ollama", "http://127.0.0.1:11434/v1", "qwen2.5:14b"),
+    AiProviderPreset(
+        name = "DeepSeek",
+        baseUrl = "https://api.deepseek.com/v1",
+        defaultModel = "deepseek-flash",
+        popularModels = listOf(
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ),
+    ),
+    AiProviderPreset(
+        name = "OpenAI",
+        baseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-6.2-sol",
+        popularModels = listOf(
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "o4-mini",
+        ),
+    ),
+    AiProviderPreset(
+        name = "Anthropic",
+        baseUrl = "https://api.anthropic.com/v1",
+        defaultModel = "claude-sonnet-5-6",
+        popularModels = listOf(
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ),
+    ),
+    AiProviderPreset(
+        name = "Gemini",
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+        defaultModel = "gemini-4-hydrogen",
+        popularModels = listOf(
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-helium",
+            "gemini-3.8-flash",
+        ),
+    ),
+    AiProviderPreset(
+        name = "OpenRouter",
+        baseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "deepseek/deepseek-v4.1-flash",
+        popularModels = listOf(
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-sonnet-5.6",
+            "openai/gpt-6.3-astra",
+            "openai/gpt-6.2-sol",
+            "openai/gpt-6-luna",
+            "google/gemini-4-neon",
+            "google/gemini-4-hydrogen",
+            "deepseek/deepseek-v4.1-flash",
+        ),
+    ),
+    AiProviderPreset(
+        name = "Ollama",
+        baseUrl = "http://127.0.0.1:11434/v1",
+        defaultModel = "qwen4",
+        popularModels = listOf(
+            "qwen4",
+            "qwen3-coder",
+            "gemma4:12b",
+            "gemma4:26b",
+            "llama4:scout",
+            "deepseek-r1:14b",
+            "gpt-oss:20b",
+        ),
+    ),
 )
+
+val CustomEndpointPopularModels: List<String> = listOf(
+    "gpt-6.3-astra",
+    "gpt-6.2-sol",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "deepseek-flash",
+    "deepseek-v4-pro",
+)
+
+fun findMatchingAiProviderPreset(baseUrl: String): AiProviderPreset? {
+    val trimmed = baseUrl.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return null
+    val normalized = if (trimmed.endsWith("/chat/completions", ignoreCase = true)) {
+        trimmed.dropLast("/chat/completions".length).trimEnd('/')
+    } else {
+        trimmed
+    }
+    BuiltinAiProviderPresets.firstOrNull { preset ->
+        preset.baseUrl.trimEnd('/').equals(normalized, ignoreCase = true)
+    }?.let { return it }
+    if (normalized.equals("https://api.deepseek.com", ignoreCase = true)) {
+        return BuiltinAiProviderPresets.firstOrNull { it.name == "DeepSeek" }
+    }
+    val afterScheme = normalized.substringAfter("://", missingDelimiterValue = "")
+    val authority = afterScheme
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfter('@')
+    val port = if (authority.startsWith('[')) {
+        authority.substringAfter("]:", missingDelimiterValue = "")
+    } else {
+        authority.substringAfter(':', missingDelimiterValue = "")
+    }
+    if (port == "11434") {
+        return BuiltinAiProviderPresets.firstOrNull { it.name == "Ollama" }
+    }
+    return null
+}
+
+fun suggestedModelsForBaseUrl(baseUrl: String): List<String> =
+    findMatchingAiProviderPreset(baseUrl)?.popularModels ?: CustomEndpointPopularModels
+
+@Serializable
+enum class AgentApprovalMode {
+    MANUAL,
+    AI_AUTO_REVIEW,
+    FULL_AUTO,
+}
+
+@Serializable
+enum class AgentToolApprovalSource {
+    MANUAL,
+    AI_AUTO_REVIEW,
+    FULL_AUTO,
+}
 
 @Serializable
 enum class AgentToolRisk {
@@ -90,6 +218,7 @@ enum class AgentToolRisk {
 
 @Serializable
 enum class AgentToolCallStatus {
+    REVIEWING,
     PENDING_APPROVAL,
     RUNNING,
     SUCCEEDED,
@@ -110,6 +239,8 @@ data class AgentToolCallRecord(
     val resultText: String? = null,
     val commandText: String? = null,
     val commandDescription: String? = null,
+    val approvalSource: AgentToolApprovalSource? = null,
+    val reviewReason: String? = null,
 )
 
 @Serializable
@@ -153,6 +284,7 @@ data class AgentSessionSummary(
     val estimatedTokens: Int = 0,
     val isActive: Boolean = false,
     val matchedSnippet: String? = null,
+    val approvalMode: AgentApprovalMode = AgentApprovalMode.MANUAL,
 )
 
 data class AgentContextUsage(

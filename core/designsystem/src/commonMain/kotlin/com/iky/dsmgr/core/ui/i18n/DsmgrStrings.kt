@@ -486,18 +486,38 @@ interface DsmgrStrings {
     val agentQueueEditDesc: String
     val agentQueueDeleteDesc: String
     val agentWaitingApproval: String
+    val agentReviewingAction: String
     val agentThinking: String
     val agentRiskDangerousTitle: (String) -> String
     val agentRiskMutationTitle: (String) -> String
     val agentApproveAction: String
     val agentRejectAction: String
+    val agentStatusReviewing: String
     val agentStatusRunning: String
     val agentStatusSucceeded: String
     val agentStatusRejected: String
     val agentStatusFailed: String
     val agentStatusPending: String
+    val agentApprovalModeMenuHeader: String
+    val agentApprovalModeManual: String
+    val agentApprovalModeManualTitle: String
+    val agentApprovalModeManualDesc: String
+    val agentApprovalModeAiReview: String
+    val agentApprovalModeAiReviewTitle: String
+    val agentApprovalModeAiReviewDesc: String
+    val agentApprovalModeFullAuto: String
+    val agentApprovalModeFullAutoTitle: String
+    val agentApprovalModeFullAutoDesc: String
+    val agentApprovalFullAutoConfirmTitle: String
+    val agentApprovalFullAutoConfirmBody: String
+    val agentApprovalFullAutoConfirmAction: String
+    val agentBadgeAiApproved: String
+    val agentBadgeFullAuto: String
+    val agentAiReviewReasonLabel: (String) -> String
+    val agentAiReviewPassedLabel: (String) -> String
     val agentConfigDialogTitle: String
     val agentConfigModelLabel: String
+    val agentConfigPopularModelsLabel: String
     val agentConfigApiKeyLabel: String
     val agentConfigContextWindowLabel: String
     val agentConfigContextWindowHint: (String, String) -> String

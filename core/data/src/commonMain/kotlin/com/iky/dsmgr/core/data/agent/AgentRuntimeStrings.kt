@@ -18,6 +18,11 @@ internal data class AgentRuntimeStrings(
     val autoMicroCompacted: (String, String) -> String,
     val autoLlmCompacted: (String, String, String) -> String,
     val autoSingleTurnFolded: (String, String, String) -> String,
+    val autoReviewDefaultSafe: String,
+    val autoReviewDefaultCaution: String,
+    val autoReviewHardGuardrail: (String) -> String,
+    val autoReviewOversized: String,
+    val autoReviewFallback: (String) -> String,
 ) {
     companion object {
         fun forLanguage(lang: AppLanguage): AgentRuntimeStrings = when (resolveAgentLanguage(lang)) {
@@ -43,6 +48,11 @@ internal data class AgentRuntimeStrings(
             autoMicroCompacted = { before, after -> "已自动精简较早轮次工具输出：$before → $after tokens" },
             autoLlmCompacted = { win, before, after -> "上下文接近 $win 窗口上限，已自动压缩早期对话：$before → $after tokens" },
             autoSingleTurnFolded = { win, before, after -> "单轮工具输出接近 $win 窗口上限，已自动折叠较早步骤输出：$before → $after tokens" },
+            autoReviewDefaultSafe = "AI 评估为低风险操作，已自动放行",
+            autoReviewDefaultCaution = "AI 评估存在一定风险，需手动确认",
+            autoReviewHardGuardrail = { detail -> "命中高危安全保护规则（$detail），必须手动确认" },
+            autoReviewOversized = "命令或参数内容过长，无法完整自动审核，需手动确认",
+            autoReviewFallback = { err -> "AI 自动审核暂不可用（$err），已降级为手动确认" },
         )
 
         private val ZhHant = AgentRuntimeStrings(
@@ -60,6 +70,11 @@ internal data class AgentRuntimeStrings(
             autoMicroCompacted = { before, after -> "已自動精簡較早輪次工具輸出：$before → $after tokens" },
             autoLlmCompacted = { win, before, after -> "上下文接近 $win 視窗上限，已自動壓縮早期對話：$before → $after tokens" },
             autoSingleTurnFolded = { win, before, after -> "單輪工具輸出接近 $win 視窗上限，已自動摺疊較早步驟輸出：$before → $after tokens" },
+            autoReviewDefaultSafe = "AI 評估為低風險操作，已自動放行",
+            autoReviewDefaultCaution = "AI 評估存在一定風險，需手動確認",
+            autoReviewHardGuardrail = { detail -> "命中高危安全保護規則（$detail），必須手動確認" },
+            autoReviewOversized = "指令或參數內容過長，無法完整自動審核，需手動確認",
+            autoReviewFallback = { err -> "AI 自動審核暫不可用（$err），已降級為手動確認" },
         )
 
         private val En = AgentRuntimeStrings(
@@ -77,6 +92,11 @@ internal data class AgentRuntimeStrings(
             autoMicroCompacted = { before, after -> "Auto-trimmed older tool outputs: $before → $after tokens" },
             autoLlmCompacted = { win, before, after -> "Approaching $win context limit; auto-compacted earlier turns: $before → $after tokens" },
             autoSingleTurnFolded = { win, before, after -> "Single-turn tool outputs approached $win limit; folded earlier steps: $before → $after tokens" },
+            autoReviewDefaultSafe = "Assessed as low-risk by AI reviewer",
+            autoReviewDefaultCaution = "Potential risk detected; manual confirmation required",
+            autoReviewHardGuardrail = { detail -> "Blocked by high-risk safety guardrail ($detail); manual confirmation required" },
+            autoReviewOversized = "Command or arguments exceed safe auto-review size limit; manual confirmation required",
+            autoReviewFallback = { err -> "AI review unavailable ($err); switched to manual confirmation" },
         )
 
         private val Es = AgentRuntimeStrings(
@@ -94,6 +114,11 @@ internal data class AgentRuntimeStrings(
             autoMicroCompacted = { before, after -> "Salidas antiguas de herramientas recortadas: $before → $after tokens" },
             autoLlmCompacted = { win, before, after -> "Cerca del límite de $win; turnos anteriores compactados: $before → $after tokens" },
             autoSingleTurnFolded = { win, before, after -> "Salidas del turno cerca del límite $win; pasos previos plegados: $before → $after tokens" },
+            autoReviewDefaultSafe = "Evaluado como bajo riesgo por la revisión IA",
+            autoReviewDefaultCaution = "Riesgo potencial detectado; requiere confirmación manual",
+            autoReviewHardGuardrail = { detail -> "Protección de seguridad activada ($detail); requiere confirmación manual" },
+            autoReviewOversized = "El comando o los parámetros son demasiado largos para revisión automática; requiere confirmación manual",
+            autoReviewFallback = { err -> "Revisión IA no disponible ($err); confirmación manual requerida" },
         )
 
         private val De = AgentRuntimeStrings(
@@ -111,6 +136,11 @@ internal data class AgentRuntimeStrings(
             autoMicroCompacted = { before, after -> "Ältere Tool-Ausgaben automatisch gekürzt: $before → $after Tokens" },
             autoLlmCompacted = { win, before, after -> "Nahe dem $win-Limit; frühere Runden komprimiert: $before → $after Tokens" },
             autoSingleTurnFolded = { win, before, after -> "Einzelrunden-Ausgaben nahe $win-Limit; frühere Schritte gekürzt: $before → $after Tokens" },
+            autoReviewDefaultSafe = "Von KI-Prüfung als risikoarm eingestuft",
+            autoReviewDefaultCaution = "Mögliches Risiko erkannt; manuelle Bestätigung erforderlich",
+            autoReviewHardGuardrail = { detail -> "Hochrisiko-Schutzregel ausgelöst ($detail); manuelle Bestätigung erforderlich" },
+            autoReviewOversized = "Befehl oder Parameter zu lang für vollständige KI-Prüfung; manuelle Bestätigung erforderlich",
+            autoReviewFallback = { err -> "KI-Prüfung nicht verfügbar ($err); manuelle Bestätigung erforderlich" },
         )
     }
 }

@@ -86,11 +86,13 @@ import androidx.compose.ui.unit.sp
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.agent.DsmAgentService
 import com.iky.dsmgr.core.data.agent.formatAgentTokenCount
+import com.iky.dsmgr.core.model.AgentApprovalMode
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
 import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentSessionSummary
+import com.iky.dsmgr.core.model.AgentToolApprovalSource
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
@@ -100,6 +102,8 @@ import com.iky.dsmgr.core.model.DEFAULT_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.model.MAX_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.model.MIN_AGENT_CONTEXT_WINDOW_TOKENS
 import com.iky.dsmgr.core.model.QueuedAgentPrompt
+import com.iky.dsmgr.core.model.findMatchingAiProviderPreset
+import com.iky.dsmgr.core.model.suggestedModelsForBaseUrl
 import com.iky.dsmgr.core.ui.components.DsmgrCard
 import com.iky.dsmgr.core.ui.components.PlatformDarkSystemBarsEffect
 import com.iky.dsmgr.core.ui.i18n.strings
@@ -128,6 +132,7 @@ internal fun AgentOverlayScreen(
     val contextUsage by agentService.contextUsage.collectAsState()
     val sessionStats by agentService.sessionStats.collectAsState()
     val queuedPrompts by agentService.queuedPrompts.collectAsState()
+    val approvalMode by agentService.approvalMode.collectAsState()
     val aiConfig by preferencesRepository.aiConfig.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
@@ -136,6 +141,13 @@ internal fun AgentOverlayScreen(
     var showConfigDialog by remember { mutableStateOf(false) }
     var showSessionsDialog by remember { mutableStateOf(false) }
     var showStatsPopover by remember { mutableStateOf(false) }
+    var showApprovalModeMenu by remember { mutableStateOf(false) }
+    var pendingFullAutoConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeSessionId) {
+        showApprovalModeMenu = false
+        pendingFullAutoConfirm = false
+    }
 
     LaunchedEffect(queuedPrompts) {
         val activeEdit = editingQueuedId
@@ -525,30 +537,111 @@ internal fun AgentOverlayScreen(
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
                 val speed = sessionStats.lastTokensPerSecond
-                if (speed != null && speed.isFinite() && speed > 0f) {
-                    val formattedSpeed = formatSpeedValue(speed)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isStreaming) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                ),
-                        )
-                        Text(
-                            text = if (isStreaming) s.agentSpeedStreaming(formattedSpeed) else s.agentSpeedLast(formattedSpeed),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box {
+                        val (pillBg, pillBorder, pillContent, pillIcon, pillLabel) = when (approvalMode) {
+                            AgentApprovalMode.MANUAL -> ApprovalPillStyle(
+                                bg = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = palette.cardBorder,
+                                content = MaterialTheme.colorScheme.onSurfaceVariant,
+                                icon = DsmgrIcons.Security,
+                                label = s.agentApprovalModeManual,
+                            )
+                            AgentApprovalMode.AI_AUTO_REVIEW -> ApprovalPillStyle(
+                                bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                border = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                content = MaterialTheme.colorScheme.primary,
+                                icon = DsmgrIcons.Security,
+                                label = s.agentApprovalModeAiReview,
+                            )
+                            AgentApprovalMode.FULL_AUTO -> ApprovalPillStyle(
+                                bg = palette.statusWarning.copy(alpha = 0.16f),
+                                border = palette.statusWarning.copy(alpha = 0.55f),
+                                content = palette.statusWarning,
+                                icon = DsmgrIcons.Bolt,
+                                label = s.agentApprovalModeFullAuto,
+                            )
+                        }
+
+                        Surface(
+                            onClick = { showApprovalModeMenu = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = pillBg,
+                            border = BorderStroke(0.8.dp, pillBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = pillIcon,
+                                    contentDescription = null,
+                                    tint = pillContent,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "$pillLabel ▾",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = pillContent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showApprovalModeMenu,
+                            onDismissRequest = { showApprovalModeMenu = false },
+                            modifier = Modifier.widthIn(min = 256.dp, max = 310.dp),
+                        ) {
+                            AgentApprovalModeMenuContent(
+                                currentMode = approvalMode,
+                                onSelectMode = { chosen ->
+                                    showApprovalModeMenu = false
+                                    if (chosen == approvalMode) return@AgentApprovalModeMenuContent
+                                    if (chosen == AgentApprovalMode.FULL_AUTO) {
+                                        pendingFullAutoConfirm = true
+                                    } else {
+                                        agentService.setApprovalMode(chosen)
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    if (speed != null && speed.isFinite() && speed > 0f) {
+                        val formattedSpeed = formatSpeedValue(speed)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isStreaming) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    ),
+                            )
+                            Text(
+                                text = if (isStreaming) s.agentSpeedStreaming(formattedSpeed) else s.agentSpeedLast(formattedSpeed),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 if (queuedPrompts.isNotEmpty()) {
@@ -698,6 +791,30 @@ internal fun AgentOverlayScreen(
                 }
             }
         }
+    }
+
+    if (pendingFullAutoConfirm) {
+        AlertDialog(
+            onDismissRequest = { pendingFullAutoConfirm = false },
+            title = { Text(s.agentApprovalFullAutoConfirmTitle) },
+            text = { Text(s.agentApprovalFullAutoConfirmBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingFullAutoConfirm = false
+                        agentService.setApprovalMode(AgentApprovalMode.FULL_AUTO)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(s.agentApprovalFullAutoConfirmAction)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingFullAutoConfirm = false }) {
+                    Text(s.commonCancel)
+                }
+            },
+        )
     }
 
     if (showConfigDialog) {
@@ -1048,10 +1165,10 @@ private fun AgentMessageItem(
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        text = if (message.toolCalls.any { it.status == AgentToolCallStatus.PENDING_APPROVAL }) {
-                            s.agentWaitingApproval
-                        } else {
-                            s.agentThinking
+                        text = when {
+                            message.toolCalls.any { it.status == AgentToolCallStatus.PENDING_APPROVAL } -> s.agentWaitingApproval
+                            message.toolCalls.any { it.status == AgentToolCallStatus.REVIEWING } -> s.agentReviewingAction
+                            else -> s.agentThinking
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1175,6 +1292,33 @@ private fun ToolCallItemCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                record.reviewReason?.trim()?.takeIf { it.isNotEmpty() }?.let { reason ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accent.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = DsmgrIcons.Info,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(14.dp),
+                            )
+                            Text(
+                                text = s.agentAiReviewReasonLabel(reason),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
                 if (record.argumentsPreview.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -1219,6 +1363,7 @@ private fun ToolCallItemCard(
     }
 
     val (dotColor, statusText) = when (record.status) {
+        AgentToolCallStatus.REVIEWING -> MaterialTheme.colorScheme.primary to s.agentStatusReviewing
         AgentToolCallStatus.RUNNING -> MaterialTheme.colorScheme.primary to s.agentStatusRunning
         AgentToolCallStatus.SUCCEEDED -> palette.statusSuccess to s.agentStatusSucceeded
         AgentToolCallStatus.REJECTED -> palette.statusWarning to s.agentStatusRejected
@@ -1246,7 +1391,7 @@ private fun ToolCallItemCard(
                     .clickable { expanded = !expanded }
                     .padding(vertical = 2.dp),
             ) {
-                if (record.status == AgentToolCallStatus.RUNNING) {
+                if (record.status == AgentToolCallStatus.RUNNING || record.status == AgentToolCallStatus.REVIEWING) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(12.dp),
                         strokeWidth = 1.8.dp,
@@ -1266,10 +1411,53 @@ private fun ToolCallItemCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (record.approvalSource == AgentToolApprovalSource.AI_AUTO_REVIEW ||
+                    record.approvalSource == AgentToolApprovalSource.FULL_AUTO
+                ) {
+                    val isAiBadge = record.approvalSource == AgentToolApprovalSource.AI_AUTO_REVIEW
+                    val badgeColor = if (isAiBadge) MaterialTheme.colorScheme.primary else palette.statusWarning
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeColor.copy(alpha = 0.13f),
+                    ) {
+                        Text(
+                            text = if (isAiBadge) s.agentBadgeAiApproved else s.agentBadgeFullAuto,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = badgeColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall,
                     color = dotColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            val reviewReasonClean = record.reviewReason?.trim()?.takeIf { it.isNotEmpty() }
+            if (reviewReasonClean != null &&
+                (record.approvalSource == AgentToolApprovalSource.AI_AUTO_REVIEW || expanded)
+            ) {
+                val isAiPassed = record.approvalSource == AgentToolApprovalSource.AI_AUTO_REVIEW
+                Text(
+                    text = if (isAiPassed) {
+                        s.agentAiReviewPassedLabel(reviewReasonClean)
+                    } else {
+                        s.agentAiReviewReasonLabel(reviewReasonClean)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isAiPassed) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = if (expanded) 4 else 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -1415,13 +1603,16 @@ internal fun AiProviderConfigDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val matchedPreset = remember(baseUrl) { findMatchingAiProviderPreset(baseUrl) }
+                val suggestedModels = remember(baseUrl) { suggestedModelsForBaseUrl(baseUrl) }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     BuiltinAiProviderPresets.forEach { preset ->
                         FilterChip(
-                            selected = baseUrl.trim().trimEnd('/').equals(preset.baseUrl, ignoreCase = true),
+                            selected = matchedPreset == preset,
                             onClick = {
                                 baseUrl = preset.baseUrl
                                 model = preset.defaultModel
@@ -1447,10 +1638,65 @@ internal fun AiProviderConfigDialog(
                     value = model,
                     onValueChange = { model = it; testRequestToken++; isTesting = false; testResult = null },
                     label = { Text(s.agentConfigModelLabel) },
-                    placeholder = { Text("deepseek-chat / gpt-4o-mini") },
+                    placeholder = { Text("gpt-6.2-sol / claude-sonnet-5-6 / deepseek-flash") },
                     singleLine = true,
+                    trailingIcon = if (model.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    model = ""
+                                    testRequestToken++
+                                    isTesting = false
+                                    testResult = null
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = DsmgrIcons.Close,
+                                    contentDescription = s.commonClearAll,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = s.agentConfigPopularModelsLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        suggestedModels.forEach { candidate ->
+                            FilterChip(
+                                selected = model.trim().equals(candidate, ignoreCase = true),
+                                onClick = {
+                                    model = candidate
+                                    testRequestToken++
+                                    isTesting = false
+                                    testResult = null
+                                },
+                                label = {
+                                    Text(
+                                        text = candidate,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = apiKey,
@@ -1811,8 +2057,13 @@ private fun AgentSessionsDialog(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        val modeTag = when (session.approvalMode) {
+                                            AgentApprovalMode.MANUAL -> ""
+                                            AgentApprovalMode.AI_AUTO_REVIEW -> " · ${s.agentApprovalModeAiReview}"
+                                            AgentApprovalMode.FULL_AUTO -> " · ${s.agentApprovalModeFullAuto}"
+                                        }
                                         Text(
-                                            text = s.agentSessionsMeta(session.messageCount, formatAgentTokenCount(session.estimatedTokens)),
+                                            text = s.agentSessionsMeta(session.messageCount, formatAgentTokenCount(session.estimatedTokens)) + modeTag,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -2029,6 +2280,113 @@ private fun StatsMetricRow(
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
         )
+    }
+}
+
+private data class ApprovalPillStyle(
+    val bg: Color,
+    val border: Color,
+    val content: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val label: String,
+)
+
+@Composable
+private fun AgentApprovalModeMenuContent(
+    currentMode: AgentApprovalMode,
+    onSelectMode: (AgentApprovalMode) -> Unit,
+) {
+    val s = strings
+    val palette = dsmgrColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = s.agentApprovalModeMenuHeader,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+        val options = listOf(
+            Triple(AgentApprovalMode.MANUAL, s.agentApprovalModeManualTitle, s.agentApprovalModeManualDesc),
+            Triple(AgentApprovalMode.AI_AUTO_REVIEW, s.agentApprovalModeAiReviewTitle, s.agentApprovalModeAiReviewDesc),
+            Triple(AgentApprovalMode.FULL_AUTO, s.agentApprovalModeFullAutoTitle, s.agentApprovalModeFullAutoDesc),
+        )
+        options.forEach { (mode, title, desc) ->
+            val selected = mode == currentMode
+            val accent = when (mode) {
+                AgentApprovalMode.MANUAL -> MaterialTheme.colorScheme.onSurface
+                AgentApprovalMode.AI_AUTO_REVIEW -> MaterialTheme.colorScheme.primary
+                AgentApprovalMode.FULL_AUTO -> palette.statusWarning
+            }
+            val icon = when (mode) {
+                AgentApprovalMode.MANUAL -> DsmgrIcons.Security
+                AgentApprovalMode.AI_AUTO_REVIEW -> DsmgrIcons.Security
+                AgentApprovalMode.FULL_AUTO -> DsmgrIcons.Bolt
+            }
+            Surface(
+                onClick = { onSelectMode(mode) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) {
+                    accent.copy(alpha = 0.10f)
+                } else {
+                    Color.Transparent
+                },
+                border = if (selected) {
+                    BorderStroke(0.8.dp, accent.copy(alpha = 0.45f))
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(16.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = accent,
+                        )
+                        Text(
+                            text = desc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (selected) {
+                        Icon(
+                            imageVector = DsmgrIcons.CheckCircle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

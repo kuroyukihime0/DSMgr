@@ -4,11 +4,13 @@ import com.iky.dsmgr.core.data.AuthRepository
 import com.iky.dsmgr.core.data.PreferencesRepository
 import com.iky.dsmgr.core.data.currentEpochMillis
 import com.iky.dsmgr.core.data.ioDispatcher
+import com.iky.dsmgr.core.model.AgentApprovalMode
 import com.iky.dsmgr.core.model.AgentContextUsage
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
 import com.iky.dsmgr.core.model.AgentSessionStats
 import com.iky.dsmgr.core.model.AgentSessionSummary
+import com.iky.dsmgr.core.model.AgentToolApprovalSource
 import com.iky.dsmgr.core.model.AgentToolCallRecord
 import com.iky.dsmgr.core.model.AgentToolCallStatus
 import com.iky.dsmgr.core.model.AgentToolRisk
@@ -39,12 +41,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -68,6 +76,8 @@ interface DsmAgentService {
     val sessionStats: StateFlow<AgentSessionStats>
     val queuedPrompts: StateFlow<List<QueuedAgentPrompt>>
         get() = EmptyQueuedPromptsFlow
+    val approvalMode: StateFlow<AgentApprovalMode>
+        get() = DefaultApprovalModeFlow
 
     fun sendMessage(userPrompt: String)
     fun enqueuePrompt(userPrompt: String) {}
@@ -76,6 +86,7 @@ interface DsmAgentService {
     fun clearQueuedPrompts() {}
     fun setEditingQueuedPrompt(id: String?) {}
     fun sendQueuedPromptNow(id: String) {}
+    fun setApprovalMode(mode: AgentApprovalMode) {}
     fun retryLastTurn()
     fun continueInterruptedTurn()
     fun approveToolCall(callId: String, approved: Boolean)
@@ -90,6 +101,7 @@ interface DsmAgentService {
 }
 
 private val EmptyQueuedPromptsFlow: StateFlow<List<QueuedAgentPrompt>> = MutableStateFlow(emptyList())
+private val DefaultApprovalModeFlow: StateFlow<AgentApprovalMode> = MutableStateFlow(AgentApprovalMode.MANUAL)
 
 class DefaultDsmAgentService internal constructor(
     private val authRepository: AuthRepository,
@@ -109,9 +121,19 @@ class DefaultDsmAgentService internal constructor(
     // Short-lived lock protecting session index, activeSessionId, llmHistory, and disk index updates.
     // Never held across network calls or tool approval waits, so unrelated actions (like deleting
     // an inactive session) never block behind a running agent loop.
+    private sealed interface PendingApprovalSignal {
+        data class Decided(
+            val approved: Boolean,
+            val source: AgentToolApprovalSource,
+        ) : PendingApprovalSignal
+
+        data object ReEvaluateWithAi : PendingApprovalSignal
+    }
+
     private val stateMutex = Mutex()
     private val approvalMutex = Mutex()
-    private val pendingApprovals = mutableMapOf<String, CompletableDeferred<Boolean>>()
+    private val pendingApprovals = mutableMapOf<String, CompletableDeferred<PendingApprovalSignal>>()
+    private var activeReviewJob: Job? = null
 
     // Guarded by stateMutex
     private val llmHistory = mutableListOf<JsonObject>()
@@ -119,6 +141,7 @@ class DefaultDsmAgentService internal constructor(
     private var currentNamespace: String = resolveNamespace()
     private var currentCompactionCount: Int = 0
     private var currentStats: AgentSessionStats = AgentSessionStats()
+    private var currentApprovalMode: AgentApprovalMode = AgentApprovalMode.MANUAL
     private var namespaceInitialized: Boolean = false
 
     private val toolsSchemaOverheadTokens: Int by lazy {
@@ -163,9 +186,17 @@ class DefaultDsmAgentService internal constructor(
     private val _queuedPrompts = MutableStateFlow<List<QueuedAgentPrompt>>(emptyList())
     override val queuedPrompts: StateFlow<List<QueuedAgentPrompt>> = _queuedPrompts.asStateFlow()
 
+    private val _approvalMode = MutableStateFlow(AgentApprovalMode.MANUAL)
+    override val approvalMode: StateFlow<AgentApprovalMode> = _approvalMode.asStateFlow()
+
+    // Lock-free pending approval mode handoff so rapid setApprovalMode -> selectSession/init never loses writes
+    private val pendingModeBySession = MutableStateFlow<Map<String, AgentApprovalMode>>(emptyMap())
+    private val pendingPreInitMode = MutableStateFlow<AgentApprovalMode?>(null)
+
     // Lock-free atomic counters (CAS via MutableStateFlow.updateAndGet)
     private val epochCounter = MutableStateFlow(0L)
     private val idCounter = MutableStateFlow(0L)
+    private val approvalModeSeq = MutableStateFlow(0L)
 
     @Volatile
     private var activeJob: Job? = null
@@ -210,6 +241,7 @@ class DefaultDsmAgentService internal constructor(
 
     private fun bumpEpochAndCancelActive(): Long {
         val nextEpoch = epochCounter.updateAndGet { it + 1L }
+        approvalModeSeq.updateAndGet { it + 1L }
         val jobToCancel = activeJob
         activeJob = null
         jobToCancel?.cancel()
@@ -232,6 +264,8 @@ class DefaultDsmAgentService internal constructor(
 
     private fun onNasSessionChanged() {
         bumpEpochAndCancelActive()
+        pendingModeBySession.value = emptyMap()
+        pendingPreInitMode.value = null
         serviceScope.launch {
             cancelAllPendingApprovals()
             stateMutex.withLock {
@@ -680,7 +714,118 @@ class DefaultDsmAgentService internal constructor(
     override fun approveToolCall(callId: String, approved: Boolean) {
         serviceScope.launch {
             val deferred = approvalMutex.withLock { pendingApprovals.remove(callId) }
-            deferred?.complete(approved)
+            deferred?.complete(
+                PendingApprovalSignal.Decided(
+                    approved = approved,
+                    source = AgentToolApprovalSource.MANUAL,
+                ),
+            )
+        }
+    }
+
+    override fun setApprovalMode(mode: AgentApprovalMode) {
+        val targetSessionId = _activeSessionId.value
+        val previous = _approvalMode.value
+        val seq = approvalModeSeq.updateAndGet { it + 1L }
+        _approvalMode.value = mode
+        if (targetSessionId != null) {
+            pendingModeBySession.update { it + (targetSessionId to mode) }
+        } else {
+            pendingPreInitMode.value = mode
+        }
+        serviceScope.launch {
+            if (approvalModeSeq.value == seq) {
+                when (mode) {
+                    AgentApprovalMode.FULL_AUTO -> {
+                        val (waiting, reviewJob) = approvalMutex.withLock {
+                            if (approvalModeSeq.value != seq) {
+                                emptyList<CompletableDeferred<PendingApprovalSignal>>() to null
+                            } else {
+                                val copy = pendingApprovals.values.toList()
+                                pendingApprovals.clear()
+                                val job = activeReviewJob
+                                activeReviewJob = null
+                                copy to job
+                            }
+                        }
+                        reviewJob?.cancel()
+                        waiting.forEach {
+                            it.complete(
+                                PendingApprovalSignal.Decided(
+                                    approved = true,
+                                    source = AgentToolApprovalSource.FULL_AUTO,
+                                ),
+                            )
+                        }
+                    }
+                    AgentApprovalMode.AI_AUTO_REVIEW -> {
+                        if (previous != AgentApprovalMode.AI_AUTO_REVIEW) {
+                            val waiting = approvalMutex.withLock {
+                                if (approvalModeSeq.value != seq) {
+                                    emptyList()
+                                } else {
+                                    val copy = pendingApprovals.values.toList()
+                                    pendingApprovals.clear()
+                                    copy
+                                }
+                            }
+                            waiting.forEach { it.complete(PendingApprovalSignal.ReEvaluateWithAi) }
+                        }
+                    }
+                    AgentApprovalMode.MANUAL -> {
+                        val reviewJob = approvalMutex.withLock {
+                            if (approvalModeSeq.value != seq) {
+                                null
+                            } else {
+                                val job = activeReviewJob
+                                activeReviewJob = null
+                                job
+                            }
+                        }
+                        reviewJob?.cancel()
+                    }
+                }
+            }
+            stateMutex.withLock {
+                ensureNamespaceSyncedLocked()
+                val resolvedTargetId = targetSessionId ?: _activeSessionId.value ?: return@withLock
+                var pending: AgentApprovalMode? = null
+                pendingModeBySession.update { map ->
+                    pending = map[resolvedTargetId]
+                    if (pending != null) map - resolvedTargetId else map
+                }
+                val modeToApply = pending
+                    ?: if (resolvedTargetId == _activeSessionId.value && approvalModeSeq.value == seq) mode else null
+                if (modeToApply != null) {
+                    if (resolvedTargetId == _activeSessionId.value) {
+                        currentApprovalMode = modeToApply
+                        _approvalMode.value = modeToApply
+                        persistCurrentSessionLocked()
+                    } else {
+                        val existing = indexById[resolvedTargetId]
+                        if (existing != null && existing.approvalMode != modeToApply) {
+                            val loaded = sessionStore.loadSession(currentNamespace, resolvedTargetId)
+                                ?: PersistedAgentSession(
+                                    id = existing.id,
+                                    title = existing.title,
+                                    createdAtEpochMs = existing.createdAtEpochMs,
+                                    updatedAtEpochMs = existing.updatedAtEpochMs,
+                                    compactionCount = existing.compactionCount,
+                                    approvalMode = existing.approvalMode,
+                                )
+                            val updated = loaded.copy(approvalMode = modeToApply)
+                            indexById[resolvedTargetId] = existing.copy(approvalMode = modeToApply)
+                            sessionStore.saveSession(
+                                currentNamespace,
+                                updated,
+                                existing.estimatedTokens,
+                                markAsActive = false,
+                            )
+                            publishSessionsLocked()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -719,6 +864,7 @@ class DefaultDsmAgentService internal constructor(
                         compactionCount = 0,
                         uiMessages = emptyList(),
                         llmHistory = emptyList(),
+                        approvalMode = currentApprovalMode,
                     )
                     indexById[activeId] = AgentSessionStore.toIndexEntry(cleared, 0)
                     sessionStore.saveSession(currentNamespace, cleared, 0, markAsActive = true)
@@ -771,6 +917,7 @@ class DefaultDsmAgentService internal constructor(
                             createdAtEpochMs = entry.createdAtEpochMs,
                             updatedAtEpochMs = entry.updatedAtEpochMs,
                             compactionCount = entry.compactionCount,
+                            approvalMode = entry.approvalMode,
                         )
                     } ?: return@withLock
                 activateSessionLocked(loaded)
@@ -799,6 +946,7 @@ class DefaultDsmAgentService internal constructor(
                     needExtraApprovalCancel = true
                 }
                 indexById.remove(sessionId)
+                pendingModeBySession.update { it - sessionId }
                 sessionStore.deleteSession(currentNamespace, sessionId)
                 if (isActuallyActive) {
                     val fallbackEntry = indexById.values.maxByOrNull { it.updatedAtEpochMs }
@@ -810,6 +958,7 @@ class DefaultDsmAgentService internal constructor(
                                 createdAtEpochMs = fallbackEntry.createdAtEpochMs,
                                 updatedAtEpochMs = fallbackEntry.updatedAtEpochMs,
                                 compactionCount = fallbackEntry.compactionCount,
+                                approvalMode = fallbackEntry.approvalMode,
                             )
                     } else {
                         createEmptySessionLocked().also {
@@ -930,6 +1079,7 @@ class DefaultDsmAgentService internal constructor(
                 estimatedTokens = if (entry.messageCount == 0) 0 else entry.estimatedTokens,
                 isActive = entry.id == activeId,
                 matchedSnippet = entry.matchedSnippet,
+                approvalMode = entry.approvalMode,
             )
         }
     }
@@ -941,45 +1091,74 @@ class DefaultDsmAgentService internal constructor(
         val sslPolicy = if (config.isLocalEndpoint) SslPolicy.TRUST_ALL else SslPolicy.STRICT_CA
         val httpClient = createPlatformHttpClient(sslPolicy = sslPolicy)
         return try {
-            val payload = buildJsonObject {
-                put("model", config.model.trim())
-                put("max_tokens", 16)
-                put(
-                    "messages",
-                    buildJsonArray {
-                        add(
-                            buildJsonObject {
-                                put("role", "user")
-                                put("content", "Reply OK")
-                            },
-                        )
-                    },
-                )
-            }
-            val resp = httpClient.post(config.chatCompletionsUrl) {
-                timeout {
-                    requestTimeoutMillis = 20_000L
-                    socketTimeoutMillis = 20_000L
-                }
-                contentType(ContentType.Application.Json)
-                if (config.apiKey.isNotBlank()) {
-                    header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
-                }
-                setBody(payload.toString())
-            }
-            val body = resp.bodyAsText()
-            if (!resp.status.isSuccess()) {
-                return Result.failure(IllegalStateException("HTTP ${resp.status.value}: ${body.take(240)}"))
-            }
-            val root = runCatching { DsmJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
-            val reply = extractAssistantReply(root)?.first?.takeIf { it.isNotBlank() } ?: "OK"
-            Result.success(reply)
+            val preferCompletionTokens = AgentRiskReviewer.prefersMaxCompletionTokens(config.model)
+            executeTestConnectionRequest(
+                httpClient = httpClient,
+                config = config,
+                useMaxCompletionTokens = preferCompletionTokens,
+                allowTokenParamFallback = true,
+            )
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             Result.failure(t)
         } finally {
             runCatching { httpClient.close() }
         }
+    }
+
+    private suspend fun executeTestConnectionRequest(
+        httpClient: HttpClient,
+        config: AiProviderConfig,
+        useMaxCompletionTokens: Boolean,
+        allowTokenParamFallback: Boolean,
+    ): Result<String> {
+        val payload = buildJsonObject {
+            put("model", config.model.trim())
+            if (useMaxCompletionTokens) {
+                put("max_completion_tokens", 16)
+            } else {
+                put("max_tokens", 16)
+            }
+            put(
+                "messages",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("role", "user")
+                            put("content", "Reply OK")
+                        },
+                    )
+                },
+            )
+        }
+        val resp = httpClient.post(config.chatCompletionsUrl) {
+            timeout {
+                requestTimeoutMillis = 20_000L
+                socketTimeoutMillis = 20_000L
+            }
+            contentType(ContentType.Application.Json)
+            if (config.apiKey.isNotBlank()) {
+                header(HttpHeaders.Authorization, "Bearer ${config.apiKey.trim()}")
+            }
+            setBody(payload.toString())
+        }
+        val body = resp.bodyAsText()
+        if (!resp.status.isSuccess()) {
+            if (allowTokenParamFallback && AgentRiskReviewer.isTokenLimitParamError(resp.status.value, body)) {
+                return executeTestConnectionRequest(
+                    httpClient = httpClient,
+                    config = config,
+                    useMaxCompletionTokens = !useMaxCompletionTokens,
+                    allowTokenParamFallback = false,
+                )
+            }
+            return Result.failure(IllegalStateException("HTTP ${resp.status.value}: ${body.take(240)}"))
+        }
+        val root = runCatching { DsmJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val reply = extractAssistantReply(root)?.first?.takeIf { it.isNotBlank() }
+            ?: AgentRiskReviewer.extractCompletionContent(body)?.takeIf { it.isNotBlank() }
+            ?: "OK"
+        return Result.success(reply)
     }
 
     private suspend fun runAgentLoop(
@@ -1197,10 +1376,12 @@ class DefaultDsmAgentService internal constructor(
                         }
 
                         val risk = tool.riskFor(argsObj)
-                        val initialStatus = if (risk == AgentToolRisk.READ_ONLY) {
-                            AgentToolCallStatus.RUNNING
-                        } else {
-                            AgentToolCallStatus.PENDING_APPROVAL
+                        val modeAtToolStart = _approvalMode.value
+                        val initialStatus = when {
+                            risk == AgentToolRisk.READ_ONLY -> AgentToolCallStatus.RUNNING
+                            modeAtToolStart == AgentApprovalMode.FULL_AUTO -> AgentToolCallStatus.RUNNING
+                            modeAtToolStart == AgentApprovalMode.AI_AUTO_REVIEW -> AgentToolCallStatus.REVIEWING
+                            else -> AgentToolCallStatus.PENDING_APPROVAL
                         }
                         val lang = preferencesRepository.language.value
                         val isShellTool = tool.name == "exec_container_shell" || tool.name == "exec_host_shell"
@@ -1224,6 +1405,11 @@ class DefaultDsmAgentService internal constructor(
                             status = initialStatus,
                             commandText = shellCommand,
                             commandDescription = shellDescription,
+                            approvalSource = if (risk != AgentToolRisk.READ_ONLY && modeAtToolStart == AgentApprovalMode.FULL_AUTO) {
+                                AgentToolApprovalSource.FULL_AUTO
+                            } else {
+                                null
+                            },
                         )
                         if (epochCounter.value == epochAtStart) {
                             updateAssistantMessage(assistantMsgId) { msg ->
@@ -1231,12 +1417,114 @@ class DefaultDsmAgentService internal constructor(
                             }
                         }
 
-                        val approved = if (risk == AgentToolRisk.READ_ONLY) {
-                            true
+                        var approved = false
+                        var resolvedApprovalSource: AgentToolApprovalSource? = null
+                        var resolvedReviewReason: String? = null
+
+                        if (risk == AgentToolRisk.READ_ONLY) {
+                            approved = true
                         } else {
-                            val deferred = CompletableDeferred<Boolean>()
-                            approvalMutex.withLock { pendingApprovals[call.id] = deferred }
-                            deferred.await()
+                            var reviewedByAi = false
+                            approvalLoop@ while (epochCounter.value == epochAtStart) {
+                                when (_approvalMode.value) {
+                                    AgentApprovalMode.FULL_AUTO -> {
+                                        approved = true
+                                        resolvedApprovalSource = AgentToolApprovalSource.FULL_AUTO
+                                        break@approvalLoop
+                                    }
+                                    AgentApprovalMode.AI_AUTO_REVIEW -> {
+                                        if (!reviewedByAi) {
+                                            updateToolCall(assistantMsgId, call.id) {
+                                                it.copy(status = AgentToolCallStatus.REVIEWING)
+                                            }
+                                            val effectiveGoal = resolveReviewUserGoal(userPrompt)
+                                            val outcome = runInterruptibleAiReview(
+                                                httpClient = httpClient,
+                                                config = config,
+                                                request = AgentRiskReviewRequest(
+                                                    userGoal = effectiveGoal,
+                                                    toolName = tool.name,
+                                                    displayTitle = record.displayTitle,
+                                                    risk = risk,
+                                                    argumentsSummary = record.argumentsSummary,
+                                                    argumentsPreview = record.argumentsPreview,
+                                                    rawArgumentsJson = rawArgs.ifEmpty { "{}" },
+                                                    commandText = shellCommand,
+                                                    commandDescription = shellDescription,
+                                                    language = lang,
+                                                ),
+                                            )
+                                            if (epochCounter.value != epochAtStart) return
+                                            if (outcome == null) {
+                                                // Mode was switched away from AI_AUTO_REVIEW mid-flight; re-evaluate immediately.
+                                                continue@approvalLoop
+                                            }
+                                            reviewedByAi = true
+                                            resolvedReviewReason = outcome.reason
+
+                                            when (_approvalMode.value) {
+                                                AgentApprovalMode.FULL_AUTO -> {
+                                                    approved = true
+                                                    resolvedApprovalSource = AgentToolApprovalSource.FULL_AUTO
+                                                    break@approvalLoop
+                                                }
+                                                AgentApprovalMode.AI_AUTO_REVIEW -> {
+                                                    if (outcome.decision == AgentRiskReviewDecision.ALLOW) {
+                                                        approved = true
+                                                        resolvedApprovalSource = AgentToolApprovalSource.AI_AUTO_REVIEW
+                                                        break@approvalLoop
+                                                    }
+                                                    updateToolCall(assistantMsgId, call.id) {
+                                                        it.copy(
+                                                            status = AgentToolCallStatus.PENDING_APPROVAL,
+                                                            reviewReason = outcome.reason,
+                                                        )
+                                                    }
+                                                }
+                                                AgentApprovalMode.MANUAL -> {
+                                                    updateToolCall(assistantMsgId, call.id) {
+                                                        it.copy(
+                                                            status = AgentToolCallStatus.PENDING_APPROVAL,
+                                                            reviewReason = outcome.reason,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val signal = awaitPendingApprovalSignal(
+                                            callId = call.id,
+                                            allowAiReEvaluate = !reviewedByAi,
+                                        )
+                                        if (epochCounter.value != epochAtStart) return
+                                        when (signal) {
+                                            is PendingApprovalSignal.Decided -> {
+                                                approved = signal.approved
+                                                resolvedApprovalSource = signal.source
+                                                break@approvalLoop
+                                            }
+                                            PendingApprovalSignal.ReEvaluateWithAi -> continue@approvalLoop
+                                        }
+                                    }
+                                    AgentApprovalMode.MANUAL -> {
+                                        updateToolCall(assistantMsgId, call.id) {
+                                            it.copy(status = AgentToolCallStatus.PENDING_APPROVAL)
+                                        }
+                                        val signal = awaitPendingApprovalSignal(
+                                            callId = call.id,
+                                            allowAiReEvaluate = !reviewedByAi,
+                                        )
+                                        if (epochCounter.value != epochAtStart) return
+                                        when (signal) {
+                                            is PendingApprovalSignal.Decided -> {
+                                                approved = signal.approved
+                                                resolvedApprovalSource = signal.source
+                                                break@approvalLoop
+                                            }
+                                            PendingApprovalSignal.ReEvaluateWithAi -> continue@approvalLoop
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (epochCounter.value != epochAtStart) return
@@ -1244,7 +1532,12 @@ class DefaultDsmAgentService internal constructor(
                         if (!approved) {
                             val rejectedMsg = "User declined to execute ${tool.name}."
                             updateToolCall(assistantMsgId, call.id) {
-                                it.copy(status = AgentToolCallStatus.REJECTED, resultText = rejectedMsg)
+                                it.copy(
+                                    status = AgentToolCallStatus.REJECTED,
+                                    resultText = rejectedMsg,
+                                    approvalSource = resolvedApprovalSource ?: AgentToolApprovalSource.MANUAL,
+                                    reviewReason = resolvedReviewReason ?: it.reviewReason,
+                                )
                             }
                             stateMutex.withLock {
                                 if (epochCounter.value != epochAtStart) return
@@ -1255,8 +1548,15 @@ class DefaultDsmAgentService internal constructor(
                         }
 
                         updateToolCall(assistantMsgId, call.id) {
-                            it.copy(status = AgentToolCallStatus.RUNNING)
+                            it.copy(
+                                status = AgentToolCallStatus.RUNNING,
+                                approvalSource = resolvedApprovalSource ?: it.approvalSource,
+                                reviewReason = resolvedReviewReason ?: it.reviewReason,
+                            )
                         }
+
+                        currentCoroutineContext().ensureActive()
+                        if (epochCounter.value != epochAtStart) return
 
                         val result = try {
                             tool.execute(argsObj)
@@ -1586,13 +1886,24 @@ class DefaultDsmAgentService internal constructor(
                         createdAtEpochMs = entry.createdAtEpochMs,
                         updatedAtEpochMs = entry.updatedAtEpochMs,
                         compactionCount = entry.compactionCount,
+                        approvalMode = entry.approvalMode,
                     )
                 }
         } else {
             null
         } ?: createEmptySessionLocked()
 
-        activateSessionLocked(active)
+        val preInitOverride = pendingPreInitMode.getAndUpdate { null }
+        val effectiveActive = if (preInitOverride != null) {
+            active.copy(approvalMode = preInitOverride)
+        } else {
+            active
+        }
+
+        activateSessionLocked(effectiveActive)
+        if (preInitOverride != null) {
+            persistCurrentSessionLocked()
+        }
         publishSessionsLocked()
         refreshContextUsageLocked()
     }
@@ -1638,12 +1949,23 @@ class DefaultDsmAgentService internal constructor(
         currentCompactionCount = clean.compactionCount
         currentStats = clean.stats
         _sessionStats.value = clean.stats
+        currentApprovalMode = clean.approvalMode
+        _approvalMode.value = clean.approvalMode
         indexById[clean.id] = AgentSessionStore.toIndexEntry(clean, estimateCurrentTokensLocked())
     }
 
     private suspend fun persistCurrentSessionLocked() {
         val activeId = _activeSessionId.value ?: return
         val existingEntry = indexById[activeId] ?: return
+        var pendingMode: AgentApprovalMode? = null
+        pendingModeBySession.update { map ->
+            pendingMode = map[activeId]
+            if (pendingMode != null) map - activeId else map
+        }
+        if (pendingMode != null) {
+            currentApprovalMode = pendingMode!!
+            _approvalMode.value = currentApprovalMode
+        }
         val sanitizedUi = AgentSessionStore.sanitizeMessagesForStorage(_messages.value)
         val title = if (isDefaultSessionTitle(existingEntry.title)) {
             sanitizedUi.firstOrNull { it.role == AgentRole.USER }?.text
@@ -1667,6 +1989,7 @@ class DefaultDsmAgentService internal constructor(
                 uiMessages = sanitizedUi,
                 llmHistory = llmHistory.toList(),
                 stats = currentStats,
+                approvalMode = currentApprovalMode,
             ),
         )
         val estTokens = estimateCurrentTokensLocked()
@@ -1694,6 +2017,7 @@ class DefaultDsmAgentService internal constructor(
                     messageCount = msgCount,
                     estimatedTokens = if (msgCount == 0) 0 else estTokens,
                     isActive = isActive,
+                    approvalMode = if (isActive) currentApprovalMode else entry.approvalMode,
                 )
             }
         _sessions.value = list
@@ -2056,6 +2380,7 @@ class DefaultDsmAgentService internal constructor(
         reason: String,
     ): List<AgentToolCallRecord> = toolCalls.map { rec ->
         when (rec.status) {
+            AgentToolCallStatus.REVIEWING,
             AgentToolCallStatus.PENDING_APPROVAL,
             AgentToolCallStatus.RUNNING,
             -> rec.copy(
@@ -2066,13 +2391,115 @@ class DefaultDsmAgentService internal constructor(
         }
     }
 
+    private suspend fun awaitPendingApprovalSignal(
+        callId: String,
+        allowAiReEvaluate: Boolean,
+    ): PendingApprovalSignal {
+        val deferred = CompletableDeferred<PendingApprovalSignal>()
+        val immediate: PendingApprovalSignal? = approvalMutex.withLock {
+            val liveMode = _approvalMode.value
+            when {
+                liveMode == AgentApprovalMode.FULL_AUTO ->
+                    PendingApprovalSignal.Decided(
+                        approved = true,
+                        source = AgentToolApprovalSource.FULL_AUTO,
+                    )
+                allowAiReEvaluate && liveMode == AgentApprovalMode.AI_AUTO_REVIEW ->
+                    PendingApprovalSignal.ReEvaluateWithAi
+                else -> {
+                    pendingApprovals[callId] = deferred
+                    null
+                }
+            }
+        }
+        if (immediate != null) return immediate
+        return try {
+            deferred.await()
+        } finally {
+            withContext(NonCancellable) {
+                approvalMutex.withLock {
+                    if (pendingApprovals[callId] === deferred) {
+                        pendingApprovals.remove(callId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveReviewUserGoal(currentUserPrompt: String): String {
+        val rt = runtimeStrings()
+        if (currentUserPrompt != rt.continuePrompt) return currentUserPrompt
+        val previousUserGoal = _messages.value
+            .asReversed()
+            .firstOrNull { it.role == AgentRole.USER && it.text.isNotBlank() && it.text.trim() != rt.continuePrompt }
+            ?.text
+            ?.trim()
+        return if (!previousUserGoal.isNullOrBlank()) {
+            "$previousUserGoal\n(Continue interrupted turn)"
+        } else {
+            currentUserPrompt
+        }
+    }
+
+    private suspend fun runInterruptibleAiReview(
+        httpClient: HttpClient,
+        config: AiProviderConfig,
+        request: AgentRiskReviewRequest,
+    ): AgentRiskReviewOutcome? {
+        val parentCtx = currentCoroutineContext()
+        return coroutineScope {
+            val deferred = async {
+                AgentRiskReviewer.review(httpClient, config, request)
+            }
+            val skippedBecauseModeChanged = approvalMutex.withLock {
+                if (_approvalMode.value != AgentApprovalMode.AI_AUTO_REVIEW) {
+                    true
+                } else {
+                    activeReviewJob = deferred
+                    false
+                }
+            }
+            if (skippedBecauseModeChanged) {
+                deferred.cancel()
+                return@coroutineScope null
+            }
+            try {
+                deferred.await()
+            } catch (ce: CancellationException) {
+                if (parentCtx.isActive) {
+                    null
+                } else {
+                    throw ce
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    approvalMutex.withLock {
+                        if (activeReviewJob === deferred) {
+                            activeReviewJob = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun cancelAllPendingApprovals() {
-        val toCancel = approvalMutex.withLock {
+        val (toCancel, reviewJob) = approvalMutex.withLock {
             val copy = pendingApprovals.values.toList()
             pendingApprovals.clear()
-            copy
+            val job = activeReviewJob
+            activeReviewJob = null
+            copy to job
         }
-        toCancel.forEach { it.complete(false) }
+        reviewJob?.cancel()
+        toCancel.forEach {
+            it.complete(
+                PendingApprovalSignal.Decided(
+                    approved = false,
+                    source = AgentToolApprovalSource.MANUAL,
+                ),
+            )
+        }
     }
 
     private fun buildImageAttachmentUserMessage(images: List<AgentImageAttachment>): JsonObject = buildJsonObject {
