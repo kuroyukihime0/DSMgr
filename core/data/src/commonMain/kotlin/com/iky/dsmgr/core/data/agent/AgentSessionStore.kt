@@ -6,6 +6,7 @@ import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
 import com.iky.dsmgr.core.data.ioDispatcher
 import com.iky.dsmgr.core.data.resolvePrivateDataFilePath
+import com.iky.dsmgr.core.model.AgentApprovalMode
 import com.iky.dsmgr.core.model.AgentMessage
 import com.iky.dsmgr.core.model.AgentRole
 import com.iky.dsmgr.core.model.AgentSessionStats
@@ -33,6 +34,7 @@ internal data class PersistedAgentSession(
     val uiMessages: List<AgentMessage> = emptyList(),
     val llmHistory: List<JsonObject> = emptyList(),
     val stats: AgentSessionStats = AgentSessionStats(),
+    val approvalMode: AgentApprovalMode = AgentApprovalMode.MANUAL,
 )
 
 internal data class PersistedAgentSessionIndexEntry(
@@ -44,6 +46,7 @@ internal data class PersistedAgentSessionIndexEntry(
     val messageCount: Int = 0,
     val estimatedTokens: Int = 0,
     val matchedSnippet: String? = null,
+    val approvalMode: AgentApprovalMode = AgentApprovalMode.MANUAL,
 )
 
 internal data class PersistedAgentIndex(
@@ -105,7 +108,8 @@ internal class AgentSessionStore(
                 message_count INTEGER NOT NULL DEFAULT 0,
                 estimated_tokens INTEGER NOT NULL DEFAULT 0,
                 llm_history_json TEXT NOT NULL DEFAULT '[]',
-                stats_json TEXT NOT NULL DEFAULT '{}'
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                approval_mode TEXT NOT NULL DEFAULT 'MANUAL'
             );
             """.trimIndent(),
         )
@@ -113,6 +117,9 @@ internal class AgentSessionStore(
         // Seamless migration for existing v1.3.0 / v1.3.1 databases lacking stats_json
         if (!hasColumn(conn, "agent_sessions", "stats_json")) {
             conn.execSQL("ALTER TABLE agent_sessions ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}';")
+        }
+        if (!hasColumn(conn, "agent_sessions", "approval_mode")) {
+            conn.execSQL("ALTER TABLE agent_sessions ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'MANUAL';")
         }
 
         conn.execSQL(
@@ -168,7 +175,7 @@ internal class AgentSessionStore(
                 val entries = mutableListOf<PersistedAgentSessionIndexEntry>()
                 conn.prepare(
                     """
-                    SELECT id, title, created_at, updated_at, compaction_count, message_count, estimated_tokens
+                    SELECT id, title, created_at, updated_at, compaction_count, message_count, estimated_tokens, approval_mode
                     FROM agent_sessions
                     WHERE namespace_key = ?
                     ORDER BY updated_at DESC
@@ -176,6 +183,7 @@ internal class AgentSessionStore(
                 ).useStmt { stmt ->
                     stmt.bindText(1, namespaceKey)
                     while (stmt.step()) {
+                        val modeRaw = if (stmt.isNull(7)) null else stmt.getText(7)
                         entries.add(
                             PersistedAgentSessionIndexEntry(
                                 id = stmt.getText(0),
@@ -185,6 +193,7 @@ internal class AgentSessionStore(
                                 compactionCount = stmt.getLong(4).toInt(),
                                 messageCount = stmt.getLong(5).toInt(),
                                 estimatedTokens = stmt.getLong(6).toInt(),
+                                approvalMode = parseApprovalMode(modeRaw),
                             ),
                         )
                     }
@@ -219,7 +228,7 @@ internal class AgentSessionStore(
                 var header: PersistedAgentSession? = null
                 conn.prepare(
                     """
-                    SELECT id, title, created_at, updated_at, compaction_count, llm_history_json, stats_json
+                    SELECT id, title, created_at, updated_at, compaction_count, llm_history_json, stats_json, approval_mode
                     FROM agent_sessions
                     WHERE namespace_key = ? AND id = ?
                     LIMIT 1
@@ -236,6 +245,7 @@ internal class AgentSessionStore(
                         val stats = runCatching {
                             DsmJson.decodeFromString(AgentSessionStats.serializer(), statsRaw)
                         }.getOrElse { AgentSessionStats() }
+                        val modeRaw = if (stmt.isNull(7)) null else stmt.getText(7)
                         header = PersistedAgentSession(
                             id = stmt.getText(0),
                             title = stmt.getText(1),
@@ -244,6 +254,7 @@ internal class AgentSessionStore(
                             compactionCount = stmt.getLong(4).toInt(),
                             llmHistory = history,
                             stats = stats,
+                            approvalMode = parseApprovalMode(modeRaw),
                         )
                     }
                 }
@@ -312,8 +323,8 @@ internal class AgentSessionStore(
                         """
                         INSERT OR IGNORE INTO agent_sessions(
                             id, namespace_key, title, created_at, updated_at,
-                            compaction_count, message_count, estimated_tokens, llm_history_json, stats_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            compaction_count, message_count, estimated_tokens, llm_history_json, stats_json, approval_mode
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                     ).useStmt { stmt ->
                         stmt.bindText(1, clean.id)
@@ -326,13 +337,14 @@ internal class AgentSessionStore(
                         stmt.bindLong(8, effectiveTokens)
                         stmt.bindText(9, historyJson)
                         stmt.bindText(10, statsJson)
+                        stmt.bindText(11, clean.approvalMode.name)
                         stmt.step()
                     }
                     conn.prepare(
                         """
                         UPDATE agent_sessions
                         SET title = ?, updated_at = ?, compaction_count = ?,
-                            message_count = ?, estimated_tokens = ?, llm_history_json = ?, stats_json = ?
+                            message_count = ?, estimated_tokens = ?, llm_history_json = ?, stats_json = ?, approval_mode = ?
                         WHERE id = ?
                         """.trimIndent(),
                     ).useStmt { stmt ->
@@ -343,7 +355,8 @@ internal class AgentSessionStore(
                         stmt.bindLong(5, effectiveTokens)
                         stmt.bindText(6, historyJson)
                         stmt.bindText(7, statsJson)
-                        stmt.bindText(8, clean.id)
+                        stmt.bindText(8, clean.approvalMode.name)
+                        stmt.bindText(9, clean.id)
                         stmt.step()
                     }
 
@@ -468,6 +481,7 @@ internal class AgentSessionStore(
                         s.compaction_count,
                         s.message_count,
                         s.estimated_tokens,
+                        s.approval_mode,
                         (
                             SELECT m2.searchable_text
                             FROM agent_messages m2
@@ -496,7 +510,8 @@ internal class AgentSessionStore(
                     stmt.bindLong(paramIdx, limit.toLong())
 
                     while (stmt.step()) {
-                        val matchedText = if (stmt.isNull(7)) null else stmt.getText(7)
+                        val modeRaw = if (stmt.isNull(7)) null else stmt.getText(7)
+                        val matchedText = if (stmt.isNull(8)) null else stmt.getText(8)
                         val snippet = matchedText?.let { extractMatchSnippet(it, tokens) }
                         results.add(
                             PersistedAgentSessionIndexEntry(
@@ -508,6 +523,7 @@ internal class AgentSessionStore(
                                 messageCount = stmt.getLong(5).toInt(),
                                 estimatedTokens = stmt.getLong(6).toInt(),
                                 matchedSnippet = snippet,
+                                approvalMode = parseApprovalMode(modeRaw),
                             ),
                         )
                     }
@@ -609,6 +625,7 @@ internal class AgentSessionStore(
                     isInterrupted = msg.isInterrupted || (msg.role == AgentRole.ASSISTANT && msg.isRunning),
                     toolCalls = msg.toolCalls.map { tc ->
                         val safeStatus = when (tc.status) {
+                            AgentToolCallStatus.REVIEWING,
                             AgentToolCallStatus.RUNNING,
                             AgentToolCallStatus.PENDING_APPROVAL,
                             -> AgentToolCallStatus.CANCELLED
@@ -754,7 +771,13 @@ internal class AgentSessionStore(
                 compactionCount = session.compactionCount,
                 messageCount = msgCount,
                 estimatedTokens = if (msgCount == 0) 0 else estimatedTokens,
+                approvalMode = session.approvalMode,
             )
         }
+
+        private fun parseApprovalMode(raw: String?): AgentApprovalMode =
+            raw?.let { name ->
+                runCatching { AgentApprovalMode.valueOf(name) }.getOrNull()
+            } ?: AgentApprovalMode.MANUAL
     }
 }
